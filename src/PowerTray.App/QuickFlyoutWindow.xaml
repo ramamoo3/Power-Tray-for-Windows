@@ -15,7 +15,7 @@
         FontFamily="{StaticResource PbFont}"
         UseLayoutRounding="True"
         SnapsToDevicePixels="True">
-    <Border BorderBrush="{DynamicResource PbBorderBrush}" BorderThickness="1" CornerRadius="14" Background="{DynamicResource PbWindowBg}">
+    <Border BorderBrush="{DynamicResource PbBorderBrush}" BorderThickness="1" CornerRadius="{StaticResource PbRadiusXl}" Background="{DynamicResource PbWindowBg}">
         <Grid Margin="14,12,14,12">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
@@ -37,14 +37,15 @@
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <Image Source="pack://application:,,,/Assets/powertray-logo.png"
                            Width="18" Height="18" VerticalAlignment="Center" Margin="0,0,8,0"
-                           RenderOptions.BitmapScalingMode="HighQuality"/>
-                    <TextBlock Text="Power Tray" FontFamily="{StaticResource PbDisplayFont}" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                    <Border Margin="8,0,0,0" Padding="7,2" CornerRadius="9"
+                           RenderOptions.BitmapScalingMode="HighQuality"
+                           AutomationProperties.Name="Power Tray icon"/>
+                    <TextBlock Text="Power Tray" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontMd}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    <Border Margin="8,0,0,0" Padding="8,2" CornerRadius="{StaticResource PbRadiusMd}"
                             Background="{DynamicResource PbCardBg}" BorderBrush="{DynamicResource PbBorderBrush}" BorderThickness="1"
                             VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Ellipse x:Name="StatusBadgeDot" Width="6" Height="6" Fill="{DynamicResource PbTextMuted}" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                            <TextBlock x:Name="StatusBadgeText" Text="Monitoring" FontSize="10.5" FontWeight="Medium" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="StatusBadgeText" Text="Monitoring" FontSize="{StaticResource PbFontXs}" FontWeight="Medium" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center"/>
                         </StackPanel>
                     </Border>
                 </StackPanel>
@@ -72,15 +73,15 @@
             </Border>
 
             <!-- Row 2: Fixed Separate Source & Battery Card -->
-            <Border Grid.Row="2" Style="{StaticResource PbCard}" Padding="12,10" Margin="0,0,0,8">
+            <Border Grid.Row="2" Style="{StaticResource PbCard}" Padding="{StaticResource PbFlyoutCardPadding}" Margin="0,0,0,8">
                 <StackPanel>
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="SourceHeadlineText" Text="Power source unknown" FontSize="13.5" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                        <TextBlock Grid.Column="1" x:Name="BatteryPctText" Text="--% battery" FontSize="12" FontWeight="Medium"
+                        <TextBlock x:Name="SourceHeadlineText" Text="Power source unknown" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                        <TextBlock Grid.Column="1" x:Name="BatteryPctText" Text="--% battery" FontSize="{StaticResource PbFontSm}" FontWeight="Medium"
                                    Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                     </Grid>
 
@@ -89,10 +90,10 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="BatteryLabelText" Text="Battery rate unavailable" FontSize="12.5"
+                        <TextBlock x:Name="BatteryLabelText" Text="Battery rate unavailable" FontSize="{StaticResource PbFontSm}"
                                    Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center"/>
                         <TextBlock Grid.Column="1" x:Name="BatteryRateText" Text="—" FontFamily="{StaticResource PbDisplayFont}"
-                                   FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                   FontSize="{StaticResource PbFontLg}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="8,0,0,0"/>
                     </Grid>
 
                     <Grid Margin="0,5,0,0">
@@ -100,16 +101,16 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock x:Name="SourceDetailText" Text="Firmware class unavailable" FontSize="11.5"
+                        <TextBlock x:Name="SourceDetailText" Text="Firmware class unavailable" FontSize="{StaticResource PbFontXs}"
                                    Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,0"/>
                         <Button Grid.Column="1" x:Name="BtnWhyReading" Style="{StaticResource PbChipButton}"
-                                Content="Why this reading?" FontSize="10.5" Padding="7,2.5"
+                                Content="Why this reading?" FontSize="{StaticResource PbFontXs}" Padding="8,3"
                                 AutomationProperties.Name="Explain current power reading" Click="OnToggleWhyClick"/>
                     </Grid>
 
                     <!-- Inline "Why this reading?" Evidence Drawer -->
-                    <Border x:Name="WhyDrawer" Visibility="Collapsed" Margin="0,8,0,0" Padding="9,8"
-                            CornerRadius="8" Background="{DynamicResource PbChartBg}" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1">
+                    <Border x:Name="WhyDrawer" Visibility="Collapsed" Margin="0,8,0,0" Padding="10,8"
+                            CornerRadius="{StaticResource PbRadiusMd}" Background="{DynamicResource PbChartBg}" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1">
                         <StackPanel>
                             <ItemsControl x:Name="WhyEvidenceList">
                                 <ItemsControl.ItemTemplate>
@@ -119,17 +120,17 @@
                                                 <ColumnDefinition Width="138"/>
                                                 <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Text="{Binding Label}" FontSize="10.5" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                            <TextBlock Text="{Binding Label}" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                             <StackPanel Grid.Column="1">
-                                                <TextBlock Text="{Binding Value}" FontSize="10.5" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                                                <TextBlock Text="{Binding Detail}" FontSize="10" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap"/>
+                                                <TextBlock Text="{Binding Value}" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                                <TextBlock Text="{Binding Detail}" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap"/>
                                             </StackPanel>
                                         </Grid>
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
-                            <TextBlock x:Name="WhyNextStepText" FontSize="10.5" Foreground="{DynamicResource PbTextPrimary}" TextWrapping="Wrap" Margin="0,6,0,6"/>
-                            <Button Style="{StaticResource PbButton}" Content="Compare cables (A/B/A)…" HorizontalAlignment="Left" Padding="9,3.5" FontSize="11"
+                            <TextBlock x:Name="WhyNextStepText" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextPrimary}" TextWrapping="Wrap" Margin="0,6,0,6"/>
+                            <Button Style="{StaticResource PbButton}" Content="Compare cables (A/B/A)…" HorizontalAlignment="Left" Padding="9,4" FontSize="{StaticResource PbFontXs}"
                                     AutomationProperties.Name="Open guided A/B/A cable comparison" Click="OnOpenCableCompareClick"/>
                         </StackPanel>
                     </Border>
@@ -137,7 +138,7 @@
             </Border>
 
             <!-- Row 3: Effective Profile & Quick Controls -->
-            <Border Grid.Row="3" Style="{StaticResource PbCard}" Padding="12,10" Margin="0,0,0,8">
+            <Border Grid.Row="3" Style="{StaticResource PbCard}" Padding="{StaticResource PbFlyoutCardPadding}" Margin="0,0,0,8">
                 <StackPanel>
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -145,17 +146,17 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel>
-                            <TextBlock x:Name="EffectiveProfileText" Text="Monitoring only" FontSize="13.5" FontWeight="SemiBold"/>
-                            <TextBlock x:Name="PolicyReasonText" Text="Read-only monitoring active." FontSize="11.5"
+                            <TextBlock x:Name="EffectiveProfileText" Text="Monitoring only" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="PolicyReasonText" Text="Read-only monitoring active." FontSize="{StaticResource PbFontXs}"
                                        Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,1,0,0"/>
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
                             <Button x:Name="BtnChangeProfile" Style="{StaticResource PbChipButton}" Content="Change profile"
-                                    Padding="8,3.5" FontSize="11" AutomationProperties.Name="Show profile selector" Click="OnToggleProfilesClick"/>
+                                    Padding="9,4" FontSize="{StaticResource PbFontXs}" AutomationProperties.Name="Show profile selector" Click="OnToggleProfilesClick"/>
                         </StackPanel>
                     </Grid>
 
-                    <!-- Collapsible 5-Mode Selector -->
+                    <!-- Collapsible 5-Mode Selector (accessible RadioButton group with SelectionItem semantics) -->
                     <Border x:Name="ProfileSelectorPanel" Visibility="Collapsed" Margin="0,8,0,0">
                         <StackPanel>
                             <Grid Margin="0,0,0,6">
@@ -163,19 +164,28 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="Adaptive switching" FontSize="11.5" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center"/>
+                                <TextBlock Text="Adaptive switching" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center"/>
                                 <CheckBox x:Name="AdaptiveToggle" Grid.Column="1" Style="{StaticResource PbToggleSwitch}"
                                           AutomationProperties.Name="Adaptive switching" Click="OnAdaptiveToggleClick"/>
                             </Grid>
                             <Border Style="{StaticResource PbSegmentTrack}">
                                 <UniformGrid Columns="5">
-                                    <Button x:Name="BtnEco" Style="{StaticResource PbSegmentButton}" Content="Eco" ToolTip="Battery efficiency • Boost off" Click="OnModeClick" Tag="Eco"/>
-                                    <Button x:Name="BtnPortable" Style="{StaticResource PbSegmentButton}" Content="Portable" ToolTip="Conservative productivity • Efficient boost" Click="OnModeClick" Tag="Portable"/>
-                                    <Button x:Name="BtnBalanced" Style="{StaticResource PbSegmentButton}" Content="Balanced" ToolTip="Everyday balance • Efficient boost" Click="OnModeClick" Tag="Balanced"/>
-                                    <Button x:Name="BtnCompute" Style="{StaticResource PbSegmentButton}" Content="Compute" ToolTip="Local AI &amp; compute (requires full-power AC)" Click="OnModeClick" Tag="Compute"/>
-                                    <Button x:Name="BtnPerformance" Style="{StaticResource PbSegmentButton}" Content="Perf" ToolTip="Full OEM responsiveness (requires full-power AC)" Click="OnModeClick" Tag="Performance"/>
+                                    <RadioButton x:Name="BtnEco" GroupName="FlyoutPowerMode" Style="{StaticResource PbSegmentRadio}" Content="Eco"
+                                                 AutomationProperties.Name="Eco power profile" ToolTip="Battery efficiency • Boost off" Click="OnModeClick" Tag="Eco"/>
+                                    <RadioButton x:Name="BtnPortable" GroupName="FlyoutPowerMode" Style="{StaticResource PbSegmentRadio}" Content="Portable"
+                                                 AutomationProperties.Name="Portable power profile" ToolTip="Conservative productivity • Efficient boost" Click="OnModeClick" Tag="Portable"/>
+                                    <RadioButton x:Name="BtnBalanced" GroupName="FlyoutPowerMode" Style="{StaticResource PbSegmentRadio}" Content="Balanced"
+                                                 AutomationProperties.Name="Balanced power profile" ToolTip="Everyday balance • Efficient boost" Click="OnModeClick" Tag="Balanced"/>
+                                    <RadioButton x:Name="BtnCompute" GroupName="FlyoutPowerMode" Style="{StaticResource PbSegmentRadio}" Content="Compute"
+                                                 AutomationProperties.Name="Compute power profile" ToolTip="Local AI &amp; compute (requires full-power AC)" Click="OnModeClick" Tag="Compute"/>
+                                    <RadioButton x:Name="BtnPerformance" GroupName="FlyoutPowerMode" Style="{StaticResource PbSegmentRadio}" Content="Perf"
+                                                 AutomationProperties.Name="Performance power profile" ToolTip="Full OEM responsiveness (requires full-power AC)" Click="OnModeClick" Tag="Performance"/>
                                 </UniformGrid>
                             </Border>
+                            <TextBlock x:Name="ModeDisabledHintText" Visibility="Collapsed"
+                                       Text="Turn on Power control below to enable profile switching."
+                                       FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}"
+                                       TextWrapping="Wrap" Margin="2,5,2,0"/>
                         </StackPanel>
                     </Border>
 
@@ -276,12 +286,12 @@
                                     <TextBlock Text="Policy hint only" FontSize="10" Foreground="{DynamicResource PbTextMuted}"/>
                                 </StackPanel>
                                 <ComboBox x:Name="AdapterCombo" Grid.Column="1" Style="{StaticResource PbComboBox}" SelectionChanged="OnAdapterChanged"
-                                          ToolTip="Saved expectation only. Cannot override fresh limited USB-C EC evidence."
+                                          ToolTip="Saved expectation only. On supported Razer laptops, EC detection takes precedence over this hint."
                                           AutomationProperties.Name="Expected adapter policy hint">
-                                    <ComboBoxItem Content="Auto (EC / conservative)" Tag="AutoUnknown"/>
+                                    <ComboBoxItem Content="Auto detect" Tag="AutoUnknown"/>
                                     <ComboBoxItem Content="100 W USB-C" Tag="UsbPd100W"/>
                                     <ComboBoxItem Content="&lt;100 W USB-C" Tag="UsbPdLower"/>
-                                    <ComboBoxItem Content="330 W OEM adapter" Tag="Oem330W"/>
+                                    <ComboBoxItem Content="Full-power OEM adapter" Tag="Oem330W"/>
                                 </ComboBox>
                             </Grid>
                         </StackPanel>
@@ -291,18 +301,25 @@
                     <Border x:Name="OemControlsCard" Style="{StaticResource PbCard}" Padding="10,9" Margin="0,0,0,8">
                         <StackPanel>
                             <Grid Margin="0,0,0,4">
-                                <TextBlock x:Name="DetailThermalText" Text="Thermals: --" FontSize="11.5" FontWeight="Medium"/>
-                                <TextBlock x:Name="DetailFanTachText" Text="-- RPM" FontSize="11.5" HorizontalAlignment="Right" Foreground="{DynamicResource PbTextSecondary}"/>
+                                <TextBlock x:Name="DetailThermalText" Text="Thermals: --" FontSize="{StaticResource PbFontSm}" FontWeight="Medium"/>
+                                <TextBlock x:Name="DetailFanTachText" Text="-- RPM" FontSize="{StaticResource PbFontSm}" HorizontalAlignment="Right" Foreground="{DynamicResource PbTextSecondary}"/>
                             </Grid>
-                            <TextBlock Text="Watchdog auto-reverts to Auto at ≥82°C CPU, ≥78°C GPU, or ≥10s stale sensors."
-                                       FontSize="10" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                            <Border x:Name="FlyoutWatchdogBadgeBorder" HorizontalAlignment="Left" Padding="8,2" CornerRadius="{StaticResource PbRadiusSm}"
+                                    Background="{DynamicResource PbControlBg}" BorderBrush="{DynamicResource PbBorderBrush}" BorderThickness="1" Margin="0,0,0,6">
+                                <TextBlock x:Name="FlyoutWatchdogBadgeText" Text="OEM Auto (watchdog standby)"
+                                           FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap"/>
+                            </Border>
 
                             <StackPanel x:Name="OemWriteControlsPanel" Visibility="Collapsed">
                                 <UniformGrid Columns="4" Margin="0,0,0,6">
-                                    <Button x:Name="BtnFanAuto" Style="{StaticResource PbChipButtonActive}" Content="Auto" Margin="0,0,3,0" Click="OnFanPresetClick" Tag="auto"/>
-                                    <Button x:Name="BtnFanQuiet" Style="{StaticResource PbChipButton}" Content="2,200" Margin="1.5,0,1.5,0" Click="OnFanPresetClick" Tag="2200"/>
-                                    <Button x:Name="BtnFanMid" Style="{StaticResource PbChipButton}" Content="3,000" Margin="1.5,0,1.5,0" Click="OnFanPresetClick" Tag="3000"/>
-                                    <Button x:Name="BtnFanCool" Style="{StaticResource PbChipButton}" Content="4,000" Margin="3,0,0,0" Click="OnFanPresetClick" Tag="4000"/>
+                                    <Button x:Name="BtnFanAuto" Style="{StaticResource PbChipButtonActive}" Content="Auto" Margin="0,0,3,0"
+                                            AutomationProperties.Name="Set fans to OEM Auto curve" ToolTip="OEM automatic curve (can drop to 0 RPM when cool)." Click="OnFanPresetClick" Tag="auto"/>
+                                    <Button x:Name="BtnFanQuiet" Style="{StaticResource PbChipButton}" Content="2,200" Margin="1.5,0,1.5,0"
+                                            AutomationProperties.Name="Set manual fans to 2,200 RPM" ToolTip="Fixed 2,200 RPM manual target (may be louder than OEM Auto at 0 RPM)." Click="OnFanPresetClick" Tag="2200"/>
+                                    <Button x:Name="BtnFanMid" Style="{StaticResource PbChipButton}" Content="3,000" Margin="1.5,0,1.5,0"
+                                            AutomationProperties.Name="Set manual fans to 3,000 RPM" ToolTip="Fixed 3,000 RPM manual target." Click="OnFanPresetClick" Tag="3000"/>
+                                    <Button x:Name="BtnFanCool" Style="{StaticResource PbChipButton}" Content="4,000" Margin="3,0,0,0"
+                                            AutomationProperties.Name="Set manual fans to 4,000 RPM" ToolTip="Fixed 4,000 RPM manual target." Click="OnFanPresetClick" Tag="4000"/>
                                 </UniformGrid>
 
                                 <!-- Preview-only slider: ZERO HID writes until Apply is clicked! -->
@@ -317,10 +334,10 @@
                                             IsSnapToTickEnabled="True" VerticalAlignment="Center"
                                             AutomationProperties.Name="Preview manual fan RPM"
                                             ValueChanged="OnFlyoutFanSliderValueChanged"/>
-                                    <TextBlock x:Name="FlyoutFanPreviewText" Grid.Column="1" Text="2,400 RPM" FontSize="11" FontWeight="SemiBold"
+                                    <TextBlock x:Name="FlyoutFanPreviewText" Grid.Column="1" Text="2,400 RPM" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold"
                                                VerticalAlignment="Center" Margin="8,0,6,0" MinWidth="62" TextAlignment="Right"/>
                                     <Button x:Name="BtnApplyFanRpm" Grid.Column="2" Style="{StaticResource PbPrimaryButton}" Content="Apply"
-                                            Padding="9,3" FontSize="11" AutomationProperties.Name="Apply manual fan RPM" Click="OnApplyFanRpmClick"/>
+                                            Padding="10,4" FontSize="{StaticResource PbFontXs}" AutomationProperties.Name="Apply manual fan RPM" Click="OnApplyFanRpmClick"/>
                                 </Grid>
 
                                 <Rectangle Height="1" Fill="{DynamicResource PbDividerBrush}" Margin="0,2,0,6"/>
@@ -332,17 +349,21 @@
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0">
-                                        <TextBlock x:Name="FlyoutBatCapLabel" Text="Battery cap" FontSize="10.5" Foreground="{DynamicResource PbTextMuted}" Margin="0,0,0,3"/>
+                                        <TextBlock x:Name="FlyoutBatCapLabel" Text="Battery cap" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" Margin="0,0,0,3"/>
                                         <StackPanel Orientation="Horizontal">
-                                            <Button x:Name="BtnBat60" Style="{StaticResource PbChipButton}" Content="60%" Padding="6,2.5" Margin="0,0,3,0" Click="OnBatteryCapClick" Tag="60"/>
-                                            <Button x:Name="BtnBat80" Style="{StaticResource PbChipButton}" Content="80%" Padding="6,2.5" Margin="0,0,3,0" Click="OnBatteryCapClick" Tag="80"/>
-                                            <Button x:Name="BtnBat100" Style="{StaticResource PbChipButton}" Content="100%" Padding="6,2.5" Click="OnBatteryCapClick" Tag="100"/>
+                                            <Button x:Name="BtnBat60" Style="{StaticResource PbChipButton}" Content="60%" Padding="7,3" Margin="0,0,3,0"
+                                                    AutomationProperties.Name="Set battery charge cap to 60 percent" Click="OnBatteryCapClick" Tag="60"/>
+                                            <Button x:Name="BtnBat80" Style="{StaticResource PbChipButton}" Content="80%" Padding="7,3" Margin="0,0,3,0"
+                                                    AutomationProperties.Name="Set battery charge cap to 80 percent" Click="OnBatteryCapClick" Tag="80"/>
+                                            <Button x:Name="BtnBat100" Style="{StaticResource PbChipButton}" Content="100%" Padding="7,3"
+                                                    AutomationProperties.Name="Disable battery charge cap (100 percent)" Click="OnBatteryCapClick" Tag="100"/>
                                         </StackPanel>
                                     </StackPanel>
                                     <StackPanel Grid.Column="2">
                                         <Grid Margin="0,0,0,3">
-                                            <TextBlock x:Name="FlyoutKbdLabel" Text="Backlight" FontSize="10.5" Foreground="{DynamicResource PbTextMuted}" VerticalAlignment="Center"/>
-                                            <Button x:Name="BtnLidLogo" Style="{StaticResource PbChipButton}" Content="Logo" Padding="6,1.5" FontSize="10" HorizontalAlignment="Right" Click="OnLidLogoToggleClick"/>
+                                            <TextBlock x:Name="FlyoutKbdLabel" Text="Backlight" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" VerticalAlignment="Center"/>
+                                            <Button x:Name="BtnLidLogo" Style="{StaticResource PbChipButton}" Content="Logo" Padding="8,3" FontSize="{StaticResource PbFontXs}" HorizontalAlignment="Right"
+                                                    AutomationProperties.Name="Toggle exterior lid logo lighting" Click="OnLidLogoToggleClick"/>
                                         </Grid>
                                         <Grid>
                                             <Grid.ColumnDefinitions>
@@ -353,7 +374,7 @@
                                                     TickFrequency="5" SmallChange="5" LargeChange="20" IsSnapToTickEnabled="True"
                                                     AutomationProperties.Name="Keyboard backlight brightness preview"
                                                     ValueChanged="OnFlyoutKbdSliderValueChanged"/>
-                                            <Button Grid.Column="1" Style="{StaticResource PbChipButton}" Content="Set" Padding="6,2" FontSize="10" Margin="6,0,0,0"
+                                            <Button Grid.Column="1" Style="{StaticResource PbChipButton}" Content="Set" Padding="8,3" FontSize="{StaticResource PbFontXs}" Margin="6,0,0,0"
                                                     AutomationProperties.Name="Apply keyboard backlight brightness" Click="OnApplyKbdClick"/>
                                         </Grid>
                                     </StackPanel>
@@ -361,7 +382,8 @@
                             </StackPanel>
 
                             <Button x:Name="OemUnlockButton" Style="{StaticResource PbChipButton}" Content="Enable opt-in hardware controls in Settings…"
-                                    Visibility="Collapsed" HorizontalAlignment="Left" Padding="8,3" FontSize="11" Click="OnOpenSettingsButtonClick"/>
+                                    Visibility="Collapsed" HorizontalAlignment="Left" Padding="9,4" FontSize="{StaticResource PbFontXs}"
+                                    AutomationProperties.Name="Open Settings to enable opt-in hardware controls" Click="OnOpenSettingsButtonClick"/>
                         </StackPanel>
                     </Border>
 

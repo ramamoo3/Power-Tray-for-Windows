@@ -20,7 +20,8 @@
                 <StackPanel>
                     <TextBlock Text="Before starting" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
                     <TextBlock Text="Where did you see the 60 W reading?" FontSize="11.5" Foreground="{DynamicResource PbTextSecondary}"/>
-                    <ComboBox x:Name="OriginCombo" Style="{StaticResource PbComboBox}" Margin="0,4,0,8">
+                    <ComboBox x:Name="OriginCombo" Style="{StaticResource PbComboBox}" Margin="0,4,0,8"
+                              AutomationProperties.Name="Where the 60 W reading was observed">
                         <ComboBoxItem Content="Power Tray EC class" IsSelected="True"/>
                         <ComboBoxItem Content="Battery charge rate"/>
                         <ComboBoxItem Content="External inline USB-C meter"/>
@@ -28,7 +29,8 @@
                     </ComboBox>
 
                     <TextBlock Text="Expected charger output rating" FontSize="11.5" Foreground="{DynamicResource PbTextSecondary}"/>
-                    <TextBox x:Name="ExpectedRatingBox" Text="100 W (20 V / 5 A)" Padding="7,4" Margin="0,4,0,8"/>
+                    <TextBox x:Name="ExpectedRatingBox" Text="100 W (20 V / 5 A)" Padding="7,4" Margin="0,4,0,8"
+                             AutomationProperties.Name="Expected charger output rating"/>
 
                     <TextBlock Text="Checklist" FontSize="11.5" FontWeight="SemiBold" Margin="0,2,0,4"/>
                     <TextBlock Text="• Single dedicated charger output rated 20 V / 5 A (disconnect docks/other loads)&#x0a;• Same laptop USB-C port, light workload, brightness &amp; profile for all 3 runs&#x0a;• Battery comfortably below your charge cap (do not force discharge or change cap)"
@@ -51,11 +53,13 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
                             <TextBlock Text="Optional meter contract (W)" FontSize="10.5" Foreground="{DynamicResource PbTextMuted}"/>
-                            <TextBox x:Name="MeterContractBox" Padding="6,3" Margin="0,3,0,0" ToolTip="Leave blank if no inline USB-C meter is attached."/>
+                            <TextBox x:Name="MeterContractBox" Padding="6,3" Margin="0,3,0,0" ToolTip="Leave blank if no inline USB-C meter is attached."
+                                     AutomationProperties.Name="Optional inline meter contract wattage"/>
                         </StackPanel>
                         <StackPanel Grid.Column="2">
                             <TextBlock Text="Optional meter live draw (W)" FontSize="10.5" Foreground="{DynamicResource PbTextMuted}"/>
-                            <TextBox x:Name="MeterLiveBox" Padding="6,3" Margin="0,3,0,0" ToolTip="Leave blank if no inline USB-C meter is attached."/>
+                            <TextBox x:Name="MeterLiveBox" Padding="6,3" Margin="0,3,0,0" ToolTip="Leave blank if no inline USB-C meter is attached."
+                                     AutomationProperties.Name="Optional inline meter live draw wattage"/>
                         </StackPanel>
                     </Grid>
 
@@ -71,8 +75,9 @@
                 <StackPanel>
                     <TextBlock x:Name="ReportHeadline" FontSize="13.5" FontWeight="SemiBold" TextWrapping="Wrap"/>
                     <TextBlock x:Name="ReportNextStep" FontSize="11.5" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,3,0,8"/>
-                    <TextBox x:Name="ReportPreviewBox" IsReadOnly="True" TextWrapping="Wrap" FontFamily="Consolas" FontSize="10.5"
+                    <TextBox x:Name="ReportPreviewBox" IsReadOnly="True" TextWrapping="Wrap" FontFamily="Consolas" FontSize="11"
                              Height="180" VerticalScrollBarVisibility="Auto" Padding="8"
+                             AutomationProperties.Name="Redacted cable comparison report preview"
                              Background="{DynamicResource PbChartBg}" Foreground="{DynamicResource PbTextPrimary}"/>
                     <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
                         <Button Style="{StaticResource PbPrimaryButton}" Content="Copy redacted summary" Margin="0,0,8,0" Click="OnCopyClick"/>

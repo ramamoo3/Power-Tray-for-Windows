@@ -386,7 +386,7 @@ public static class PowerPresentationBuilder
         UserDeclaredAdapter.AutoUnknown => "Auto (EC / conservative)",
         UserDeclaredAdapter.UsbPd100W => "100 W USB-C",
         UserDeclaredAdapter.UsbPdLower => "Under 100 W USB-C",
-        UserDeclaredAdapter.Oem330W => "330 W OEM adapter",
+        UserDeclaredAdapter.Oem330W => "Full-power OEM adapter",
         _ => adapter.ToString(),
     };
 

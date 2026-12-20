@@ -490,7 +490,7 @@ public partial class App : System.Windows.Application
 
     private void ReapplyThemeAllWindows()
     {
-        bool useWinAccent = _controller?.Config.UseWindowsAccentColor ?? false;
+        bool useWinAccent = _controller?.Config.UseWindowsAccentColor ?? true;
         ThemeManager.ApplySystemTheme(this, useWinAccent);
         if (_trayMenu is not null)
         {
@@ -545,7 +545,7 @@ public partial class App : System.Windows.Application
 
         e.Handled = true;
         System.Windows.MessageBox.Show(
-            $"Power Tray encountered an unexpected UI error and stayed safe:\n{e.Exception.Message}\n\nYour original Windows settings remain safe. Click 'Restore OEM Settings' if needed.",
+            $"Power Tray encountered an unexpected UI error and logged redacted details to crash.log:\n{e.Exception.Message}\n\nCheck your active profile or click 'Restore changes…' if anything looks unexpected.",
             "Power Tray — Safety Notice",
             MessageBoxButton.OK,
             MessageBoxImage.Warning);

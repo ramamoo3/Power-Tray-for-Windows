@@ -226,14 +226,14 @@ public sealed class WindowsPlatformHost : IDisposable
                         ? CapabilityState.SupportedVerified
                         : CapabilityState.ReadOnly,
                 inventory.Gpus.Any(g => g.IsDiscrete && g.PowerState != GpuPowerState.Unknown)
-                    ? "Live PnP DEVPKEY_Device_PowerData state verified (no NVML/D3D — zero risk of waking RTX 4080)."
+                    ? $"Live PnP DEVPKEY_Device_PowerData state verified (no NVML/D3D — zero risk of waking {inventory.Gpus.FirstOrDefault(g => g.IsDiscrete)?.Name ?? "discrete GPU"})."
                     : "Uses PnP DEVPKEY_Device_PowerData (no NVML/D3D); live D-state currently unavailable or restricted."),
             new CapabilityEntry("windows_power_scheme", "Duplicated Windows Power Scheme (EPP & Boost)", AccessLevel.Level1WindowsSafe,
                 hasConflict ? CapabilityState.ConflictingSoftwareDetected
                     : level1 ? CapabilityState.SupportedVerified : CapabilityState.RequiresUserApproval,
                 hasConflict ? "Conflicting active power controller detected."
                     : level1 ? "Active via separate 'Power Tray' scheme; original plan untouched."
-                    : "Disabled in Level 0. Enable Level 1 (Windows Safe Control) to use."),
+                    : "Disabled in Monitoring mode. Turn on Power Control to use."),
             new CapabilityEntry("display_refresh_rate", "Display Refresh Rate Switching", AccessLevel.Level1WindowsSafe,
                 !hasMultipleHz ? CapabilityState.Unavailable
                     : level1 ? CapabilityState.SupportedVerified : CapabilityState.RequiresUserApproval,

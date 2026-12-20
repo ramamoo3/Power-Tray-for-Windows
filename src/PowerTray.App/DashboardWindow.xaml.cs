@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using PowerTray.Core;
+using PowerTray.Safety;
 using Brush = System.Windows.Media.Brush;
 using Button = System.Windows.Controls.Button;
 using ComboBox = System.Windows.Controls.ComboBox;
@@ -368,6 +369,8 @@ public partial class DashboardWindow : Window
 
     private void RefreshThermalsPage(AppConfig cfg, TelemetrySnapshot snap, bool level1)
     {
+        Brush green = (Brush)FindResource("PbSuccessBrush");
+        Brush red = (Brush)FindResource("PbErrorBrush");
         Brush amber = (Brush)FindResource("PbWarningBrush");
         Brush secondary = (Brush)FindResource("PbTextSecondary");
 
@@ -420,10 +423,32 @@ public partial class DashboardWindow : Window
 
         if (DashFanControlCard.Visibility == Visibility.Visible)
         {
+            FanControlStatus fanStatus = _controller.FanStatus;
             bool isManual = th.EcFanMode.IsAvailable &&
                 string.Equals(th.EcFanMode.Value, "Manual", StringComparison.OrdinalIgnoreCase);
             int? targetRpm = _controller.ActiveManualFanRpm
                 ?? (th.EcFanSetpointRpm is { IsAvailable: true } ? th.EcFanSetpointRpm.Value : null);
+
+            if (fanStatus.NeedsRecoveryAction)
+            {
+                DashWatchdogBadge.Text = fanStatus.BadgeText;
+                DashWatchdogBadge.Foreground = red;
+                DashWatchdogBadgeBorder.Background = (Brush)FindResource("PbErrorFillBrush");
+            }
+            else if (fanStatus.State is FanControlState.ManualConfirmed or FanControlState.Applying)
+            {
+                DashWatchdogBadge.Text = "Watchdog active (≥82°C CPU / ≥78°C GPU)";
+                DashWatchdogBadge.Foreground = green;
+                DashWatchdogBadgeBorder.Background = (Brush)FindResource("PbSuccessFillBrush");
+            }
+            else
+            {
+                DashWatchdogBadge.Text = oemReady
+                    ? "OEM Auto (watchdog standby)"
+                    : "Monitoring only (watchdog inactive)";
+                DashWatchdogBadge.Foreground = secondary;
+                DashWatchdogBadgeBorder.Background = (Brush)FindResource("PbControlBg");
+            }
 
             foreach (Button b in new[] { DashBtnFanAuto, DashBtnFanQuiet, DashBtnFanMid, DashBtnFanCool, DashBtnFanMax })
             {

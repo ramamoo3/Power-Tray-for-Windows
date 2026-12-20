@@ -280,10 +280,11 @@ public partial class QuickFlyoutWindow : Window
             // Direct Return to Auto button whenever manual fan or recovery is active
             BtnDirectReturnToAuto.Visibility = view.ShowDirectReturnToAuto ? Visibility.Visible : Visibility.Collapsed;
 
-            // Profile selector segmented buttons
+            // Profile selector segmented RadioButtons (native UIA SelectionItem semantics)
+            ModeDisabledHintText.Visibility = level1 ? Visibility.Collapsed : Visibility.Visible;
             foreach (TrayProfileItemState item in view.ProfileItems)
             {
-                Button btn = item.Id switch
+                System.Windows.Controls.RadioButton radio = item.Id switch
                 {
                     ProfileId.Eco => BtnEco,
                     ProfileId.Portable => BtnPortable,
@@ -291,9 +292,9 @@ public partial class QuickFlyoutWindow : Window
                     ProfileId.Compute => BtnCompute,
                     _ => BtnPerformance,
                 };
-                btn.IsEnabled = item.IsEnabled;
-                btn.ToolTip = item.DisabledReason ?? ProfileCatalog.Get(item.Id).Summary;
-                btn.Style = (Style)FindResource(item.IsChecked ? "PbSegmentButtonActive" : "PbSegmentButton");
+                radio.IsEnabled = item.IsEnabled;
+                radio.IsChecked = item.IsChecked;
+                radio.ToolTip = item.DisabledReason ?? ProfileCatalog.Get(item.Id).Summary;
             }
 
             // Compact status strip
@@ -347,6 +348,28 @@ public partial class QuickFlyoutWindow : Window
                 bool oemOptIn = cfg.AllowAuditedOemHidControls;
                 OemWriteControlsPanel.Visibility = verified029F && oemOptIn ? Visibility.Visible : Visibility.Collapsed;
                 OemUnlockButton.Visibility = verified029F && !oemOptIn ? Visibility.Visible : Visibility.Collapsed;
+
+                FanControlStatus fsBadge = _controller.FanStatus;
+                if (fsBadge.NeedsRecoveryAction)
+                {
+                    FlyoutWatchdogBadgeText.Text = fsBadge.BadgeText;
+                    FlyoutWatchdogBadgeText.Foreground = red;
+                    FlyoutWatchdogBadgeBorder.Background = (Brush)FindResource("PbErrorFillBrush");
+                }
+                else if (fsBadge.State is FanControlState.ManualConfirmed or FanControlState.Applying)
+                {
+                    FlyoutWatchdogBadgeText.Text = "Watchdog active (≥82°C CPU / ≥78°C GPU / ≥10s stale)";
+                    FlyoutWatchdogBadgeText.Foreground = green;
+                    FlyoutWatchdogBadgeBorder.Background = (Brush)FindResource("PbSuccessFillBrush");
+                }
+                else
+                {
+                    FlyoutWatchdogBadgeText.Text = verified029F && oemOptIn
+                        ? "OEM Auto (watchdog standby until manual RPM)"
+                        : "Monitoring only (watchdog inactive)";
+                    FlyoutWatchdogBadgeText.Foreground = secondary;
+                    FlyoutWatchdogBadgeBorder.Background = (Brush)FindResource("PbControlBg");
+                }
 
                 if (verified029F && oemOptIn)
                 {
@@ -443,6 +466,7 @@ public partial class QuickFlyoutWindow : Window
                 Style = (Style)FindResource(hz == currentHz ? "PbChipButtonActive" : "PbChipButton"),
                 Tag = hz,
             };
+            System.Windows.Automation.AutomationProperties.SetName(btn, $"Set display refresh rate to {hz} Hz");
             btn.Click += OnHzChipClick;
             DisplayHzChipsPanel.Children.Add(btn);
         }
@@ -554,8 +578,8 @@ public partial class QuickFlyoutWindow : Window
 
     private void OnModeClick(object sender, RoutedEventArgs e)
     {
-        if (_updatingUi || sender is not Button btn) return;
-        if (Enum.TryParse(btn.Tag?.ToString(), out ProfileId id))
+        if (_updatingUi || sender is not FrameworkElement fe) return;
+        if (Enum.TryParse(fe.Tag?.ToString(), out ProfileId id))
         {
             _controller.SelectProfile(id);
         }

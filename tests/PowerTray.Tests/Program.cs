@@ -179,6 +179,10 @@ internal static class Program
         Run("[Batch 1] DiagnosticLogger.AppendCappedLine rotates crash.log to .1 at size cap", TestBatch1CrashLogRotationCap);
         Run("[Batch 1] Static safety audit catches Directory.Packages.props & .targets bypasses", TestBatch1StaticSafetyAuditCatchesBypasses);
 
+        // 20. Batch 2 — Accessibility, Contrast, Focus & XAML Resource Integrity
+        Run("[Batch 2] ContrastMath guarantees WCAG >=4.5:1 on shipped light/dark tokens and arbitrary Windows accents", TestBatch2ContrastMathEnforcesWcagAA);
+        Run("[Batch 2] All StaticResource references across XAML windows exist in App.xaml & mode selector uses RadioButtons", TestBatch2XamlResourcesAndA11yInvariants);
+
         Console.WriteLine(new string('-', 64));
         Console.WriteLine($"TOTAL: {_passed} passed, {_failed} failed");
         return _failed == 0 ? 0 : 1;
@@ -2000,16 +2004,16 @@ internal static class Program
     {
         var fresh = new AppConfig();
         Assert(!fresh.AllowAuditedOemHidControls, "AllowAuditedOemHidControls must default to false (opt-in only).");
-        Assert(!fresh.UseWindowsAccentColor, "UseWindowsAccentColor must default to false (Apple macOS System Blue default).");
+        Assert(fresh.UseWindowsAccentColor, "UseWindowsAccentColor must default to true (Windows 11 accent default).");
 
         var clamped = new AppConfig
         {
             AccessLevel = AccessLevel.Level2OemReservedDisabled,
             AllowAuditedOemHidControls = true,
-            UseWindowsAccentColor = true,
+            UseWindowsAccentColor = false,
         }.SanitizeAndValidate();
         Assert(clamped.AccessLevel == AccessLevel.Level0Monitoring, "Level 2 enum must remain clamped to Level 0.");
-        Assert(clamped.AllowAuditedOemHidControls && clamped.UseWindowsAccentColor, "Opt-in v1.1.0 flags must preserve cleanly.");
+        Assert(clamped.AllowAuditedOemHidControls && !clamped.UseWindowsAccentColor, "Opt-in v1.1.0 flags must preserve cleanly.");
     }
 
     private sealed class FaultyJournalFileOps : IJournalFileOps
@@ -3220,6 +3224,115 @@ internal static class Program
             File.Delete(targetsPath);
         }
         finally { Directory.Delete(tempRoot, true); }
+    }
+
+    private static void TestBatch2ContrastMathEnforcesWcagAA()
+    {
+        // Shipped dark card (#2C2C2F) text & semantic tokens
+        (string Name, byte R, byte G, byte B)[] darkTokens =
+        {
+            ("PbTextPrimary", 0xF5, 0xF5, 0xF7),
+            ("PbTextSecondary", 0xC4, 0xC4, 0xCC),
+            ("PbTextMuted", 0xA1, 0xA1, 0xAA),
+            ("PbSuccessBrush", 0x30, 0xD1, 0x58),
+            ("PbWarningBrush", 0xFF, 0xB3, 0x40),
+            ("PbErrorBrush", 0xFF, 0x6B, 0x63),
+            ("PbFocusBrush", 0xFF, 0xFF, 0xFF),
+        };
+        foreach (var t in darkTokens)
+        {
+            double ratio = ContrastMath.ContrastRatio(t.R, t.G, t.B, 0x2C, 0x2C, 0x2F);
+            Assert(ratio >= 4.5, $"Dark token {t.Name} on #2C2C2F has contrast {ratio:F2}:1 (< 4.5:1).");
+        }
+
+        // Shipped light card (#FFFFFF) text & semantic tokens
+        (string Name, byte R, byte G, byte B)[] lightTokens =
+        {
+            ("PbTextPrimary", 0x1D, 0x1D, 0x1F),
+            ("PbTextSecondary", 0x4A, 0x4A, 0x52),
+            ("PbTextMuted", 0x59, 0x59, 0x60),
+            ("PbSuccessBrush", 0x10, 0x7C, 0x10),
+            ("PbWarningBrush", 0x9A, 0x57, 0x00),
+            ("PbErrorBrush", 0xC4, 0x2B, 0x1C),
+            ("PbFocusBrush", 0x11, 0x11, 0x13),
+        };
+        foreach (var t in lightTokens)
+        {
+            double ratio = ContrastMath.ContrastRatio(t.R, t.G, t.B, 0xFF, 0xFF, 0xFF);
+            Assert(ratio >= 4.5, $"Light token {t.Name} on #FFFFFF has contrast {ratio:F2}:1 (< 4.5:1).");
+        }
+
+        // Light muted text on recessed control track (#E8E8ED) must also pass >= 4.5:1
+        double lightMutedOnTrack = ContrastMath.ContrastRatio(0x59, 0x59, 0x60, 0xE8, 0xE8, 0xED);
+        Assert(lightMutedOnTrack >= 4.5, $"Light PbTextMuted on #E8E8ED has contrast {lightMutedOnTrack:F2}:1 (< 4.5:1).");
+
+        // Arbitrary Windows accent colors must ALWAYS produce >= 4.5:1 filled button pair
+        (byte R, byte G, byte B)[] accents =
+        {
+            (0x0A, 0x84, 0xFF), // old Apple Blue (failed white text at 3.98:1)
+            (0x00, 0x78, 0xD4), // Windows 11 Blue
+            (0xFF, 0xFF, 0x00), // Neon Yellow
+            (0x64, 0xD2, 0xFF), // Pale Cyan
+            (0x30, 0xD1, 0x58), // Bright Green
+            (0x00, 0x20, 0x50), // Dark Navy
+        };
+        foreach (var a in accents)
+        {
+            var pair = ContrastMath.EnsureAccessibleAccentPair(a.R, a.G, a.B, 4.5);
+            double ratio = ContrastMath.ContrastRatio(pair.BgR, pair.BgG, pair.BgB, pair.FgR, pair.FgG, pair.FgB);
+            Assert(ratio >= 4.5, $"Accent ({a.R},{a.G},{a.B}) adjusted pair only reached {ratio:F2}:1 (< 4.5:1).");
+        }
+    }
+
+    private static void TestBatch2XamlResourcesAndA11yInvariants()
+    {
+        string? repoRoot = null;
+        var dirInfo = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dirInfo is not null)
+        {
+            if (File.Exists(Path.Combine(dirInfo.FullName, "src", "PowerTray.App", "App.xaml")))
+            {
+                repoRoot = dirInfo.FullName;
+                break;
+            }
+            dirInfo = dirInfo.Parent;
+        }
+        Assert(repoRoot is not null, "Could not locate src/PowerTray.App/App.xaml.");
+        string appDir = Path.Combine(repoRoot!, "src", "PowerTray.App");
+        string appXaml = File.ReadAllText(Path.Combine(appDir, "App.xaml"));
+
+        var definedKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(appXaml, @"x:Key=""([^""]+)"""))
+        {
+            definedKeys.Add(m.Groups[1].Value);
+        }
+
+        Assert(definedKeys.Contains("PbPrimaryButton"), "PbPrimaryButton must be defined in App.xaml (prevents runtime StaticResource crash).");
+        Assert(definedKeys.Contains("PbFocusVisual"), "PbFocusVisual must be defined in App.xaml.");
+        Assert(definedKeys.Contains("PbSegmentRadio"), "PbSegmentRadio must be defined in App.xaml.");
+
+        // Every StaticResource referenced across all XAML windows must exist in App.xaml
+        string[] xamlFiles = { "QuickFlyoutWindow.xaml", "DashboardWindow.xaml", "CableCompareWindow.xaml", "RestorePreviewDialog.xaml" };
+        foreach (string name in xamlFiles)
+        {
+            string content = File.ReadAllText(Path.Combine(appDir, name));
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(content, @"\{StaticResource\s+([^}\s,]+)"))
+            {
+                string key = m.Groups[1].Value;
+                Assert(definedKeys.Contains(key), $"{name} references undefined StaticResource '{key}'.");
+            }
+        }
+
+        string flyout = File.ReadAllText(Path.Combine(appDir, "QuickFlyoutWindow.xaml"));
+        Assert(flyout.Contains("<RadioButton x:Name=\"BtnEco\"", StringComparison.Ordinal) &&
+               flyout.Contains("ModeDisabledHintText", StringComparison.Ordinal) &&
+               flyout.Contains("FlyoutWatchdogBadgeText", StringComparison.Ordinal),
+            "QuickFlyoutWindow must use accessible RadioButton mode selectors, in-place disabled hint, and live watchdog badge.");
+
+        string dash = File.ReadAllText(Path.Combine(appDir, "DashboardWindow.xaml"));
+        Assert(dash.Contains("DashWatchdogBadgeBorder", StringComparison.Ordinal) &&
+               !dash.Contains("Quiet • 2,200", StringComparison.Ordinal),
+            "DashboardWindow must bind live watchdog badge border and avoid misleading 'Quiet' fixed-RPM label.");
     }
 
     private static void AssertThrows<TException>(Action action) where TException : Exception

@@ -90,10 +90,10 @@ public sealed class AppConfig
     public bool AllowAuditedOemHidControls { get; set; }
 
     /// <summary>
-    /// False (default) uses Apple macOS System Blue (#0A84FF / #007AFF).
-    /// True syncs accent highlights with the user's Windows Accent Color.
+    /// True (default) matches the user's Windows 11 Settings accent color.
+    /// False uses Power Tray's default accessible blue accent.
     /// </summary>
-    public bool UseWindowsAccentColor { get; set; }
+    public bool UseWindowsAccentColor { get; set; } = true;
 
     /// <summary>Default safe behavior: keep Power Tray running or revert reversible policies on full exit.</summary>
     public bool RestoreOnFullExit { get; set; } = true;

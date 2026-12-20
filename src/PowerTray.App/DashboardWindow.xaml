@@ -20,7 +20,7 @@
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
-        <!-- macOS System Settings Sidebar -->
+        <!-- Windows 11 Sidebar -->
         <Border Grid.Column="0"
                 Background="{DynamicResource PbSidebarBg}"
                 BorderBrush="{DynamicResource PbDividerBrush}"
@@ -51,7 +51,7 @@
                 </StackPanel>
 
                 <StackPanel>
-                    <RadioButton x:Name="NavOverview" Style="{StaticResource PbNavItem}" IsChecked="True" Checked="OnNavChecked" Tag="0">
+                    <RadioButton x:Name="NavOverview" Style="{StaticResource PbNavItem}" IsChecked="True" Checked="OnNavChecked" Tag="0" AutomationProperties.Name="Analytics">
                         <StackPanel Orientation="Horizontal">
                             <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbAccentBrush}" Margin="0,0,9,0">
                                 <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE9D9;" FontSize="11.5" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -60,7 +60,7 @@
                         </StackPanel>
                     </RadioButton>
 
-                    <RadioButton x:Name="NavThermals" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="1">
+                    <RadioButton x:Name="NavThermals" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="1" AutomationProperties.Name="Thermals and Fans">
                         <StackPanel Orientation="Horizontal">
                             <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbThermalBrush}" Margin="0,0,9,0">
                                 <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE9CA;" FontSize="11.5" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -69,7 +69,7 @@
                         </StackPanel>
                     </RadioButton>
 
-                    <RadioButton x:Name="NavPower" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="2">
+                    <RadioButton x:Name="NavPower" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="2" AutomationProperties.Name="Power and Modes">
                         <StackPanel Orientation="Horizontal">
                             <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbSuccessBrush}" Margin="0,0,9,0">
                                 <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE945;" FontSize="11.5" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -78,7 +78,7 @@
                         </StackPanel>
                     </RadioButton>
 
-                    <RadioButton x:Name="NavGpu" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="3">
+                    <RadioButton x:Name="NavGpu" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="3" AutomationProperties.Name="GPU and Apps">
                         <StackPanel Orientation="Horizontal">
                             <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbIndigoBrush}" Margin="0,0,9,0">
                                 <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE7F4;" FontSize="11.5" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -87,7 +87,7 @@
                         </StackPanel>
                     </RadioButton>
 
-                    <RadioButton x:Name="NavBattery" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="4">
+                    <RadioButton x:Name="NavBattery" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="4" AutomationProperties.Name="Battery">
                         <StackPanel Orientation="Horizontal">
                             <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbSuccessBrush}" Margin="0,0,9,0">
                                 <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE83F;" FontSize="11.5" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -96,7 +96,7 @@
                         </StackPanel>
                     </RadioButton>
 
-                    <RadioButton x:Name="NavDiagnostics" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="5">
+                    <RadioButton x:Name="NavDiagnostics" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="5" AutomationProperties.Name="Diagnostics">
                         <StackPanel Orientation="Horizontal">
                             <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbTealBrush}" Margin="0,0,9,0">
                                 <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE9F5;" FontSize="11.5" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -105,7 +105,7 @@
                         </StackPanel>
                     </RadioButton>
 
-                    <RadioButton x:Name="NavSettings" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="6">
+                    <RadioButton x:Name="NavSettings" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="6" AutomationProperties.Name="Settings">
                         <StackPanel Orientation="Horizontal">
                             <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbGrayBadgeBrush}" Margin="0,0,9,0">
                                 <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE713;" FontSize="11.5" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -452,17 +452,22 @@
                                     <TextBlock Text="Driverless standard-user USB HID control on verified Razer Blade 16 (0x029F). Only Auto can stop fans (0 RPM)."
                                                FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                 </StackPanel>
-                                <Border Grid.Column="1" VerticalAlignment="Top" Padding="9,3.5" CornerRadius="10" Background="{DynamicResource PbSuccessFillBrush}">
-                                    <TextBlock x:Name="DashWatchdogBadge" Text="Watchdog ≥82°C CPU / ≥78°C GPU" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource PbSuccessBrush}"/>
+                                <Border x:Name="DashWatchdogBadgeBorder" Grid.Column="1" VerticalAlignment="Top" Padding="9,4" CornerRadius="{StaticResource PbRadiusMd}" Background="{DynamicResource PbControlBg}" BorderBrush="{DynamicResource PbBorderBrush}" BorderThickness="1">
+                                    <TextBlock x:Name="DashWatchdogBadge" Text="OEM Auto (watchdog standby)" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextSecondary}"/>
                                 </Border>
                             </Grid>
 
                             <WrapPanel Orientation="Horizontal" Margin="0,0,0,10">
-                                <Button x:Name="DashBtnFanAuto" Style="{StaticResource PbChipButtonActive}" Content="Auto (OEM)" Margin="0,0,6,4" Click="OnDashFanPresetClick" Tag="auto"/>
-                                <Button x:Name="DashBtnFanQuiet" Style="{StaticResource PbChipButton}" Content="Quiet • 2,200" Margin="0,0,6,4" Click="OnDashFanPresetClick" Tag="2200"/>
-                                <Button x:Name="DashBtnFanMid" Style="{StaticResource PbChipButton}" Content="Mid • 3,000" Margin="0,0,6,4" Click="OnDashFanPresetClick" Tag="3000"/>
-                                <Button x:Name="DashBtnFanCool" Style="{StaticResource PbChipButton}" Content="Cool • 4,000" Margin="0,0,6,4" Click="OnDashFanPresetClick" Tag="4000"/>
-                                <Button x:Name="DashBtnFanMax" Style="{StaticResource PbChipButton}" Content="Max • 5,000" Margin="0,0,0,4" Click="OnDashFanPresetClick" Tag="5000"/>
+                                <Button x:Name="DashBtnFanAuto" Style="{StaticResource PbChipButtonActive}" Content="Auto (OEM)" Margin="0,0,6,4"
+                                        AutomationProperties.Name="Set fans to OEM Auto curve" ToolTip="OEM automatic curve (can drop to 0 RPM when cool)." Click="OnDashFanPresetClick" Tag="auto"/>
+                                <Button x:Name="DashBtnFanQuiet" Style="{StaticResource PbChipButton}" Content="2,200 RPM" Margin="0,0,6,4"
+                                        AutomationProperties.Name="Set manual fans to 2,200 RPM" ToolTip="Fixed 2,200 RPM manual target (may be louder than OEM Auto at 0 RPM)." Click="OnDashFanPresetClick" Tag="2200"/>
+                                <Button x:Name="DashBtnFanMid" Style="{StaticResource PbChipButton}" Content="3,000 RPM" Margin="0,0,6,4"
+                                        AutomationProperties.Name="Set manual fans to 3,000 RPM" ToolTip="Fixed 3,000 RPM manual target." Click="OnDashFanPresetClick" Tag="3000"/>
+                                <Button x:Name="DashBtnFanCool" Style="{StaticResource PbChipButton}" Content="4,000 RPM" Margin="0,0,6,4"
+                                        AutomationProperties.Name="Set manual fans to 4,000 RPM" ToolTip="Fixed 4,000 RPM manual target." Click="OnDashFanPresetClick" Tag="4000"/>
+                                <Button x:Name="DashBtnFanMax" Style="{StaticResource PbChipButton}" Content="5,000 RPM" Margin="0,0,0,4"
+                                        AutomationProperties.Name="Set manual fans to 5,000 RPM" ToolTip="Fixed 5,000 RPM manual target." Click="OnDashFanPresetClick" Tag="5000"/>
                             </WrapPanel>
 
                             <Grid Margin="0,0,0,12">
@@ -757,6 +762,7 @@
                                         TickFrequency="1" SmallChange="1" LargeChange="5"
                                         IsSnapToTickEnabled="True"
                                         VerticalAlignment="Center"
+                                        AutomationProperties.Name="Battery charge limit percentage"
                                         ValueChanged="OnBatCareSliderValueChanged"
                                         Thumb.DragStarted="OnBatCareDragStarted"
                                         Thumb.DragCompleted="OnBatCareDragCompleted"
@@ -821,12 +827,12 @@
                     </Border>
                 </StackPanel>
 
-                <!-- PAGE 6: SETTINGS (GROUPED MACOS SYSTEM SETTINGS) -->
+                <!-- PAGE 6: SETTINGS (WINDOWS 11 GROUPED SECTIONS) -->
                 <StackPanel x:Name="PageSettings" Visibility="Collapsed">
                     <TextBlock Text="Settings" FontFamily="{StaticResource PbDisplayFont}" FontSize="26" FontWeight="Bold" Margin="0,0,0,16"/>
 
                     <!-- Group 1: Appearance -->
-                    <TextBlock Text="APPEARANCE" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource PbTextMuted}" Margin="6,0,0,6"/>
+                    <TextBlock Text="APPEARANCE" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextMuted}" Margin="6,0,0,6"/>
                     <Border Style="{StaticResource PbCard}" Margin="0,0,0,14">
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -835,15 +841,16 @@
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0" Margin="0,0,16,0">
                                 <TextBlock Text="Match Windows Accent Color" FontSize="12.5" FontWeight="SemiBold"/>
-                                <TextBlock Text="Off (default) uses Apple macOS System Blue. On syncs highlights with your Windows Settings accent color."
-                                           FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                <TextBlock Text="On (default) matches your Windows 11 Settings accent color. Off uses Power Tray's default accessible blue accent."
+                                           FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                             </StackPanel>
-                            <CheckBox Grid.Column="1" x:Name="SetUseWinAccentToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center" Click="OnUseWinAccentClick"/>
+                            <CheckBox Grid.Column="1" x:Name="SetUseWinAccentToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center"
+                                      AutomationProperties.Name="Match Windows Accent Color" Click="OnUseWinAccentClick"/>
                         </Grid>
                     </Border>
 
                     <!-- Group 2: General & Telemetry -->
-                    <TextBlock Text="GENERAL &amp; TELEMETRY" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource PbTextMuted}" Margin="6,0,0,6"/>
+                    <TextBlock Text="GENERAL &amp; TELEMETRY" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextMuted}" Margin="6,0,0,6"/>
                     <Border Style="{StaticResource PbCard}" Margin="0,0,0,14">
                         <StackPanel>
                             <Grid Margin="0,0,0,12">
@@ -854,9 +861,10 @@
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
                                     <TextBlock Text="Hardware thermal &amp; fan sensors (read-only)" FontSize="12.5" FontWeight="SemiBold"/>
                                     <TextBlock Text="Reads CPU/GPU temperature, fan RPM, charger rating, and Battery Care status from Razer EC without any GPU wake."
-                                               FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                               FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
-                                <CheckBox Grid.Column="1" x:Name="SetEcSensorsToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center" Click="OnEcSensorsToggleClick"/>
+                                <CheckBox Grid.Column="1" x:Name="SetEcSensorsToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center"
+                                          AutomationProperties.Name="Hardware thermal and fan sensors read-only" Click="OnEcSensorsToggleClick"/>
                             </Grid>
 
                             <Rectangle Height="1" Fill="{DynamicResource PbDividerBrush}" Margin="0,0,0,12"/>
@@ -869,9 +877,10 @@
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
                                     <TextBlock Text="Change notifications" FontSize="12.5" FontWeight="SemiBold"/>
                                     <TextBlock Text="Show a Windows notification when refresh rate, mode, or thermal watchdog state changes."
-                                               FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                               FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
-                                <CheckBox Grid.Column="1" x:Name="SetNotifyToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center" Click="OnNotifyToggleClick"/>
+                                <CheckBox Grid.Column="1" x:Name="SetNotifyToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center"
+                                          AutomationProperties.Name="Change notifications" Click="OnNotifyToggleClick"/>
                             </Grid>
 
                             <Rectangle Height="1" Fill="{DynamicResource PbDividerBrush}" Margin="0,0,0,12"/>
@@ -884,9 +893,10 @@
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
                                     <TextBlock Text="Restore original settings on exit" FontSize="12.5" FontWeight="SemiBold"/>
                                     <TextBlock Text="Reverts Power Tray's scheme, display, and OEM hardware changes whenever you fully quit from the tray."
-                                               FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                               FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
-                                <CheckBox Grid.Column="1" x:Name="SetRestoreOnExitToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center" Click="OnRestoreOnExitClick"/>
+                                <CheckBox Grid.Column="1" x:Name="SetRestoreOnExitToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center"
+                                          AutomationProperties.Name="Restore original settings on exit" Click="OnRestoreOnExitClick"/>
                             </Grid>
 
                             <Rectangle Height="1" Fill="{DynamicResource PbDividerBrush}" Margin="0,0,0,12"/>
@@ -899,9 +909,10 @@
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
                                     <TextBlock Text="Start with Windows (minimized)" FontSize="12.5" FontWeight="SemiBold"/>
                                     <TextBlock Text="Launches Power Tray silently to the system tray when you sign in (synced live with HKCU Run key)."
-                                               FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                               FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
-                                <CheckBox Grid.Column="1" x:Name="SetStartupToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center" Click="OnStartupClick"/>
+                                <CheckBox Grid.Column="1" x:Name="SetStartupToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center"
+                                          AutomationProperties.Name="Start with Windows minimized" Click="OnStartupClick"/>
                             </Grid>
 
                             <Rectangle Height="1" Fill="{DynamicResource PbDividerBrush}" Margin="0,0,0,12"/>
@@ -914,15 +925,16 @@
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
                                     <TextBlock Text="Save redacted diagnostic log" FontSize="12.5" FontWeight="SemiBold"/>
                                     <TextBlock Text="Records mode changes, sleep/resume, watchdog reverts, and SafeCore decisions to a 2 MB rolling log."
-                                               FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                               FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
-                                <CheckBox Grid.Column="1" x:Name="SetPersistLogsToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center" Click="OnPersistLogsClick"/>
+                                <CheckBox Grid.Column="1" x:Name="SetPersistLogsToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center"
+                                          AutomationProperties.Name="Save redacted diagnostic log" Click="OnPersistLogsClick"/>
                             </Grid>
                         </StackPanel>
                     </Border>
 
                     <!-- Group 3: Opt-In OEM Hardware Controls -->
-                    <TextBlock Text="OEM HARDWARE CONTROLS (OPT-IN • RAZER BLADE 16 0x029F)" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource PbTextMuted}" Margin="6,0,0,6"/>
+                    <TextBlock Text="OEM HARDWARE CONTROLS (OPT-IN • RAZER BLADE 16 0x029F)" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextMuted}" Margin="6,0,0,6"/>
                     <Border Style="{StaticResource PbCard}" Margin="0,0,0,14">
                         <StackPanel>
                             <Grid>
@@ -933,10 +945,11 @@
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
                                     <TextBlock Text="Enable audited Razer Blade 16 HID controls" FontSize="12.5" FontWeight="SemiBold"/>
                                     <TextBlock Text="Off by default. Unlocks bounded fan speed (2,000–5,000 RPM with automatic ≥82°C CPU / ≥78°C GPU watchdog revert to OEM Auto), Battery Care charge limit (50–100%), keyboard backlight, lid logo, and safe OEM presets. Zero kernel drivers, zero admin, zero undervolt/overclock/BIOS writes."
-                                               FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
-                                    <TextBlock x:Name="SetOemHardwareStatusText" FontSize="10.5" Foreground="{DynamicResource PbTextSecondary}" Margin="0,4,0,0"/>
+                                               FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                    <TextBlock x:Name="SetOemHardwareStatusText" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" Margin="0,4,0,0"/>
                                 </StackPanel>
-                                <CheckBox Grid.Column="1" x:Name="SetOemHidToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center" Click="OnOemHidToggleClick"/>
+                                <CheckBox Grid.Column="1" x:Name="SetOemHidToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center"
+                                          AutomationProperties.Name="Enable audited Razer Blade 16 HID controls" Click="OnOemHidToggleClick"/>
                             </Grid>
 
                             <StackPanel x:Name="SetOemLightingPanel" Visibility="Collapsed" Margin="0,12,0,0">
@@ -958,6 +971,7 @@
                                             TickFrequency="5" SmallChange="5" LargeChange="20"
                                             IsSnapToTickEnabled="True"
                                             VerticalAlignment="Center"
+                                            AutomationProperties.Name="Keyboard backlight brightness"
                                             ValueChanged="OnSetKbdSliderValueChanged"
                                             Thumb.DragStarted="OnSetKbdDragStarted"
                                             Thumb.DragCompleted="OnSetKbdDragCompleted"
@@ -973,9 +987,10 @@
                                     </Grid.ColumnDefinitions>
                                     <StackPanel>
                                         <TextBlock Text="Lid Logo Lighting" FontSize="12.5" FontWeight="Medium"/>
-                                        <TextBlock Text="Turn off the exterior Razer lid logo to save power on battery or USB-C." FontSize="11" Foreground="{DynamicResource PbTextMuted}"/>
+                                        <TextBlock Text="Turn off the exterior Razer lid logo to save power on battery or USB-C." FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}"/>
                                     </StackPanel>
-                                    <CheckBox Grid.Column="1" x:Name="SetLidLogoToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center" Click="OnSetLidLogoClick"/>
+                                    <CheckBox Grid.Column="1" x:Name="SetLidLogoToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center"
+                                              AutomationProperties.Name="Lid Logo Lighting" Click="OnSetLidLogoClick"/>
                                 </Grid>
                             </StackPanel>
                         </StackPanel>
