@@ -554,3 +554,69 @@ public sealed record GovernorDecision(
     string Headline,
     IReadOnlyList<string> Reasons,
     IReadOnlyList<string> Warnings);
+
+public enum JournalReadStatus
+{
+    Missing,
+    Valid,
+    Corrupt,
+    UnsupportedSchema,
+    IoError,
+}
+
+public enum RestoreResourceOutcome
+{
+    Restored,
+    AlreadyVerified,
+    Deferred,
+    Failed,
+    MissingOriginal,
+    AmbiguousLegacy,
+}
+
+public sealed record RestoreResourceResult(
+    string ResourceId,
+    string ResourceLabel,
+    RestoreResourceOutcome Outcome,
+    string Message,
+    bool IsSafetyCritical = false,
+    string? RetryHint = null)
+{
+    public bool IsResolved => Outcome is RestoreResourceOutcome.Restored or RestoreResourceOutcome.AlreadyVerified;
+}
+
+public sealed record RestoreSummary(
+    JournalReadStatus InitialJournalStatus,
+    bool IsComplete,
+    bool IsVerifiedNoOp,
+    IReadOnlyList<RestoreResourceResult> Resources,
+    int PendingCount,
+    string? FinalizationError = null,
+    string? RetryInstruction = null)
+{
+    public bool HasSafetyFailure => Resources.Any(r => r.IsSafetyCritical && !r.IsResolved);
+    public IReadOnlyList<RestoreResourceResult> Unresolved => Resources.Where(r => !r.IsResolved).ToList();
+
+    public IReadOnlyList<OperationResult> ToOperationResults()
+    {
+        var list = new List<OperationResult>(Resources.Count + (FinalizationError is null ? 0 : 1));
+        foreach (RestoreResourceResult r in Resources)
+        {
+            list.Add(r.IsResolved
+                ? OperationResult.Ok(r.ResourceId, r.Message, verified: true)
+                : OperationResult.Failed(r.ResourceId, r.Message));
+        }
+
+        if (!string.IsNullOrWhiteSpace(FinalizationError))
+        {
+            list.Add(OperationResult.Failed("JournalFinalize", $"Recovery journal persistence failed: {FinalizationError}"));
+        }
+
+        if (list.Count == 0 && !IsComplete)
+        {
+            list.Add(OperationResult.Failed("Restore", RetryInstruction ?? "Recovery is incomplete."));
+        }
+
+        return list;
+    }
+}

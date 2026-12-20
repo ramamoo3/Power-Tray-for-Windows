@@ -136,6 +136,20 @@ internal static class Program
         Run("[v1.1.0] EmergencyRevertFanToAuto succeeds even when AllowAuditedOemHidControls is disabled", TestEmergencyRevertFanToAutoWorksEvenWhenOptInDisabled);
         Run("[v1.1.0] AppConfig v1.1.0 fields default safely & Level 2 remains clamped", TestConfigSanitizesNewV110Fields);
 
+        // 15. Slice A — Durable Recovery Journal & Per-Resource Reconciliation Tests
+        Run("[Slice A] RestoreAllDetailed keeps OEM-only journal when backend unavailable & recovers on reconnect", TestSliceAOemUnavailableThenReconnect);
+        Run("[Slice A] RestoreAllDetailed persists mixed Windows success while retaining OEM failure & avoids replay", TestSliceAMixedWindowsOkOemFailIdempotent);
+        Run("[Slice A] RestoreAllDetailed reports MissingOriginal when required originals are absent", TestSliceAMissingOriginalStaysOutstanding);
+        Run("[Slice A] RestoreAllDetailed refuses writes to mismatched device identity", TestSliceAWrongDeviceRefusesWrites);
+        Run("[Slice A] RecoveryJournal typed read handles corrupt, truncated, empty, unsupported schema & I/O error untouched", TestSliceACorruptEmptyUnsupportedIoErrors);
+        Run("[Slice A] RecoveryJournal TrySave/TryClear finalization failure retains durable obligation", TestSliceAFinalWriteFailureRetainsObligation);
+        Run("[Slice A] RecoveryJournal backup validation rejects stale, completed-clean & wrong-device backups", TestSliceABackupValidation);
+        Run("[Slice A] RecoveryJournal migrates legacy v1.1 fixture & flags ambiguous generic pending", TestSliceALegacyV11Migration);
+        Run("[Slice A] RecoveryJournal cross-process mutex reports busy & handles abandoned mutex", TestSliceACrossProcessMutexAndAbandoned);
+        Run("[Slice A] EmergencyRevertFanToAuto preserves unrelated pending/modified resource flags", TestSliceAEmergencyAutoPreservesUnrelatedFlags);
+        Run("[Slice A] Interrupted PendingOemFanManual recovers to Auto even on unreadable journal live check", TestSliceAInterruptedFanAndUnreadableLiveEmergency);
+        Run("[Slice A] SafeExecutor refuses inventing Balanced overlay when TryReadPowerModeOverlays fails", TestSliceANoInventedOverlayOriginal);
+
         Console.WriteLine(new string('-', 64));
         Console.WriteLine($"TOTAL: {_passed} passed, {_failed} failed");
         return _failed == 0 ? 0 : 1;
@@ -1959,6 +1973,411 @@ internal static class Program
         }.SanitizeAndValidate();
         Assert(clamped.AccessLevel == AccessLevel.Level0Monitoring, "Level 2 enum must remain clamped to Level 0.");
         Assert(clamped.AllowAuditedOemHidControls && clamped.UseWindowsAccentColor, "Opt-in v1.1.0 flags must preserve cleanly.");
+    }
+
+    private sealed class FaultyJournalFileOps : IJournalFileOps
+    {
+        private readonly DiskJournalFileOps _inner = DiskJournalFileOps.Instance;
+        public bool FailReadAccessDenied { get; set; }
+        public bool FailWrite { get; set; }
+        public int FailWriteAfterSuccessCount { get; set; } = -1;
+        public int WriteCalls { get; private set; }
+        public int ReadCalls { get; private set; }
+
+        public bool Exists(string path) => _inner.Exists(path);
+        public string ReadAllText(string path)
+        {
+            ReadCalls++;
+            if (FailReadAccessDenied) throw new UnauthorizedAccessException("Simulated read access denied.");
+            return _inner.ReadAllText(path);
+        }
+        public void WriteAtomicFlushed(string targetPath, string content)
+        {
+            WriteCalls++;
+            if (FailWrite || (FailWriteAfterSuccessCount >= 0 && WriteCalls > FailWriteAfterSuccessCount))
+            {
+                throw new IOException("Simulated atomic replace / disk full failure.");
+            }
+            _inner.WriteAtomicFlushed(targetPath, content);
+        }
+        public void DeleteQuietly(string path) => _inner.DeleteQuietly(path);
+        public void EnsureDirectory(string targetPath) => _inner.EnsureDirectory(targetPath);
+        public bool ProbeWrite(string targetPath) => !FailWrite && _inner.ProbeWrite(targetPath);
+    }
+
+    private static void TestSliceAOemUnavailableThenReconnect()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string jPath = Path.Combine(dir, "journal.json");
+            var journal = new RecoveryJournal(jPath);
+            var sys = new MockSystemInfoReader();
+            var oemOnline = new MockRazerOemControlBackend { CurrentPerfPreset = RazerSafePerfPreset.Silent, BatteryChargeLimitPercent = 100 };
+            var execOnline = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), sys, oemOnline);
+            var ctx = ValidLevel1Ctx(PowerSourceKind.UsbPdLimited) with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+
+            Assert(execOnline.SetOemFanManualRpm(2400, ctx, 54, 44).Succeeded, "Manual fan apply should succeed.");
+            Assert(execOnline.SetOemBatteryChargeLimit(80, ctx).Succeeded, "Battery care apply should succeed.");
+
+            // Reopen a fresh journal instance with OEM backend unavailable.
+            var journalReopen = new RecoveryJournal(jPath);
+            var execOffline = new SafeExecutor(new SafeCore(), journalReopen, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), sys, razerOem: null);
+            RestoreSummary offSummary = execOffline.RestoreAllDetailed();
+            Assert(!offSummary.IsComplete && offSummary.PendingCount >= 2, "OEM-only journal must NOT complete when backend is unavailable.");
+            Assert(offSummary.Unresolved.All(r => r.Outcome == RestoreResourceOutcome.Deferred), "Unavailable OEM resources must be Deferred.");
+            Assert(journalReopen.ReadDetailed().Data.HasFanSafetyObligation, "Fan obligation must survive failed offline restore.");
+            Assert(journalReopen.ReadDetailed().Data.PowerTrayModifiedBatteryLimit, "Battery care obligation must survive failed offline restore.");
+
+            // Reconnect and retry -> must restore and clear cleanly.
+            var execReconnected = new SafeExecutor(new SafeCore(), new RecoveryJournal(jPath), new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), sys, oemOnline);
+            RestoreSummary onSummary = execReconnected.RestoreAllDetailed();
+            Assert(onSummary.IsComplete && onSummary.PendingCount == 0, "Reconnect restore must complete.");
+            Assert(oemOnline.CurrentFanMode == "Auto" && oemOnline.CurrentPerfPreset == RazerSafePerfPreset.Silent, "Fan and Silent preset must restore.");
+            Assert(oemOnline.BatteryChargeLimitPercent == 100, "Battery care must restore to 100%.");
+            Assert(new RecoveryJournal(jPath).ReadDetailed().IsClean, "Journal must be clean after full restore.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestSliceAMixedWindowsOkOemFailIdempotent()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string jPath = Path.Combine(dir, "journal.json");
+            var journal = new RecoveryJournal(jPath);
+            var power = new MockPowerBackend();
+            var oem = new MockRazerOemControlBackend { CurrentPerfPreset = RazerSafePerfPreset.Balanced };
+            var sys = new MockSystemInfoReader();
+            var exec = new SafeExecutor(new SafeCore(), journal, power, new MockDisplayBackend(), new MockGpuPreferenceStore(), sys, oem);
+            var ctx = ValidLevel1Ctx(PowerSourceKind.UsbPdLimited) with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+
+            Assert(exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Portable), PowerControlStrategy.DuplicatedScheme, ctx, false).Succeeded, "Scheme apply failed.");
+            Assert(exec.SetOemFanManualRpm(2600, ctx, 50, 42).Succeeded, "Manual fan apply failed.");
+
+            oem.FailNextWrite = true;
+            int oemWritesBefore = oem.WriteCount;
+            RestoreSummary first = exec.RestoreAllDetailed();
+            Assert(!first.IsComplete, "Mixed restore must stay incomplete when OEM fan fails.");
+            Assert(first.Resources.Any(r => r.ResourceId == "RestorePowerScheme" && r.Outcome == RestoreResourceOutcome.Restored), "Windows scheme must restore independently.");
+            Assert(first.Resources.Any(r => r.ResourceId == "RestoreOemFanManual" && r.Outcome == RestoreResourceOutcome.Failed), "OEM fan failure must be reported.");
+            Assert(power.ActiveSchemeGuid == power.OriginalSchemeGuid, "Original scheme must be active.");
+            Assert(!new RecoveryJournal(jPath).ReadDetailed().Data.PowerTrayModifiedScheme, "Already-restored scheme flag must be cleared on disk.");
+            Assert(new RecoveryJournal(jPath).ReadDetailed().Data.HasFanSafetyObligation, "Failed OEM fan flag must stay persisted.");
+
+            // Retry with OEM working -> must NOT replay power scheme!
+            oem.FailNextWrite = false;
+            RestoreSummary second = exec.RestoreAllDetailed();
+            Assert(second.IsComplete, "Second restore must succeed.");
+            Assert(!second.Resources.Any(r => r.ResourceId == "RestorePowerScheme"), "Already-restored power scheme must NOT be replayed.");
+            Assert(oem.WriteCount == oemWritesBefore + 1, "Exactly one OEM Auto write should run on retry.");
+
+            // Third restore -> verified no-op with zero backend writes!
+            RestoreSummary third = exec.RestoreAllDetailed();
+            Assert(third.IsComplete && third.IsVerifiedNoOp, "Third restore must be a verified no-op.");
+            Assert(oem.WriteCount == oemWritesBefore + 1, "No-op restore must perform zero OEM writes.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestSliceAMissingOriginalStaysOutstanding()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string jPath = Path.Combine(dir, "journal.json");
+            var journal = new RecoveryJournal(jPath);
+            var sys = new MockSystemInfoReader();
+            var data = new RecoveryJournalData
+            {
+                HardwareFingerprint = sys.Fingerprint,
+                DeviceIdentityKey = RecoveryJournalData.ComputeDeviceIdentityKey(sys.Fingerprint),
+                PowerTrayModifiedRefreshRate = true,
+                OriginalPrimaryRefreshHz = null,
+                PowerTrayModifiedOemFan = true,
+                OriginalOemPerfMode = null,
+                PowerTrayModifiedOverlay = true,
+                OriginalAcOverlay = WindowsPowerModeOverlay.Balanced,
+                OriginalDcOverlay = null,
+            };
+            Assert(journal.TrySave(data, out _), "Seed journal save failed.");
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), sys, new MockRazerOemControlBackend());
+            RestoreSummary summary = exec.RestoreAllDetailed();
+            Assert(!summary.IsComplete && summary.PendingCount == 3, "Missing originals must remain outstanding.");
+            Assert(summary.Unresolved.All(r => r.Outcome == RestoreResourceOutcome.MissingOriginal), "Every missing-original item must report MissingOriginal.");
+            Assert(journal.ReadDetailed().Data.HasAnyRecordedChanges, "Journal must NOT be cleared when originals are missing.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestSliceAWrongDeviceRefusesWrites()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string jPath = Path.Combine(dir, "journal.json");
+            var journal = new RecoveryJournal(jPath);
+            var sysOrig = new MockSystemInfoReader();
+            var oemOrig = new MockRazerOemControlBackend { CurrentPerfPreset = RazerSafePerfPreset.Silent };
+            var powerOrig = new MockPowerBackend();
+            var execOrig = new SafeExecutor(new SafeCore(), journal, powerOrig, new MockDisplayBackend(), new MockGpuPreferenceStore(), sysOrig, oemOrig);
+            var ctx = ValidLevel1Ctx(PowerSourceKind.UsbPdLimited) with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+            Assert(execOrig.SetOemFanManualRpm(2400, ctx, 52, 42).Succeeded, "Seed manual fan failed.");
+            Assert(execOrig.ApplyProfile(ProfileCatalog.Get(ProfileId.Portable), PowerControlStrategy.DuplicatedScheme, ctx, false).Succeeded, "Seed scheme failed.");
+
+            var sysOther = new MockSystemInfoReader { Fingerprint = sysOrig.Fingerprint with { BiosVersion = "9.99", Model = "OtherLaptop" } };
+            var oemOther = new MockRazerOemControlBackend();
+            var powerOther = new MockPowerBackend();
+            var execOther = new SafeExecutor(new SafeCore(), new RecoveryJournal(jPath), powerOther, new MockDisplayBackend(), new MockGpuPreferenceStore(), sysOther, oemOther);
+            RestoreSummary summary = execOther.RestoreAllDetailed();
+            Assert(!summary.IsComplete && summary.Unresolved.All(r => r.Outcome == RestoreResourceOutcome.Deferred), "Mismatched device must defer all writes.");
+            Assert(oemOther.WriteCount == 0 && powerOther.WriteCount == 0, "ZERO writes allowed to mismatched replacement hardware.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestSliceACorruptEmptyUnsupportedIoErrors()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string jPath = Path.Combine(dir, "journal.json");
+            var sys = new MockSystemInfoReader();
+            var power = new MockPowerBackend();
+
+            // 1. Corrupt / truncated JSON
+            File.WriteAllText(jPath, "{ \"schemaVersion\": 2, \"powerTray");
+            var jCorrupt = new RecoveryJournal(jPath);
+            var rCorrupt = jCorrupt.ReadDetailed();
+            Assert(rCorrupt.Status == JournalReadStatus.Corrupt && !rCorrupt.IsReadable && !rCorrupt.IsClean, "Truncated JSON must be Corrupt.");
+            Assert(File.ReadAllText(jPath) == "{ \"schemaVersion\": 2, \"powerTray", "Corrupt file must be preserved untouched.");
+            var execCorrupt = new SafeExecutor(new SafeCore(), jCorrupt, power, new MockDisplayBackend(), new MockGpuPreferenceStore(), sys);
+            Assert(!execCorrupt.ApplyProfile(ProfileCatalog.Get(ProfileId.Portable), PowerControlStrategy.DuplicatedScheme, ValidLevel1Ctx(), false).Succeeded,
+                "Modifying tx must be blocked on corrupt journal.");
+
+            // 2. Empty file
+            File.WriteAllText(jPath, "   \r\n");
+            Assert(new RecoveryJournal(jPath).ReadDetailed().Status == JournalReadStatus.Corrupt, "Empty file must be Corrupt.");
+
+            // 3. Unsupported schema version
+            File.WriteAllText(jPath, "{\"schemaVersion\":99}");
+            Assert(new RecoveryJournal(jPath).ReadDetailed().Status == JournalReadStatus.UnsupportedSchema, "Unknown schema must be UnsupportedSchema.");
+
+            // 4. Access denied / I/O error on read
+            var faulty = new FaultyJournalFileOps { FailReadAccessDenied = true };
+            var jIo = new RecoveryJournal(jPath, faulty);
+            Assert(jIo.ReadDetailed().Status == JournalReadStatus.IoError, "Access denied must map to IoError.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestSliceAFinalWriteFailureRetainsObligation()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string jPath = Path.Combine(dir, "journal.json");
+            var faulty = new FaultyJournalFileOps();
+            var journal = new RecoveryJournal(jPath, faulty);
+            var power = new MockPowerBackend();
+            var exec = new SafeExecutor(new SafeCore(), journal, power, new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader());
+
+            Assert(exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Portable), PowerControlStrategy.DuplicatedScheme, ValidLevel1Ctx(), false).Succeeded, "Apply failed.");
+
+            // Fail every write during restore -> restore MUST report failure and retain the prior durable obligation on disk!
+            faulty.FailWrite = true;
+            RestoreSummary failed = exec.RestoreAllDetailed();
+            Assert(!failed.IsComplete && !string.IsNullOrWhiteSpace(failed.FinalizationError), "Save failure during restore must yield IsComplete=false and FinalizationError.");
+
+            faulty.FailWrite = false;
+            var reopened = new RecoveryJournal(jPath).ReadDetailed();
+            Assert(reopened.Status == JournalReadStatus.Valid && reopened.Data.PowerTrayModifiedScheme, "Durable obligation must remain intact on disk after failed save.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestSliceABackupValidation()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string jPath = Path.Combine(dir, "journal.json");
+            var journal = new RecoveryJournal(jPath);
+            var fp = new MockSystemInfoReader().Fingerprint;
+            string myKey = RecoveryJournalData.ComputeDeviceIdentityKey(fp);
+
+            var active = new RecoveryJournalData { DeviceIdentityKey = myKey, HardwareFingerprint = fp, PowerTrayModifiedScheme = true, OriginalActiveSchemeGuid = WindowsPowerGuids.BalancedScheme };
+            Assert(journal.TrySave(active, out _), "Save active failed.");
+            Assert(journal.TryInspectBackup(myKey, 1, out var bk, out _) && bk is not null, "Valid active backup should pass.");
+            Assert(!journal.TryInspectBackup("0000000000000000", 1, out _, out _), "Wrong device backup must be rejected.");
+            Assert(!journal.TryInspectBackup(myKey, active.Generation + 5, out _, out _), "Stale generation backup must be rejected.");
+
+            Assert(journal.TryClear(out _), "TryClear failed.");
+            Assert(!journal.TryInspectBackup(myKey, 1, out _, out _), "Completed-clean backup must never resurrect prior state.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestSliceALegacyV11Migration()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string jPath = Path.Combine(dir, "journal.json");
+            // Copied shape of v1.1 serializer with generic HasPendingTransaction=true and PowerTrayModifiedOemFan=true.
+            string legacyJson = @"{
+              ""schemaVersion"": 1,
+              ""updatedAtUtc"": ""2026-12-20T01:00:00+00:00"",
+              ""hardwareFingerprint"": {
+                ""manufacturer"": ""Razer"",
+                ""model"": ""Blade 16 - RZ09-0483"",
+                ""baseBoardProduct"": ""SO690"",
+                ""biosVersion"": ""2.02"",
+                ""cpuName"": ""13th Gen Intel(R) Core(TM) i9-13950HX"",
+                ""osBuild"": 26300
+              },
+              ""hasPendingTransaction"": true,
+              ""pendingDescription"": ""Change something vague"",
+              ""powerTrayModifiedOemFan"": true,
+              ""originalOemPerfMode"": ""Silent"",
+              ""powerTrayModifiedBatteryLimit"": true,
+              ""originalBatteryChargeLimitPercent"": 100
+            }";
+            File.WriteAllText(jPath, legacyJson);
+            var journal = new RecoveryJournal(jPath);
+            var read = journal.ReadDetailed();
+            Assert(read.Status == JournalReadStatus.Valid, "v1.1 JSON must load cleanly.");
+            Assert(read.Data.HasLegacyAmbiguousPending, "Generic pending-only v1.1 record must flag HasLegacyAmbiguousPending.");
+            Assert(read.Data.PowerTrayModifiedOemFan && read.Data.OriginalOemPerfMode == "Silent", "Legacy fan flag must be preserved.");
+            Assert(read.Data.PowerTrayModifiedBatteryLimit && read.Data.OriginalBatteryChargeLimitPercent == 100, "Legacy battery care flag must be preserved.");
+
+            var oem = new MockRazerOemControlBackend { CurrentFanMode = "Manual", CurrentPerfPreset = RazerSafePerfPreset.Balanced, BatteryChargeLimitPercent = 80 };
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader(), oem);
+            RestoreSummary summary = exec.RestoreAllDetailed();
+            Assert(!summary.IsComplete, "Ambiguous legacy pending record must block clean completion.");
+            Assert(summary.Unresolved.Any(r => r.Outcome == RestoreResourceOutcome.AmbiguousLegacy), "Must report AmbiguousLegacy explicitly.");
+            Assert(oem.CurrentFanMode == "Auto" && oem.BatteryChargeLimitPercent == 100, "Known structured legacy OEM items must still recover.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestSliceACrossProcessMutexAndAbandoned()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string jPath = Path.Combine(dir, "journal.json");
+            var journal = new RecoveryJournal(jPath);
+            string mutexName = journal.MutexName;
+
+            using var ready = new ManualResetEventSlim(false);
+            using var release = new ManualResetEventSlim(false);
+            Exception? holderErr = null;
+            var holder = new Thread(() =>
+            {
+                try
+                {
+                    using var m = new Mutex(false, mutexName);
+                    m.WaitOne();
+                    ready.Set();
+                    release.Wait();
+                    m.ReleaseMutex();
+                }
+                catch (Exception ex) { holderErr = ex; }
+            });
+            holder.Start();
+            Assert(ready.Wait(TimeSpan.FromSeconds(5)), "Mutex holder failed to start.");
+
+            bool gotBusy = !journal.TryAcquireTransactionScope(TimeSpan.FromMilliseconds(150), out var scope, out string err, out _);
+            release.Set();
+            holder.Join();
+            scope?.Dispose();
+            Assert(holderErr is null, $"Holder threw: {holderErr}");
+            Assert(gotBusy && err.Contains("Another Power Tray process", StringComparison.OrdinalIgnoreCase), "Competing lock must return busy message.");
+
+            // Acquire again once released -> succeeds cleanly.
+            Assert(journal.TryAcquireTransactionScope(TimeSpan.FromSeconds(1), out var scope2, out _, out bool abandoned), "Lock should be free after release.");
+            scope2?.Dispose();
+            Assert(!abandoned, "Normal release should not report abandoned.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestSliceAEmergencyAutoPreservesUnrelatedFlags()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string jPath = Path.Combine(dir, "journal.json");
+            var journal = new RecoveryJournal(jPath);
+            var sys = new MockSystemInfoReader();
+            var oem = new MockRazerOemControlBackend { CurrentFanMode = "Auto", CurrentPerfPreset = RazerSafePerfPreset.Silent, BatteryChargeLimitPercent = 100 };
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), sys, oem);
+            var ctx = ValidLevel1Ctx(PowerSourceKind.UsbPdLimited) with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+
+            Assert(exec.SetOemFanManualRpm(2400, ctx, 50, 40).Succeeded, "Manual fan failed.");
+            var d = journal.ReadDetailed().Data;
+            d.PendingScheme = true;
+            d.PowerTrayModifiedBatteryLimit = true;
+            d.OriginalBatteryChargeLimitPercent = 100;
+            Assert(journal.TrySave(d, out _), "Seed unrelated flags failed.");
+
+            OperationResult rev = exec.EmergencyRevertFanToAuto("CPU hit 82C.");
+            Assert(rev.Succeeded && oem.CurrentFanMode == "Auto", "Emergency Auto must succeed.");
+            var after = journal.ReadDetailed().Data;
+            Assert(!after.HasFanSafetyObligation, "Manual fan obligation should clear after confirmed Auto.");
+            Assert(after.PendingScheme && after.HasPendingTransaction, "Unrelated PendingScheme must NOT be cleared by EmergencyRevertFanToAuto.");
+            Assert(after.PowerTrayModifiedBatteryLimit, "Unrelated Battery Care flag must NOT be cleared.");
+            Assert(after.PowerTrayModifiedOemFan, "Original Silent preset obligation must remain when emergency forced Balanced.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestSliceAInterruptedFanAndUnreadableLiveEmergency()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string jPath = Path.Combine(dir, "journal.json");
+            File.WriteAllText(jPath, "{broken");
+            var oem = new MockRazerOemControlBackend { CurrentFanMode = "Manual", CurrentManualRpm = 2200, CurrentPerfPreset = RazerSafePerfPreset.Balanced };
+            var exec = new SafeExecutor(new SafeCore(), new RecoveryJournal(jPath), new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader(), oem);
+            RestoreSummary summary = exec.RestoreAllDetailed();
+            Assert(!summary.IsComplete, "Unreadable journal must keep restore incomplete.");
+            Assert(oem.CurrentFanMode == "Auto", "Live emergency Auto must still run on verified Manual device even with corrupt journal.");
+            Assert(File.ReadAllText(jPath) == "{broken", "Corrupt journal file must remain untouched.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestSliceANoInventedOverlayOriginal()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string jPath = Path.Combine(dir, "journal.json");
+            var power = new UnreadableOverlayMockPower();
+            var exec = new SafeExecutor(new SafeCore(), new RecoveryJournal(jPath), power, new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader());
+            OperationResult res = exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Portable), PowerControlStrategy.BalancedWithOverlay, ValidLevel1Ctx(), false);
+            Assert(!res.Succeeded && power.WriteCount == 0, "Must abort instead of inventing Balanced overlay when read fails.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private sealed class UnreadableOverlayMockPower : IPowerBackend
+    {
+        private readonly MockPowerBackend _inner = new();
+        public int WriteCount => _inner.WriteCount;
+        public IReadOnlyList<PowerSchemeInfo> ListSchemes() => _inner.ListSchemes();
+        public PowerPlanSettingsSnapshot? ReadActiveSchemeSettings() => _inner.ReadActiveSchemeSettings();
+        public PowerPlanSettingsSnapshot? ReadSchemeSettings(Guid schemeGuid) => _inner.ReadSchemeSettings(schemeGuid);
+        public bool TryGetOrCreateManagedScheme(Guid baseSchemeGuid, out Guid managedSchemeGuid, out string error) => _inner.TryGetOrCreateManagedScheme(baseSchemeGuid, out managedSchemeGuid, out error);
+        public bool TryApplyPolicyToScheme(Guid schemeGuid, ProfilePolicy policy, out string error, ProfilePolicy? dcPolicy = null) => _inner.TryApplyPolicyToScheme(schemeGuid, policy, out error, dcPolicy);
+        public bool TryActivateScheme(Guid schemeGuid, out string error) => _inner.TryActivateScheme(schemeGuid, out error);
+        public bool TrySetPowerModeOverlays(WindowsPowerModeOverlay acOverlay, WindowsPowerModeOverlay dcOverlay, out string error) => _inner.TrySetPowerModeOverlays(acOverlay, dcOverlay, out error);
+        public bool TryReadPowerModeOverlays(out WindowsPowerModeOverlay? acOverlay, out WindowsPowerModeOverlay? dcOverlay) { acOverlay = null; dcOverlay = null; return false; }
+        public bool VerifyPolicyApplied(Guid schemeGuid, ProfilePolicy expectedPolicy, out string details, ProfilePolicy? expectedDcPolicy = null) => _inner.VerifyPolicyApplied(schemeGuid, expectedPolicy, out details, expectedDcPolicy);
     }
 
     private static void AssertThrows<TException>(Action action) where TException : Exception

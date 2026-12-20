@@ -381,31 +381,73 @@ internal static class Program
         bool fpOk = host.FingerprintCache.VerifyReadOnly(inv.Fingerprint).Valid;
         var blocking = Win32ConflictDetector.GetBlockingConflictNames(inv.Conflicts);
         GovernorDecision decision = host.Governor.Evaluate(snap, config, fpOk, blocking.Count > 0, blocking);
-        RecoveryJournalData journal = host.Journal.Load();
+        JournalReadResult journalRead = host.Journal.ReadDetailed();
+        RecoveryJournalData journal = journalRead.Data;
 
         Console.WriteLine("Power Tray Diagnostics");
         Console.WriteLine(new string('-', 60));
         Console.WriteLine(decision.Headline);
         foreach (string r in decision.Reasons) Console.WriteLine($"  Reason:  {r}");
         foreach (string w in decision.Warnings) Console.WriteLine($"  Warning: {w}");
+        Console.WriteLine($"Recovery journal status:              {journalRead.Status}");
+        if (!string.IsNullOrWhiteSpace(journalRead.ErrorMessage))
+        {
+            Console.WriteLine($"Recovery journal error:               {DiagnosticsRedactor.RedactText(journalRead.ErrorMessage, Environment.UserName, Environment.MachineName)}");
+        }
         Console.WriteLine($"Recovery journal pending transaction: {journal.HasPendingTransaction}");
+        Console.WriteLine($"Recovery journal legacy ambiguous:    {journal.HasLegacyAmbiguousPending}");
+        Console.WriteLine($"Recovery journal fan obligation:      {journal.HasFanSafetyObligation}");
         Console.WriteLine($"Recovery journal recorded changes:    {journal.HasAnyRecordedChanges}");
         Console.WriteLine($"Original power scheme recorded:       {journal.OriginalActiveSchemeName ?? "None (untouched)"}");
+        IReadOnlyList<string> pendingItems = host.Executor.DescribeRecordedChanges(journal);
+        if (pendingItems.Count > 0)
+        {
+            Console.WriteLine("Recorded resources:");
+            foreach (string item in pendingItems) Console.WriteLine($"  - {item}");
+        }
         return 0;
     }
 
     private static int HandleRestore(WindowsPlatformHost host)
     {
-        Console.WriteLine("Restoring original Windows settings recorded by Power Tray...");
-        IReadOnlyList<OperationResult> results = host.Executor.RestoreAll();
-        bool allOk = true;
-        foreach (OperationResult r in results)
+        Console.WriteLine("Restoring original settings recorded by Power Tray...");
+        RestoreSummary summary = host.Executor.RestoreAllDetailed();
+        foreach (RestoreResourceResult r in summary.Resources)
         {
-            Console.WriteLine($"  [{(r.Succeeded ? "OK" : "FAIL")}] {r.Operation}: {r.Message}");
-            if (!r.Succeeded) allOk = false;
+            string tag = r.Outcome switch
+            {
+                RestoreResourceOutcome.Restored => "OK",
+                RestoreResourceOutcome.AlreadyVerified => "VERIFIED",
+                RestoreResourceOutcome.Deferred => "DEFERRED",
+                RestoreResourceOutcome.MissingOriginal => "MISSING",
+                RestoreResourceOutcome.AmbiguousLegacy => "AMBIGUOUS",
+                _ => "FAIL",
+            };
+            string safeMsg = DiagnosticsRedactor.RedactText(r.Message, Environment.UserName, Environment.MachineName);
+            Console.WriteLine($"  [{tag}] {r.ResourceLabel}: {safeMsg}");
+            if (!r.IsResolved && !string.IsNullOrWhiteSpace(r.RetryHint))
+            {
+                Console.WriteLine($"          Next: {r.RetryHint}");
+            }
         }
-        host.CrashGuard.Reset();
-        return allOk ? 0 : 1;
+
+        if (!string.IsNullOrWhiteSpace(summary.FinalizationError))
+        {
+            string safeErr = DiagnosticsRedactor.RedactText(summary.FinalizationError, Environment.UserName, Environment.MachineName);
+            Console.Error.WriteLine($"  [FAIL] Journal finalization: {safeErr}");
+        }
+
+        if (summary.IsComplete)
+        {
+            host.CrashGuard.Reset();
+            return 0;
+        }
+
+        if (!string.IsNullOrWhiteSpace(summary.RetryInstruction))
+        {
+            Console.Error.WriteLine($"Restore incomplete ({summary.PendingCount} unresolved item(s)). {summary.RetryInstruction}");
+        }
+        return 1;
     }
 
     private static int HandleExportDiagnostics(WindowsPlatformHost host, AppConfig config)

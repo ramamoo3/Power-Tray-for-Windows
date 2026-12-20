@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using PowerTray.Core;
 
@@ -5,7 +7,13 @@ namespace PowerTray.Safety;
 
 public sealed class RecoveryJournalData
 {
-    public int SchemaVersion { get; set; } = 1;
+    public const int CurrentSchemaVersion = 2;
+
+    public int SchemaVersion { get; set; } = CurrentSchemaVersion;
+    public long Generation { get; set; }
+    public string? OperationId { get; set; }
+    public string? DeviceIdentityKey { get; set; }
+    public bool CompletedClean { get; set; }
     public DateTimeOffset UpdatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public HardwareFingerprint? HardwareFingerprint { get; set; }
 
@@ -24,6 +32,8 @@ public sealed class RecoveryJournalData
 
     public bool HasPendingTransaction { get; set; }
     public string? PendingDescription { get; set; }
+
+    // v1.1 committed modification flags (kept intact for backward compatibility & migration).
     public bool PowerTrayModifiedScheme { get; set; }
     public bool PowerTrayModifiedOverlay { get; set; }
     public bool PowerTrayModifiedRefreshRate { get; set; }
@@ -36,88 +46,531 @@ public sealed class RecoveryJournalData
     public bool PowerTrayModifiedLidLogo { get; set; }
     public bool? OriginalLidLogoOn { get; set; }
 
+    // v2 resource-specific pending & safety obligation fields.
+    public bool PendingScheme { get; set; }
+    public bool PendingOverlay { get; set; }
+    public bool PendingRefreshRate { get; set; }
+    public bool PendingGpuPreferences { get; set; }
+    public bool PowerTrayModifiedOemFanManual { get; set; }
+    public bool PendingOemFanManual { get; set; }
+    public int? RequestedManualFanRpm { get; set; }
+    public bool PendingOemPerfPreset { get; set; }
+    public bool PendingBatteryLimit { get; set; }
+    public bool PendingKeyboardBrightness { get; set; }
+    public bool PendingLidLogo { get; set; }
+    public bool HasLegacyAmbiguousPending { get; set; }
+
+    /// <summary>
+    /// True when the user exited cleanly with RestoreOnFullExit=false while routine (non-manual-fan)
+    /// settings were intentionally kept. Prevents startup from undoing intentional preferences.
+    /// </summary>
+    public bool RetainedOnCleanExit { get; set; }
+
+    public string? LastFanRecoveryReason { get; set; }
+    public DateTimeOffset? LastFanRecoveryAttemptUtc { get; set; }
+    public string? LastFanRecoveryError { get; set; }
+    public string? LastUnresolvedSummary { get; set; }
+
     public bool HasAnyRecordedChanges =>
         PowerTrayModifiedScheme ||
         PowerTrayModifiedOverlay ||
         PowerTrayModifiedRefreshRate ||
         PowerTrayModifiedOemFan ||
+        PowerTrayModifiedOemFanManual ||
         PowerTrayModifiedBatteryLimit ||
         PowerTrayModifiedKeyboardBrightness ||
         PowerTrayModifiedLidLogo ||
         OriginalGpuPreferenceRawValues.Count > 0;
+
+    public bool HasAnyPendingResource =>
+        PendingScheme ||
+        PendingOverlay ||
+        PendingRefreshRate ||
+        PendingGpuPreferences ||
+        PendingOemFanManual ||
+        PendingOemPerfPreset ||
+        PendingBatteryLimit ||
+        PendingKeyboardBrightness ||
+        PendingLidLogo;
+
+    public bool HasFanSafetyObligation =>
+        PowerTrayModifiedOemFanManual ||
+        PendingOemFanManual;
+
+    public bool HasAnyUnresolvedObligation =>
+        HasAnyRecordedChanges ||
+        HasAnyPendingResource ||
+        HasPendingTransaction ||
+        HasLegacyAmbiguousPending;
+
+    public void RefreshAggregatePendingFlag()
+    {
+        HasPendingTransaction = HasAnyPendingResource || HasLegacyAmbiguousPending;
+    }
+
+    public RecoveryJournalData DeepCopy()
+    {
+        string json = JsonSerializer.Serialize(this, JsonDefaults.Options);
+        return JsonSerializer.Deserialize<RecoveryJournalData>(json, JsonDefaults.Options) ?? new RecoveryJournalData();
+    }
+
+    public static string ComputeDeviceIdentityKey(HardwareFingerprint fp)
+    {
+        string raw = fp.ComputeSummaryKey().ToUpperInvariant();
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(raw));
+        return Convert.ToHexString(hash)[..16];
+    }
+
+    public bool MatchesDevice(HardwareFingerprint current)
+    {
+        string currentKey = ComputeDeviceIdentityKey(current);
+        if (!string.IsNullOrWhiteSpace(DeviceIdentityKey))
+        {
+            return string.Equals(DeviceIdentityKey, currentKey, StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (HardwareFingerprint is not null)
+        {
+            return HardwareFingerprint.Matches(current);
+        }
+
+        // Legacy records without any captured identity cannot prove hardware match for device-specific OEM writes.
+        return false;
+    }
+
+    public bool HasCapturedDeviceIdentity =>
+        !string.IsNullOrWhiteSpace(DeviceIdentityKey) || HardwareFingerprint is not null;
+}
+
+public sealed record JournalReadResult(
+    JournalReadStatus Status,
+    RecoveryJournalData Data,
+    string? ErrorMessage = null,
+    bool LockAbandoned = false)
+{
+    public bool IsReadable => Status is JournalReadStatus.Missing or JournalReadStatus.Valid;
+    public bool IsClean => Status == JournalReadStatus.Missing ||
+        (Status == JournalReadStatus.Valid && !Data.HasAnyUnresolvedObligation);
+}
+
+internal interface IJournalFileOps
+{
+    bool Exists(string path);
+    string ReadAllText(string path);
+    void WriteAtomicFlushed(string targetPath, string content);
+    void DeleteQuietly(string path);
+    void EnsureDirectory(string targetPath);
+    bool ProbeWrite(string targetPath);
+}
+
+internal sealed class DiskJournalFileOps : IJournalFileOps
+{
+    public static readonly DiskJournalFileOps Instance = new();
+
+    public bool Exists(string path) => File.Exists(path);
+
+    public string ReadAllText(string path) => File.ReadAllText(path, Encoding.UTF8);
+
+    public void EnsureDirectory(string targetPath)
+    {
+        string? dir = Path.GetDirectoryName(targetPath);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            Directory.CreateDirectory(dir);
+        }
+    }
+
+    public void WriteAtomicFlushed(string targetPath, string content)
+    {
+        EnsureDirectory(targetPath);
+        string tempPath = $"{targetPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(content);
+            using (var fs = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(bytes, 0, bytes.Length);
+                fs.Flush(flushToDisk: true);
+            }
+
+            File.Move(tempPath, targetPath, overwrite: true);
+        }
+        finally
+        {
+            DeleteQuietly(tempPath);
+        }
+    }
+
+    public void DeleteQuietly(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // Best-effort cleanup of temp file.
+        }
+    }
+
+    public bool ProbeWrite(string targetPath)
+    {
+        string probe = $"{targetPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.probe";
+        try
+        {
+            EnsureDirectory(targetPath);
+            using (var fs = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                fs.WriteByte((byte)'o');
+                fs.Flush(flushToDisk: false);
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            DeleteQuietly(probe);
+        }
+    }
 }
 
 /// <summary>
-/// Atomic write-before-apply journal for all reversible Level 1 Windows settings.
-/// Survives process crashes so Recovery/Restore can revert cleanly.
+/// Durable, atomic write-before-apply journal for all reversible Windows and opt-in OEM settings.
+///
+/// Lock order (never invert):
+///   1. AppController._workLock (background worker only — never UI dispatcher)
+///   2. SafeExecutor._txLock
+///   3. RecoveryJournal._lock (never held during HID I/O or UI callbacks)
+///   4. Session-local named Mutex (Local\PowerTray.Journal.&lt;hash&gt;) for GUI/CLI serialization.
+///
+/// Abandoned mutex ownership is accepted safely so an interrupted process can be reconciled on retry.
 /// </summary>
 public sealed class RecoveryJournal
 {
+    public static readonly TimeSpan DefaultCrossProcessLockTimeout = TimeSpan.FromSeconds(3);
+
     private readonly string _path;
+    private readonly string _backupPath;
+    private readonly string _mutexName;
+    private readonly IJournalFileOps _fs;
     private readonly object _lock = new();
+    private long _lastObservedGeneration;
+
+    public string JournalPath => _path;
+    public string BackupPath => _backupPath;
+    public string? LastBackupWarning { get; private set; }
+    internal string MutexName => _mutexName;
 
     public RecoveryJournal(string? path = null)
+        : this(path, DiskJournalFileOps.Instance)
     {
-        _path = path ?? PowerTrayPaths.JournalPath;
     }
 
-    public RecoveryJournalData Load()
+    internal RecoveryJournal(string? path, IJournalFileOps fileOps)
     {
+        _path = Path.GetFullPath(path ?? PowerTrayPaths.JournalPath);
+        _backupPath = _path + ".bak";
+        _fs = fileOps;
+        string pathHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(_path.ToUpperInvariant())))[..16];
+        _mutexName = $@"Local\PowerTray.Journal.{pathHash}";
+    }
+
+    public bool TryAcquireTransactionScope(
+        TimeSpan timeout,
+        out IDisposable? scope,
+        out string error,
+        out bool abandoned)
+    {
+        abandoned = false;
+        scope = null;
+        error = string.Empty;
+
+        Mutex? mutex = null;
+        bool acquired = false;
+        try
+        {
+            mutex = new Mutex(initiallyOwned: false, _mutexName);
+            try
+            {
+                acquired = mutex.WaitOne(timeout);
+            }
+            catch (AbandonedMutexException)
+            {
+                // Previous process terminated while holding lock; ownership is now ours to reconcile.
+                acquired = true;
+                abandoned = true;
+            }
+
+            if (!acquired)
+            {
+                mutex.Dispose();
+                error = "Another Power Tray process is currently updating the recovery journal. Please retry shortly.";
+                return false;
+            }
+
+            scope = new MutexScope(mutex);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (acquired && mutex is not null)
+            {
+                try { mutex.ReleaseMutex(); } catch { }
+            }
+            mutex?.Dispose();
+            error = $"Could not coordinate recovery journal access: {ex.Message}";
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Typed read preserving unreadable/corrupt/unsupported files untouched.
+    /// Never overwrites or erases the journal on failure.
+    /// </summary>
+    public JournalReadResult ReadDetailed()
+    {
+        lock (_lock)
+        {
+            if (!TryAcquireTransactionScope(DefaultCrossProcessLockTimeout, out IDisposable? scope, out string lockErr, out bool abandoned))
+            {
+                return new JournalReadResult(JournalReadStatus.IoError, new RecoveryJournalData(), lockErr);
+            }
+
+            using (scope)
+            {
+                return ReadDetailedCore(abandoned);
+            }
+        }
+    }
+
+    private JournalReadResult ReadDetailedCore(bool lockAbandoned)
+    {
+        try
+        {
+            if (!_fs.Exists(_path))
+            {
+                return new JournalReadResult(JournalReadStatus.Missing, new RecoveryJournalData(), LockAbandoned: lockAbandoned);
+            }
+
+            string rawJson = _fs.ReadAllText(_path);
+            JournalReadResult parsed = ParseAndNormalize(rawJson, lockAbandoned);
+            if (parsed.Status == JournalReadStatus.Valid && parsed.Data.Generation > _lastObservedGeneration)
+            {
+                _lastObservedGeneration = parsed.Data.Generation;
+            }
+
+            return parsed;
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return new JournalReadResult(JournalReadStatus.IoError, new RecoveryJournalData(),
+                $"Access denied reading recovery journal: {ex.Message}", lockAbandoned);
+        }
+        catch (IOException ex)
+        {
+            return new JournalReadResult(JournalReadStatus.IoError, new RecoveryJournalData(),
+                $"I/O error reading recovery journal: {ex.Message}", lockAbandoned);
+        }
+        catch (Exception ex)
+        {
+            return new JournalReadResult(JournalReadStatus.IoError, new RecoveryJournalData(),
+                $"Failed to read recovery journal: {ex.Message}", lockAbandoned);
+        }
+    }
+
+    /// <summary>
+    /// Backward-compatible read returning deserialized data (or empty placeholder on unreadable file).
+    /// Modifying and recovery paths MUST use ReadDetailed() instead.
+    /// </summary>
+    public RecoveryJournalData Load() => ReadDetailed().Data;
+
+    /// <summary>
+    /// Validates the companion backup file for diagnostics/manual recovery only.
+    /// Refuses stale generations, completed-clean backups, unsupported schemas, and mismatched devices.
+    /// </summary>
+    public bool TryInspectBackup(
+        string? expectedDeviceIdentityKey,
+        long minimumAcceptedGeneration,
+        out RecoveryJournalData? backupData,
+        out string reason)
+    {
+        backupData = null;
         lock (_lock)
         {
             try
             {
-                if (!File.Exists(_path))
+                if (!_fs.Exists(_backupPath))
                 {
-                    return new RecoveryJournalData();
+                    reason = "No backup journal exists.";
+                    return false;
                 }
 
-                string json = File.ReadAllText(_path);
-                return JsonSerializer.Deserialize<RecoveryJournalData>(json, JsonDefaults.Options) ?? new RecoveryJournalData();
+                JournalReadResult parsed = ParseAndNormalize(_fs.ReadAllText(_backupPath), lockAbandoned: false);
+                if (parsed.Status != JournalReadStatus.Valid)
+                {
+                    reason = $"Backup journal rejected ({parsed.Status}): {parsed.ErrorMessage}";
+                    return false;
+                }
+
+                if (parsed.Data.CompletedClean)
+                {
+                    reason = "Backup journal is already marked completed cleanly and will not resurrect prior state.";
+                    return false;
+                }
+
+                long effectiveMinGen = Math.Max(minimumAcceptedGeneration, _lastObservedGeneration);
+                if (parsed.Data.Generation < effectiveMinGen)
+                {
+                    reason = $"Backup journal generation {parsed.Data.Generation} is older than observed generation {effectiveMinGen}.";
+                    return false;
+                }
+
+                if (!string.IsNullOrWhiteSpace(expectedDeviceIdentityKey) &&
+                    !string.IsNullOrWhiteSpace(parsed.Data.DeviceIdentityKey) &&
+                    !string.Equals(expectedDeviceIdentityKey, parsed.Data.DeviceIdentityKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    reason = "Backup journal device identity does not match the current computer.";
+                    return false;
+                }
+
+                backupData = parsed.Data;
+                reason = "Validated backup journal matches current schema, generation, and device.";
+                return true;
             }
-            catch
+            catch (Exception ex)
             {
-                return new RecoveryJournalData();
+                reason = $"Could not inspect backup journal: {ex.Message}";
+                return false;
             }
         }
     }
 
     public bool TrySave(RecoveryJournalData data, out string error)
     {
+        return TrySaveInternal(data, allowOverwriteOfUnreadable: false, markCompletedClean: false, out error);
+    }
+
+    public bool TryClear(out string error)
+    {
         lock (_lock)
         {
-            string tempPath = $"{_path}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
-            try
+            if (!TryAcquireTransactionScope(DefaultCrossProcessLockTimeout, out IDisposable? scope, out string lockErr, out _))
             {
-                data.UpdatedAtUtc = DateTimeOffset.UtcNow;
-                string? dir = Path.GetDirectoryName(_path);
-                if (!string.IsNullOrEmpty(dir))
-                {
-                    Directory.CreateDirectory(dir);
-                }
-
-                string json = JsonSerializer.Serialize(data, JsonDefaults.Options);
-                File.WriteAllText(tempPath, json);
-                File.Move(tempPath, _path, overwrite: true);
-                error = string.Empty;
-                return true;
-            }
-            catch (Exception ex)
-            {
-                error = ex.Message;
+                error = lockErr;
                 return false;
             }
-            finally
+
+            using (scope)
             {
-                try
+                JournalReadResult current = ReadDetailedCore(lockAbandoned: false);
+                if (!current.IsReadable)
                 {
-                    if (File.Exists(tempPath)) File.Delete(tempPath);
+                    error = current.ErrorMessage ?? $"Cannot clear unreadable journal ({current.Status}).";
+                    return false;
                 }
-                catch
+
+                if (current.Status == JournalReadStatus.Missing)
                 {
-                    // Ignore cleanup race.
+                    error = string.Empty;
+                    return true;
                 }
+
+                var clean = new RecoveryJournalData
+                {
+                    SchemaVersion = RecoveryJournalData.CurrentSchemaVersion,
+                    Generation = Math.Max(current.Data.Generation, _lastObservedGeneration) + 1,
+                    CompletedClean = true,
+                    UpdatedAtUtc = DateTimeOffset.UtcNow,
+                    DeviceIdentityKey = current.Data.DeviceIdentityKey,
+                };
+                return TrySaveCore(clean, current, markCompletedClean: true, out error);
             }
+        }
+    }
+
+    private bool TrySaveInternal(
+        RecoveryJournalData data,
+        bool allowOverwriteOfUnreadable,
+        bool markCompletedClean,
+        out string error)
+    {
+        lock (_lock)
+        {
+            if (!TryAcquireTransactionScope(DefaultCrossProcessLockTimeout, out IDisposable? scope, out string lockErr, out _))
+            {
+                error = lockErr;
+                return false;
+            }
+
+            using (scope)
+            {
+                JournalReadResult existing = ReadDetailedCore(lockAbandoned: false);
+                if (!existing.IsReadable && !allowOverwriteOfUnreadable)
+                {
+                    error = existing.ErrorMessage ?? $"Refusing to overwrite unreadable recovery journal ({existing.Status}).";
+                    return false;
+                }
+
+                return TrySaveCore(data, existing, markCompletedClean, out error);
+            }
+        }
+    }
+
+    private bool TrySaveCore(
+        RecoveryJournalData data,
+        JournalReadResult existing,
+        bool markCompletedClean,
+        out string error)
+    {
+        try
+        {
+            long baseGen = Math.Max(
+                _lastObservedGeneration,
+                existing.IsReadable ? existing.Data.Generation : 0);
+
+            data.SchemaVersion = RecoveryJournalData.CurrentSchemaVersion;
+            data.Generation = Math.Max(data.Generation, baseGen) + 1;
+            data.CompletedClean = markCompletedClean;
+            data.UpdatedAtUtc = DateTimeOffset.UtcNow;
+            if (data.DeviceIdentityKey is null && data.HardwareFingerprint is not null)
+            {
+                data.DeviceIdentityKey = RecoveryJournalData.ComputeDeviceIdentityKey(data.HardwareFingerprint);
+            }
+
+            if (!markCompletedClean)
+            {
+                data.RefreshAggregatePendingFlag();
+            }
+
+            string json = JsonSerializer.Serialize(data, JsonDefaults.Options);
+            _fs.WriteAtomicFlushed(_path, json);
+            _lastObservedGeneration = data.Generation;
+
+            // Keep companion backup aligned with the latest committed generation so a missing/corrupt
+            // primary never resurrects stale completed changes.
+            try
+            {
+                _fs.WriteAtomicFlushed(_backupPath, json);
+                LastBackupWarning = null;
+            }
+            catch (Exception backupEx)
+            {
+                LastBackupWarning = $"Backup journal update failed: {backupEx.Message}";
+            }
+
+            error = string.Empty;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
         }
     }
 
@@ -125,41 +578,127 @@ public sealed class RecoveryJournal
     {
         lock (_lock)
         {
-            string probe = $"{_path}.{Environment.ProcessId}.{Guid.NewGuid():N}.probe";
-            try
-            {
-                string? dir = Path.GetDirectoryName(_path);
-                if (!string.IsNullOrEmpty(dir))
-                {
-                    Directory.CreateDirectory(dir);
-                }
-                File.WriteAllText(probe, "ok");
-                File.Delete(probe);
-                return true;
-            }
-            catch
+            JournalReadResult existing = ReadDetailed();
+            if (!existing.IsReadable)
             {
                 return false;
             }
-            finally
-            {
-                try
-                {
-                    if (File.Exists(probe)) File.Delete(probe);
-                }
-                catch
-                {
-                    // Ignore cleanup race.
-                }
-            }
+
+            return _fs.ProbeWrite(_path);
         }
     }
 
-    public void Clear()
+    [Obsolete("Use TryClear(out string error) so persistence failures are never ignored.")]
+    public void Clear() => _ = TryClear(out _);
+
+    private static JournalReadResult ParseAndNormalize(string rawJson, bool lockAbandoned)
     {
-        lock (_lock)
+        if (string.IsNullOrWhiteSpace(rawJson))
         {
-            TrySave(new RecoveryJournalData(), out _);
+            return new JournalReadResult(JournalReadStatus.Corrupt, new RecoveryJournalData(),
+                "Recovery journal file is empty.", lockAbandoned);
+        }
+
+        int rawSchemaVersion = 1;
+        bool hasExplicitSchema = false;
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(rawJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return new JournalReadResult(JournalReadStatus.Corrupt, new RecoveryJournalData(),
+                    "Recovery journal root is not a JSON object.", lockAbandoned);
+            }
+
+            foreach (JsonProperty prop in doc.RootElement.EnumerateObject())
+            {
+                if (prop.Name.Equals("schemaVersion", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasExplicitSchema = true;
+                    if (prop.Value.ValueKind != JsonValueKind.Number || !prop.Value.TryGetInt32(out rawSchemaVersion))
+                    {
+                        return new JournalReadResult(JournalReadStatus.Corrupt, new RecoveryJournalData(),
+                            "Recovery journal schemaVersion is invalid.", lockAbandoned);
+                    }
+                    break;
+                }
+            }
+        }
+        catch (JsonException ex)
+        {
+            return new JournalReadResult(JournalReadStatus.Corrupt, new RecoveryJournalData(),
+                $"Recovery journal JSON is corrupt: {ex.Message}", lockAbandoned);
+        }
+
+        if (hasExplicitSchema && rawSchemaVersion is not (1 or 2))
+        {
+            return new JournalReadResult(JournalReadStatus.UnsupportedSchema, new RecoveryJournalData(),
+                $"Recovery journal schema version {rawSchemaVersion} is not supported by this version of Power Tray.", lockAbandoned);
+        }
+
+        RecoveryJournalData? data;
+        try
+        {
+            data = JsonSerializer.Deserialize<RecoveryJournalData>(rawJson, JsonDefaults.Options);
+        }
+        catch (JsonException ex)
+        {
+            return new JournalReadResult(JournalReadStatus.Corrupt, new RecoveryJournalData(),
+                $"Recovery journal fields could not be parsed: {ex.Message}", lockAbandoned);
+        }
+
+        if (data is null)
+        {
+            return new JournalReadResult(JournalReadStatus.Corrupt, new RecoveryJournalData(),
+                "Recovery journal deserialized to null.", lockAbandoned);
+        }
+
+        data.OriginalGpuPreferenceRawValues ??= new(StringComparer.OrdinalIgnoreCase);
+
+        if (string.IsNullOrWhiteSpace(data.DeviceIdentityKey) && data.HardwareFingerprint is not null)
+        {
+            data.DeviceIdentityKey = RecoveryJournalData.ComputeDeviceIdentityKey(data.HardwareFingerprint);
+        }
+
+        // Legacy v1.1 migration: never lose flags and never guess what a generic pending-only record meant.
+        if (rawSchemaVersion == 1)
+        {
+            if (data.HasPendingTransaction && !data.HasAnyPendingResource)
+            {
+                data.HasLegacyAmbiguousPending = true;
+            }
+        }
+        else if (data.HasPendingTransaction && !data.HasAnyPendingResource)
+        {
+            data.HasLegacyAmbiguousPending = true;
+        }
+
+        data.SchemaVersion = RecoveryJournalData.CurrentSchemaVersion;
+        return new JournalReadResult(JournalReadStatus.Valid, data, LockAbandoned: lockAbandoned);
+    }
+
+    private sealed class MutexScope : IDisposable
+    {
+        private Mutex? _mutex;
+
+        public MutexScope(Mutex mutex) => _mutex = mutex;
+
+        public void Dispose()
+        {
+            Mutex? m = Interlocked.Exchange(ref _mutex, null);
+            if (m is null) return;
+            try
+            {
+                m.ReleaseMutex();
+            }
+            catch
+            {
+                // Ignore if already released/abandoned.
+            }
+            finally
+            {
+                m.Dispose();
+            }
         }
     }
 }

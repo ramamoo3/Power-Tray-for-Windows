@@ -8,4 +8,7 @@
     <ProjectReference Include="..\PowerTray.Core\PowerTray.Core.csproj" />
     <ProjectReference Include="..\PowerTray.Platform\PowerTray.Platform.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="PowerTray.Tests" />
+  </ItemGroup>
 </Project>

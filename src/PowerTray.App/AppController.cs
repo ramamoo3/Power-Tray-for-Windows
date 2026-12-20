@@ -36,6 +36,8 @@ internal sealed class AppController : IDisposable
     public GovernorDecision Decision { get; private set; }
     public IReadOnlyList<CapabilityEntry> Capabilities { get; private set; }
     public RecoveryJournalData CachedJournal { get; private set; }
+    public JournalReadStatus CachedJournalStatus { get; private set; } = JournalReadStatus.Missing;
+    public RestoreSummary? LastRestoreSummary { get; private set; }
     public CrashGuardState CachedCrashGuard { get; private set; }
     public TelemetryHistoryBuffer History { get; } = new(capacity: 90);
     public long InventoryVersion => Interlocked.Read(ref _inventoryVersion);
@@ -94,7 +96,9 @@ internal sealed class AppController : IDisposable
             SetBanner("Safe recovery triggered after repeated unexpected exits. Power Tray started in Level 0 Read-Only mode.", isSuccess: false);
         }
 
-        CachedJournal = _host.Journal.Load();
+        JournalReadResult journalRead = _host.Journal.ReadDetailed();
+        CachedJournalStatus = journalRead.Status;
+        CachedJournal = journalRead.Data;
         Inventory = _host.CollectInventory();
         FingerprintValid = Config.AccessLevel == AccessLevel.Level1WindowsSafe
             ? _host.FingerprintCache.VerifyOrInitialize(Inventory.Fingerprint).MatchesOrInitialized
@@ -102,6 +106,33 @@ internal sealed class AppController : IDisposable
         BlockingConflictNames = Win32ConflictDetector.GetBlockingConflictNames(Inventory.Conflicts);
         HasActiveConflict = BlockingConflictNames.Count > 0;
         _lastConflictCheckUtc = _host.Clock.UtcNow;
+
+        // Reconcile interrupted/safety obligations BEFORE automation or new OEM writes,
+        // without undoing intentional routine preferences saved on a clean exit.
+        if (!journalRead.IsReadable)
+        {
+            Config.AdaptiveEnabled = false;
+            SetBanner($"Recovery journal unreadable ({journalRead.Status}). Modifying actions paused; monitoring remains active.", isSuccess: false);
+        }
+        else if (journalRead.Data.HasFanSafetyObligation || journalRead.Data.HasAnyPendingResource || journalRead.Data.HasLegacyAmbiguousPending ||
+                 (journalRead.LockAbandoned && journalRead.Data.HasAnyRecordedChanges && !journalRead.Data.RetainedOnCleanExit))
+        {
+            bool fanOnly = journalRead.Data.RetainedOnCleanExit;
+            RestoreSummary startupRestore = _host.Executor.RestoreAllDetailed(includeRoutineCleanup: !fanOnly);
+            LastRestoreSummary = startupRestore;
+            JournalReadResult afterRead = _host.Journal.ReadDetailed();
+            CachedJournalStatus = afterRead.Status;
+            CachedJournal = afterRead.Data;
+            if (!startupRestore.IsComplete)
+            {
+                Config.AdaptiveEnabled = false;
+                SetBanner($"Recovery pending ({startupRestore.PendingCount} item(s)). Click Restore to retry.", isSuccess: false);
+            }
+            else if (!startupRestore.IsVerifiedNoOp)
+            {
+                SetBanner("Recovered interrupted settings from previous session.", isSuccess: true);
+            }
+        }
 
         Snapshot = _host.CollectTelemetry(Config, scope: TelemetryPollScope.FullUiVisible);
         History.Add(Snapshot);
@@ -323,7 +354,9 @@ internal sealed class AppController : IDisposable
         HasActiveConflict = BlockingConflictNames.Count > 0;
         _lastConflictCheckUtc = _host.Clock.UtcNow;
         Capabilities = _host.EvaluateCapabilities(Config, Inventory);
-        CachedJournal = _host.Journal.Load();
+        JournalReadResult journalRead = _host.Journal.ReadDetailed();
+        CachedJournalStatus = journalRead.Status;
+        CachedJournal = journalRead.Data;
         CachedCrashGuard = _host.CrashGuard.Load();
         Interlocked.Increment(ref _inventoryVersion);
     }
@@ -1019,20 +1052,36 @@ internal sealed class AppController : IDisposable
                 Config.ManualPinnedProfile = null;
                 _host.ConfigStore.Save(Config);
 
-                IReadOnlyList<OperationResult> results = _host.Executor.RestoreAll();
-                if (!_host.Journal.Load().PowerTrayModifiedOemFan)
+                RestoreSummary summary = _host.Executor.RestoreAllDetailed();
+                LastRestoreSummary = summary;
+                JournalReadResult afterRead = _host.Journal.ReadDetailed();
+                CachedJournalStatus = afterRead.Status;
+                CachedJournal = afterRead.Data;
+
+                if (afterRead.IsReadable && !afterRead.Data.HasFanSafetyObligation)
                 {
                     _host.ThermalWatchdog.ClearManualFan();
                 }
-                bool allOk = results.All(r => r.Succeeded);
-                _logger.Log("RESTORE", $"RestoreAll allOk={allOk}: {string.Join(" | ", results.Select(r => $"{r.Operation}={r.Succeeded}"))}", Config.PersistDiagnosticLogs);
-                SetBanner(
-                    allOk
-                        ? "✓ Original Windows settings restored. Power Tray is now in monitoring mode."
-                        : "Some settings could not be restored: " + string.Join("; ", results.Where(r => !r.Succeeded).Select(r => r.Message)),
-                    isSuccess: allOk);
 
-                _host.CrashGuard.Reset();
+                _logger.Log("RESTORE",
+                    $"RestoreAll complete={summary.IsComplete} pending={summary.PendingCount}: {string.Join(" | ", summary.Resources.Select(r => $"{r.ResourceId}={r.Outcome}"))}",
+                    Config.PersistDiagnosticLogs);
+
+                if (summary.IsComplete)
+                {
+                    _host.CrashGuard.Reset();
+                    SetBanner("Original settings restored and verified. Power Tray is now in monitoring mode.", isSuccess: true);
+                }
+                else
+                {
+                    string details = string.Join("; ", summary.Unresolved.Select(r => $"{r.ResourceLabel}: {r.Message}"));
+                    if (!string.IsNullOrWhiteSpace(summary.FinalizationError))
+                    {
+                        details = string.IsNullOrEmpty(details) ? summary.FinalizationError : $"{details}; {summary.FinalizationError}";
+                    }
+                    SetBanner($"Restore incomplete ({summary.PendingCount} pending): {details}", isSuccess: false);
+                }
+
                 RefreshInventoryLocked();
                 RefreshTickLocked(evaluateAndApply: false);
             }
