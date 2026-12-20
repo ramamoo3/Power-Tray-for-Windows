@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(PowerTrayBaseTfm)</TargetFramework>
+    <RootNamespace>PowerTray.Safety</RootNamespace>
+    <AssemblyName>PowerTray.Safety</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\PowerTray.Core\PowerTray.Core.csproj" />
+    <ProjectReference Include="..\PowerTray.Platform\PowerTray.Platform.csproj" />
+  </ItemGroup>
+</Project>

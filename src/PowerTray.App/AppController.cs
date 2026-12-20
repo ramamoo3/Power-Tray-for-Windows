@@ -1,0 +1,879 @@
+using System.IO;
+using System.Text.Json;
+using Microsoft.Win32;
+using PowerTray.Core;
+using PowerTray.Safety;
+using PowerTray.Windows;
+
+namespace PowerTray.App;
+
+/// <summary>
+/// Central application controller mediating UI, off-UI-thread background polling,
+/// S0ix sleep/resume, debounced power-source transitions, SafeCore validation, and tray updates.
+/// All Win32 / HID / PDH / process work runs on a single serialized background worker — NEVER on the WPF UI thread.
+/// </summary>
+internal sealed class AppController : IDisposable
+{
+    private readonly WindowsPlatformHost _host = new();
+    private readonly DiagnosticLogger _logger = new();
+    private readonly object _workLock = new();
+    private readonly CancellationTokenSource _cts = new();
+    private readonly AutoResetEvent _wakeSignal = new(false);
+    private readonly System.Threading.Timer _statusChangeDebounceTimer;
+    private readonly Thread _workerThread;
+
+    private DateTimeOffset _lastConflictCheckUtc = DateTimeOffset.MinValue;
+    private volatile bool _isSuspended;
+    private volatile bool _isSessionLocked;
+    private volatile bool _isUiVisible;
+    private volatile bool _disposed;
+    private int _pendingWakeMode; // 0 = scheduled (evaluate), 1 = UI-only refresh, 2 = urgent evaluate
+    private long _inventoryVersion = 1;
+
+    public AppConfig Config { get; private set; }
+    public SystemInventory Inventory { get; private set; }
+    public TelemetrySnapshot Snapshot { get; private set; }
+    public GovernorDecision Decision { get; private set; }
+    public IReadOnlyList<CapabilityEntry> Capabilities { get; private set; }
+    public RecoveryJournalData CachedJournal { get; private set; }
+    public CrashGuardState CachedCrashGuard { get; private set; }
+    public TelemetryHistoryBuffer History { get; } = new(capacity: 90);
+    public long InventoryVersion => Interlocked.Read(ref _inventoryVersion);
+    public bool FingerprintValid { get; private set; }
+    public bool HasActiveConflict { get; private set; }
+    public IReadOnlyList<string> BlockingConflictNames { get; private set; } = Array.Empty<string>();
+    public string? LastBannerMessage { get; private set; }
+    public bool LastBannerIsSuccess { get; private set; }
+    public bool CrashSafeModeTriggered { get; }
+
+    public event Action? StateUpdated;
+    public event Action<string, string>? NotificationRequested;
+
+    private void SetBanner(string? message, bool isSuccess = false)
+    {
+        LastBannerMessage = message;
+        LastBannerIsSuccess = isSuccess && !string.IsNullOrWhiteSpace(message);
+    }
+
+    public AppController()
+    {
+        CachedCrashGuard = _host.CrashGuard.MarkSessionStart();
+        CrashSafeModeTriggered = CachedCrashGuard.SafeModeTriggered;
+
+        var (loaded, warning) = _host.ConfigStore.Load();
+        Config = loaded;
+        if (warning is not null)
+        {
+            SetBanner(warning, isSuccess: false);
+        }
+
+        if (CrashSafeModeTriggered)
+        {
+            Config.AccessLevel = AccessLevel.Level0Monitoring;
+            Config.AdaptiveEnabled = false;
+            SetBanner("Safe recovery triggered after repeated unexpected exits. Power Tray started in Level 0 Read-Only mode.", isSuccess: false);
+        }
+
+        CachedJournal = _host.Journal.Load();
+        Inventory = _host.CollectInventory();
+        FingerprintValid = Config.AccessLevel == AccessLevel.Level1WindowsSafe
+            ? _host.FingerprintCache.VerifyOrInitialize(Inventory.Fingerprint).MatchesOrInitialized
+            : _host.FingerprintCache.VerifyReadOnly(Inventory.Fingerprint).Valid;
+        BlockingConflictNames = Win32ConflictDetector.GetBlockingConflictNames(Inventory.Conflicts);
+        HasActiveConflict = BlockingConflictNames.Count > 0;
+        _lastConflictCheckUtc = _host.Clock.UtcNow;
+
+        Snapshot = _host.CollectTelemetry(Config, scope: TelemetryPollScope.FullUiVisible);
+        History.Add(Snapshot);
+        Decision = _host.Governor.Evaluate(Snapshot, Config, FingerprintValid, HasActiveConflict, BlockingConflictNames);
+        Capabilities = _host.EvaluateCapabilities(Config, Inventory);
+        _logger.Log("STARTUP",
+            $"Power Tray v{AppVersionInfo.Current} started | Access={Config.AccessLevel} | Strategy={Config.PowerStrategy} | FingerprintValid={FingerprintValid} | CrashSafeMode={CrashSafeModeTriggered}",
+            Config.PersistDiagnosticLogs);
+
+        // Coalesce bursts of 3-5 rapid Windows USB-C PD negotiation events into a single clean evaluation.
+        _statusChangeDebounceTimer = new System.Threading.Timer(
+            _ => RequestBackgroundWake(evaluateAndApply: true),
+            null,
+            Timeout.Infinite,
+            Timeout.Infinite);
+
+        _workerThread = new Thread(BackgroundPollLoop)
+        {
+            Name = "PowerTray.TelemetryWorker",
+            IsBackground = true,
+            Priority = ThreadPriority.BelowNormal,
+        };
+        _workerThread.Start();
+    }
+
+    public WindowsPlatformHost Host => _host;
+
+    private int ComputePollIntervalSeconds()
+    {
+        if (_isUiVisible)
+        {
+            return Config.ActivePollIntervalSeconds;
+        }
+
+        if (_isSessionLocked || _host.SystemInfo.ReadUserIdleTime() >= TimeSpan.FromSeconds(60))
+        {
+            return Config.IdlePollIntervalSeconds;
+        }
+
+        return Config.BackgroundPollIntervalSeconds;
+    }
+
+    private void RequestBackgroundWake(bool evaluateAndApply)
+    {
+        if (_disposed || _isSuspended)
+        {
+            return;
+        }
+
+        int desired = evaluateAndApply ? 2 : 1;
+        // Preserve higher-priority evaluate request if one is already pending.
+        int prev;
+        do
+        {
+            prev = Volatile.Read(ref _pendingWakeMode);
+            if (prev >= desired) break;
+        }
+        while (Interlocked.CompareExchange(ref _pendingWakeMode, desired, prev) != prev);
+
+        try { _wakeSignal.Set(); } catch { }
+    }
+
+    private void BackgroundPollLoop()
+    {
+        while (!_cts.IsCancellationRequested && !_disposed)
+        {
+            int intervalSec = ComputePollIntervalSeconds();
+            bool signaled = false;
+            try
+            {
+                signaled = _wakeSignal.WaitOne(TimeSpan.FromSeconds(intervalSec));
+            }
+            catch
+            {
+                break;
+            }
+
+            if (_cts.IsCancellationRequested || _disposed || _isSuspended)
+            {
+                continue;
+            }
+
+            int mode = Interlocked.Exchange(ref _pendingWakeMode, 0);
+            bool evaluateAndApply = !signaled || mode != 1;
+
+            try
+            {
+                lock (_workLock)
+                {
+                    if (!_disposed && !_isSuspended)
+                    {
+                        RefreshTickLocked(evaluateAndApply);
+                    }
+                }
+            }
+            catch
+            {
+                // Keep background monitor resilient on transient Win32 errors.
+            }
+        }
+    }
+
+    public void SetUiVisible(bool visible)
+    {
+        _isUiVisible = visible;
+        if (visible && !_isSuspended)
+        {
+            // Immediately fetch full live telemetry off the UI thread so graphs/sensors wake smoothly.
+            RequestBackgroundWake(evaluateAndApply: false);
+        }
+    }
+
+    public void HandleSessionSwitch(SessionSwitchReason reason)
+    {
+        if (reason == SessionSwitchReason.SessionLock)
+        {
+            _isSessionLocked = true;
+        }
+        else if (reason == SessionSwitchReason.SessionUnlock)
+        {
+            _isSessionLocked = false;
+            RequestBackgroundWake(evaluateAndApply: true);
+        }
+    }
+
+    public void HandleDisplaySettingsChanged()
+    {
+        _host.HandleDisplaySettingsChanged();
+        if (_isUiVisible && !_isSuspended)
+        {
+            RequestBackgroundWake(evaluateAndApply: false);
+        }
+    }
+
+    public void HandlePowerModeChanged(PowerModes mode)
+    {
+        if (mode == PowerModes.Suspend)
+        {
+            _isSuspended = true;
+            _statusChangeDebounceTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            _logger.Log("POWER", "System entering Modern Standby / Suspend — closing EC HID handle.", Config.PersistDiagnosticLogs);
+            Task.Run(() =>
+            {
+                lock (_workLock)
+                {
+                    if (!_disposed)
+                    {
+                        _host.HandleSuspend();
+                    }
+                }
+            });
+            return;
+        }
+
+        if (mode == PowerModes.Resume)
+        {
+            _isSuspended = false;
+            _logger.Log("POWER", "System resumed from sleep — refreshing inventory and governor.", Config.PersistDiagnosticLogs);
+            Task.Run(() =>
+            {
+                lock (_workLock)
+                {
+                    if (_disposed || _isSuspended) return;
+                    _host.Governor.Reset();
+                    RefreshInventoryLocked();
+                    RefreshTickLocked(evaluateAndApply: true);
+                }
+            });
+            return;
+        }
+
+        if (mode == PowerModes.StatusChange && !_isSuspended)
+        {
+            _host.HandlePowerSourceChanged();
+            // Debounce 750ms to coalesce rapid USB-C PD negotiation bursts.
+            try
+            {
+                _statusChangeDebounceTimer.Change(750, Timeout.Infinite);
+            }
+            catch
+            {
+                // Ignore if disposed during shutdown.
+            }
+        }
+    }
+
+    public void RefreshFullInventory()
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                RefreshInventoryLocked();
+                RefreshTickLocked(evaluateAndApply: false);
+            }
+        });
+    }
+
+    private void RefreshInventoryLocked()
+    {
+        Inventory = _host.CollectInventory();
+        FingerprintValid = Config.AccessLevel == AccessLevel.Level1WindowsSafe
+            ? _host.FingerprintCache.VerifyOrInitialize(Inventory.Fingerprint).MatchesOrInitialized
+            : _host.FingerprintCache.VerifyReadOnly(Inventory.Fingerprint).Valid;
+        BlockingConflictNames = Win32ConflictDetector.GetBlockingConflictNames(Inventory.Conflicts);
+        HasActiveConflict = BlockingConflictNames.Count > 0;
+        _lastConflictCheckUtc = _host.Clock.UtcNow;
+        Capabilities = _host.EvaluateCapabilities(Config, Inventory);
+        _logger.Log("STARTUP",
+            $"Power Tray v{AppVersionInfo.Current} started | Access={Config.AccessLevel} | Strategy={Config.PowerStrategy} | FingerprintValid={FingerprintValid} | CrashSafeMode={CrashSafeModeTriggered}",
+            Config.PersistDiagnosticLogs);
+        CachedJournal = _host.Journal.Load();
+        CachedCrashGuard = _host.CrashGuard.Load();
+        Interlocked.Increment(ref _inventoryVersion);
+    }
+
+    private void RefreshTickLocked(bool evaluateAndApply)
+    {
+        if (_disposed || _isSuspended)
+        {
+            return;
+        }
+
+        // Only scan for competing processes every 30s when Level 1 is active or UI is visible.
+        bool shouldCheckConflicts = Config.AccessLevel == AccessLevel.Level1WindowsSafe || _isUiVisible;
+        if (shouldCheckConflicts && (_host.Clock.UtcNow - _lastConflictCheckUtc) >= TimeSpan.FromSeconds(30))
+        {
+            BlockingConflictNames = Win32ConflictDetector.GetBlockingConflictNames(_host.Conflicts.DetectConflicts());
+            HasActiveConflict = BlockingConflictNames.Count > 0;
+            _lastConflictCheckUtc = _host.Clock.UtcNow;
+        }
+
+        TelemetryPollScope scope = _isUiVisible
+            ? TelemetryPollScope.FullUiVisible
+            : TelemetryPollScope.BackgroundMinimal;
+
+        Snapshot = _host.CollectTelemetry(Config, suspended: _isSuspended, displayOff: _isSessionLocked, scope: scope);
+        History.Add(Snapshot);
+        Decision = _host.Governor.Evaluate(Snapshot, Config, FingerprintValid, HasActiveConflict, BlockingConflictNames);
+
+        if (evaluateAndApply &&
+            Config.AccessLevel == AccessLevel.Level1WindowsSafe &&
+            Decision.ShouldApply)
+        {
+            SafeCoreContext ctx = _host.BuildSafeCoreContext(Config, Snapshot, isExplicitUserAction: false);
+            OperationResult res = _host.Executor.ApplyProfile(
+                Decision.EffectivePolicy,
+                Config.PowerStrategy,
+                ctx,
+                alsoApplyPreferredRefreshRate: Config.AutoSwitchRefreshRate,
+                preferredHighRefreshHz: Config.PreferredHighRefreshHz);
+
+            CachedJournal = _host.Journal.Load();
+
+            if (res.Succeeded)
+            {
+                _host.Governor.MarkApplied(Decision.TargetProfile, Decision.DrainConstraintStep, Snapshot.CapturedAtUtc);
+                SetBanner(res.Message, isSuccess: true);
+                _logger.Log("ADAPTIVE", $"Applied {Decision.EffectivePolicy.DisplayName} (step={Decision.DrainConstraintStep}, source={Decision.ClassifiedSource}): {res.Message}", Config.PersistDiagnosticLogs);
+                if (Config.NotifyOnChange)
+                {
+                    NotificationRequested?.Invoke("Power Tray Adaptive", $"{Decision.EffectivePolicy.DisplayName} mode applied.");
+                }
+            }
+            else
+            {
+                SetBanner(res.Message, isSuccess: false);
+                _logger.Log("ADAPTIVE_DENY", $"Rejected/failed {Decision.EffectivePolicy.DisplayName}: {res.Message}", Config.PersistDiagnosticLogs);
+            }
+        }
+
+        StateUpdated?.Invoke();
+    }
+
+    public void SetAccessLevel(AccessLevel level)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                if (level != AccessLevel.Level0Monitoring && level != AccessLevel.Level1WindowsSafe)
+                {
+                    SetBanner("Only Level 0 (Monitoring) and Level 1 (Windows Safe Control) exist in Power Tray v1.0.", isSuccess: false);
+                    StateUpdated?.Invoke();
+                    return;
+                }
+
+                Config.AccessLevel = level;
+                if (level == AccessLevel.Level0Monitoring)
+                {
+                    Config.AdaptiveEnabled = false;
+                    Config.ManualPinnedProfile = null;
+                }
+                else
+                {
+                    FingerprintValid = _host.FingerprintCache.VerifyOrInitialize(Inventory.Fingerprint).MatchesOrInitialized;
+                    BlockingConflictNames = Win32ConflictDetector.GetBlockingConflictNames(_host.Conflicts.DetectConflicts());
+                    HasActiveConflict = BlockingConflictNames.Count > 0;
+                    _lastConflictCheckUtc = _host.Clock.UtcNow;
+                }
+                _host.ConfigStore.Save(Config);
+                Capabilities = _host.EvaluateCapabilities(Config, Inventory);
+        _logger.Log("STARTUP",
+            $"Power Tray v{AppVersionInfo.Current} started | Access={Config.AccessLevel} | Strategy={Config.PowerStrategy} | FingerprintValid={FingerprintValid} | CrashSafeMode={CrashSafeModeTriggered}",
+            Config.PersistDiagnosticLogs);
+                Interlocked.Increment(ref _inventoryVersion);
+                SetBanner(
+                    level == AccessLevel.Level1WindowsSafe
+                        ? "Power Control enabled. Your original Windows plan remains untouched."
+                        : "Switched to read-only monitoring.",
+                    isSuccess: true);
+                RefreshTickLocked(evaluateAndApply: false);
+            }
+        });
+    }
+
+    public void SelectProfile(ProfileId profileId)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+
+                if (Config.AccessLevel != AccessLevel.Level1WindowsSafe)
+                {
+                    SetBanner("Turn on Power Control first to switch modes.", isSuccess: false);
+                    StateUpdated?.Invoke();
+                    return;
+                }
+
+                Snapshot = _host.CollectTelemetry(Config, scope: TelemetryPollScope.FullUiVisible);
+                BlockingConflictNames = Win32ConflictDetector.GetBlockingConflictNames(_host.Conflicts.DetectConflicts());
+                HasActiveConflict = BlockingConflictNames.Count > 0;
+                _lastConflictCheckUtc = _host.Clock.UtcNow;
+                if (HasActiveConflict)
+                {
+                    string who = string.Join(", ", BlockingConflictNames);
+                    SetBanner($"Cannot switch mode while {who} is running. Exit {who} and retry.", isSuccess: false);
+                    StateUpdated?.Invoke();
+                    return;
+                }
+
+                SafeCoreContext ctx = _host.BuildSafeCoreContext(Config, Snapshot, isExplicitUserAction: true);
+                ProfilePolicy policy = ProfileCatalog.Get(profileId);
+                OperationResult res = _host.Executor.ApplyProfile(
+                    policy,
+                    Config.PowerStrategy,
+                    ctx,
+                    alsoApplyPreferredRefreshRate: Config.AutoSwitchRefreshRate,
+                    preferredHighRefreshHz: Config.PreferredHighRefreshHz);
+
+                CachedJournal = _host.Journal.Load();
+                SetBanner(res.Message, isSuccess: res.Succeeded);
+                _logger.Log(res.Succeeded ? "PROFILE" : "PROFILE_DENY", $"User selected {profileId}: {res.Message}", Config.PersistDiagnosticLogs);
+                if (res.Succeeded)
+                {
+                    Config.ManualPinnedProfile = profileId;
+                    Config.AdaptiveEnabled = false;
+                    _host.ConfigStore.Save(Config);
+                    _host.Governor.MarkApplied(profileId, 0, Snapshot.CapturedAtUtc);
+                    RefreshInventoryLocked();
+                    if (Config.NotifyOnChange)
+                    {
+                        int? liveHz = _host.Display.GetPrimaryCurrentMode()?.RefreshHz;
+                        string hzPart = liveHz.HasValue ? $" • {liveHz.Value} Hz" : string.Empty;
+                        NotificationRequested?.Invoke("Power Tray", $"{policy.DisplayName} mode active{hzPart}.");
+                    }
+                }
+                RefreshTickLocked(evaluateAndApply: false);
+            }
+        });
+    }
+
+    public void SetAdaptiveEnabled(bool enabled)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                Config.AdaptiveEnabled = enabled;
+                if (enabled)
+                {
+                    Config.ManualPinnedProfile = null;
+                    _host.Governor.Reset();
+                }
+                _host.ConfigStore.Save(Config);
+                SetBanner(enabled ? "Adaptive Mode enabled." : "Adaptive Mode paused.", isSuccess: true);
+                RefreshTickLocked(evaluateAndApply: enabled);
+            }
+        });
+    }
+
+    public void SetDeclaredAdapter(UserDeclaredAdapter adapter)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                Config.DeclaredExternalAdapter = adapter;
+                _host.ConfigStore.Save(Config);
+                _host.Governor.Reset();
+                RefreshTickLocked(evaluateAndApply: true);
+            }
+        });
+    }
+
+    public void SetPowerStrategy(PowerControlStrategy strategy)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                Config.PowerStrategy = strategy;
+                _host.ConfigStore.Save(Config);
+                SetBanner($"Power strategy updated to {strategy}.", isSuccess: true);
+                StateUpdated?.Invoke();
+            }
+        });
+    }
+
+    public void SetAutoRefreshRate(bool enabled)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                Config.AutoSwitchRefreshRate = enabled;
+                if (enabled && !Config.PreferredHighRefreshHz.HasValue)
+                {
+                    int? curHz = _host.Display.GetPrimaryCurrentMode()?.RefreshHz;
+                    if (curHz is > 60)
+                    {
+                        Config.PreferredHighRefreshHz = curHz;
+                    }
+                }
+                _host.ConfigStore.Save(Config);
+                StateUpdated?.Invoke();
+            }
+        });
+    }
+
+    public void SetAllowRegistryGpuPrefs(bool enabled)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                Config.AllowRegistryGpuPreferences = enabled;
+                _host.ConfigStore.Save(Config);
+                Capabilities = _host.EvaluateCapabilities(Config, Inventory);
+        _logger.Log("STARTUP",
+            $"Power Tray v{AppVersionInfo.Current} started | Access={Config.AccessLevel} | Strategy={Config.PowerStrategy} | FingerprintValid={FingerprintValid} | CrashSafeMode={CrashSafeModeTriggered}",
+            Config.PersistDiagnosticLogs);
+                Interlocked.Increment(ref _inventoryVersion);
+                StateUpdated?.Invoke();
+            }
+        });
+    }
+
+    public void SetRestoreOnExit(bool enabled)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                Config.RestoreOnFullExit = enabled;
+                _host.ConfigStore.Save(Config);
+                StateUpdated?.Invoke();
+            }
+        });
+    }
+
+    public void SetStartWithWindows(bool enabled)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                try
+                {
+                    using RegistryKey key = Registry.CurrentUser.CreateSubKey(
+                        @"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
+                    if (enabled)
+                    {
+                        string exePath = Environment.ProcessPath ?? string.Empty;
+                        if (!string.IsNullOrEmpty(exePath))
+                        {
+                            key.SetValue("PowerTray", $"\"{exePath}\" --minimized");
+                        }
+                    }
+                    else
+                    {
+                        key.DeleteValue("PowerTray", throwOnMissingValue: false);
+                    }
+
+                    Config.StartWithWindows = enabled;
+                    _host.ConfigStore.Save(Config);
+                    SetBanner(
+                        enabled
+                            ? "Auto-start enabled in HKCU Run key."
+                            : "Auto-start disabled.",
+                        isSuccess: true);
+                }
+                catch (Exception ex)
+                {
+                    SetBanner($"Could not update startup setting: {ex.Message}", isSuccess: false);
+                }
+                StateUpdated?.Invoke();
+            }
+        });
+    }
+
+    public void SetNotifyOnChange(bool enabled)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                Config.NotifyOnChange = enabled;
+                _host.ConfigStore.Save(Config);
+                StateUpdated?.Invoke();
+            }
+        });
+    }
+
+    public void SetPersistDiagnosticLogs(bool enabled)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                Config.PersistDiagnosticLogs = enabled;
+                _host.ConfigStore.Save(Config);
+                if (enabled)
+                {
+                    _logger.Log("SETTINGS", "Diagnostic event logging enabled.", enabled: true);
+                }
+                StateUpdated?.Invoke();
+            }
+        });
+    }
+
+    public void OpenReleasesPage()
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/ramamoo3/Power-Tray-for-Windows/releases")
+            {
+                UseShellExecute = true,
+            });
+        }
+        catch
+        {
+            // Ignore browser launch error.
+        }
+    }
+
+    public void OpenLogsFolder()
+    {
+        try
+        {
+            PowerTrayPaths.EnsureDataDirectory();
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = PowerTrayPaths.LogsDirectory,
+                UseShellExecute = true,
+            });
+        }
+        catch (Exception ex)
+        {
+            SetBanner($"Could not open logs folder: {ex.Message}", isSuccess: false);
+            StateUpdated?.Invoke();
+        }
+    }
+
+    public void SetEnableReadOnlyEcSensors(bool enabled)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                Config.EnableReadOnlyEcSensors = enabled;
+                _host.ConfigStore.Save(Config);
+                Capabilities = _host.EvaluateCapabilities(Config, Inventory);
+        _logger.Log("STARTUP",
+            $"Power Tray v{AppVersionInfo.Current} started | Access={Config.AccessLevel} | Strategy={Config.PowerStrategy} | FingerprintValid={FingerprintValid} | CrashSafeMode={CrashSafeModeTriggered}",
+            Config.PersistDiagnosticLogs);
+                Interlocked.Increment(ref _inventoryVersion);
+                SetBanner(
+                    enabled
+                        ? "Read-only hardware thermal & fan sensors enabled."
+                        : "Read-only Razer EC sensors paused (ACPI thermal fallback active).",
+                    isSuccess: true);
+                RefreshTickLocked(evaluateAndApply: false);
+            }
+        });
+    }
+
+    public void SetRefreshRate(int refreshHz)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                Snapshot = _host.CollectTelemetry(Config, scope: TelemetryPollScope.FullUiVisible);
+                int? previousHz = Snapshot.PrimaryDisplay?.RefreshHz;
+                SafeCoreContext ctx = _host.BuildSafeCoreContext(Config, Snapshot, isExplicitUserAction: true);
+                OperationResult res = _host.Executor.SetRefreshRate(refreshHz, ctx);
+                CachedJournal = _host.Journal.Load();
+                _logger.Log(res.Succeeded ? "DISPLAY" : "DISPLAY_DENY", $"Refresh rate {refreshHz} Hz: {res.Message}", Config.PersistDiagnosticLogs);
+                SetBanner(
+                    res.Succeeded && previousHz.HasValue && previousHz.Value != refreshHz
+                        ? $"✓ Display verified at {refreshHz} Hz (was {previousHz.Value} Hz)."
+                        : res.Message,
+                    isSuccess: res.Succeeded);
+                if (res.Succeeded)
+                {
+                    ProfileId activeProfile = Config.ManualPinnedProfile ?? Decision.TargetProfile;
+                    // Remember user's chosen high refresh rate (or explicit preference on non-low-Hz profiles)
+                    // so Auto-Switch restores it cleanly when returning from Eco/Portable.
+                    if (refreshHz > 60 || activeProfile is ProfileId.Balanced or ProfileId.Compute or ProfileId.Performance)
+                    {
+                        Config.PreferredHighRefreshHz = refreshHz;
+                        _host.ConfigStore.Save(Config);
+                    }
+                    RefreshInventoryLocked();
+                    if (Config.NotifyOnChange && previousHz != refreshHz)
+                    {
+                        NotificationRequested?.Invoke("Display Refresh Rate Changed", $"Primary display verified at {refreshHz} Hz.");
+                    }
+                }
+                RefreshTickLocked(evaluateAndApply: false);
+            }
+        });
+    }
+
+    public void SetGpuPreference(string exePath, GpuPreferenceMode mode)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                Snapshot = _host.CollectTelemetry(Config, scope: TelemetryPollScope.FullUiVisible);
+                SafeCoreContext ctx = _host.BuildSafeCoreContext(Config, Snapshot, isExplicitUserAction: true);
+                OperationResult res = _host.Executor.SetGpuPreference(exePath, mode, ctx);
+                CachedJournal = _host.Journal.Load();
+                SetBanner(res.Message, isSuccess: res.Succeeded);
+                RefreshInventoryLocked();
+                StateUpdated?.Invoke();
+            }
+        });
+    }
+
+    public void OptimizeEverydayGpuApps()
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                Snapshot = _host.CollectTelemetry(Config, scope: TelemetryPollScope.FullUiVisible);
+                SafeCoreContext ctx = _host.BuildSafeCoreContext(Config, Snapshot, isExplicitUserAction: true);
+                var currentEntries = _host.GpuPreferences.ReadKnownPreferences();
+                OperationResult res = _host.Executor.OptimizeRecommendedIntegratedGpuApps(currentEntries, ctx);
+                CachedJournal = _host.Journal.Load();
+                _logger.Log(res.Succeeded ? "GPU_PREFS" : "GPU_PREFS_DENY", res.Message, Config.PersistDiagnosticLogs);
+                SetBanner(res.Message, isSuccess: res.Succeeded);
+                RefreshInventoryLocked();
+                StateUpdated?.Invoke();
+            }
+        });
+    }
+
+    public void OpenWindowsGraphicsSettings() => _host.GpuPreferences.OpenWindowsGraphicsSettings();
+
+    public void ApproveCurrentFingerprint()
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                HardwareFingerprint fp = _host.SystemInfo.ReadFingerprint();
+                _host.FingerprintCache.ApproveCurrent(fp);
+                FingerprintValid = true;
+                SetBanner("Updated hardware/BIOS fingerprint approved.", isSuccess: true);
+                StateUpdated?.Invoke();
+            }
+        });
+    }
+
+    public void RestoreOemSettings()
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                Config.AccessLevel = AccessLevel.Level0Monitoring;
+                Config.AdaptiveEnabled = false;
+                Config.ManualPinnedProfile = null;
+                _host.ConfigStore.Save(Config);
+
+                IReadOnlyList<OperationResult> results = _host.Executor.RestoreAll();
+                bool allOk = results.All(r => r.Succeeded);
+                _logger.Log("RESTORE", $"RestoreAll allOk={allOk}: {string.Join(" | ", results.Select(r => $"{r.Operation}={r.Succeeded}"))}", Config.PersistDiagnosticLogs);
+                SetBanner(
+                    allOk
+                        ? "✓ Original Windows settings restored. Power Tray is now in monitoring mode."
+                        : "Some settings could not be restored: " + string.Join("; ", results.Where(r => !r.Succeeded).Select(r => r.Message)),
+                    isSuccess: allOk);
+
+                _host.CrashGuard.Reset();
+                RefreshInventoryLocked();
+                RefreshTickLocked(evaluateAndApply: false);
+            }
+        });
+    }
+
+    public void ExportRedactedDiagnosticsToFile()
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                PowerTrayPaths.EnsureDataDirectory();
+                string file = Path.Combine(PowerTrayPaths.LogsDirectory, $"diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.json");
+                var payload = new
+                {
+                    ExportedAtUtc = DateTimeOffset.UtcNow,
+                    Version = AppVersionInfo.Current,
+                    AccessLevel = Config.AccessLevel,
+                    Inventory,
+                    Capabilities,
+                    Journal = _host.Journal.Load(),
+                    SafeCoreAudit = _host.SafeCore.GetRecentAuditEntries(100),
+                    RecentDecision = Decision,
+                };
+                string json = JsonSerializer.Serialize(payload, JsonDefaults.Options);
+                string redacted = DiagnosticsRedactor.RedactText(json, Environment.UserName, Environment.MachineName);
+                File.WriteAllText(file, redacted);
+                SetBanner($"✓ Exported redacted diagnostics to {DiagnosticsRedactor.RedactPath(file)}", isSuccess: true);
+                StateUpdated?.Invoke();
+            }
+        });
+    }
+
+    public void Shutdown(bool performRestoreIfConfigured)
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        _statusChangeDebounceTimer.Dispose();
+        _cts.Cancel();
+        try { _wakeSignal.Set(); } catch { }
+
+        if (_workerThread.IsAlive)
+        {
+            _workerThread.Join(TimeSpan.FromSeconds(2));
+        }
+
+        lock (_workLock)
+        {
+            if (performRestoreIfConfigured && Config.RestoreOnFullExit && _host.Journal.Load().HasAnyRecordedChanges)
+            {
+                _host.Executor.RestoreAll();
+            }
+
+            _logger.Log("SHUTDOWN", $"Clean shutdown (restoreIfConfigured={performRestoreIfConfigured && Config.RestoreOnFullExit}).", Config.PersistDiagnosticLogs);
+            _host.CrashGuard.MarkCleanExit();
+            _host.Dispose();
+        }
+
+        _wakeSignal.Dispose();
+        _cts.Dispose();
+    }
+
+    public void Dispose() => Shutdown(performRestoreIfConfigured: false);
+}

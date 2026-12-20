@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$(PowerTrayBaseTfm)-windows</TargetFramework>
+    <RootNamespace>PowerTray.Cli</RootNamespace>
+    <AssemblyName>PowerTray.Cli</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\..\assets\branding\powertray-icon.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\PowerTray.Core\PowerTray.Core.csproj" />
+    <ProjectReference Include="..\PowerTray.Platform\PowerTray.Platform.csproj" />
+    <ProjectReference Include="..\PowerTray.Safety\PowerTray.Safety.csproj" />
+    <ProjectReference Include="..\PowerTray.Governor\PowerTray.Governor.csproj" />
+    <ProjectReference Include="..\PowerTray.Windows\PowerTray.Windows.csproj" />
+  </ItemGroup>
+</Project>

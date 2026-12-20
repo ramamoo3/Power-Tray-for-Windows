@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>$(PowerTrayBaseTfm)-windows</TargetFramework>
+    <RootNamespace>PowerTray.App</RootNamespace>
+    <AssemblyName>PowerTray</AssemblyName>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\..\assets\branding\powertray-icon.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="..\..\assets\branding\powertray-logo.png" Link="Assets\powertray-logo.png" />
+    <EmbeddedResource Include="..\..\assets\branding\powertray-icon-64.png" LogicalName="PowerTray.App.Assets.powertray-icon-64.png" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\PowerTray.Core\PowerTray.Core.csproj" />
+    <ProjectReference Include="..\PowerTray.Platform\PowerTray.Platform.csproj" />
+    <ProjectReference Include="..\PowerTray.Safety\PowerTray.Safety.csproj" />
+    <ProjectReference Include="..\PowerTray.Governor\PowerTray.Governor.csproj" />
+    <ProjectReference Include="..\PowerTray.Windows\PowerTray.Windows.csproj" />
+  </ItemGroup>
+</Project>

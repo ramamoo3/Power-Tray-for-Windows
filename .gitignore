@@ -1,0 +1,32 @@
+# Build outputs
+bin/
+obj/
+dist/
+out/
+artifacts/
+*.exe
+*.dll
+*.pdb
+*.nupkg
+
+# IDE & editor files
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Local runtime / personal state (never commit)
+NuGet/
+PowerTray/
+logs/
+*.log
+*.tmp
+*.bak
+config.json
+recovery-journal.json
+hardware-fingerprint.json
+crash-guard.json
+diagnostics-*.json

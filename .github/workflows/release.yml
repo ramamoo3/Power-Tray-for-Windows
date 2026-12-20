@@ -1,0 +1,131 @@
+name: Release — Build Windows Installer (.exe) & Portable (.zip)
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 1.0.0)'
+        required: true
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $v = "${{ inputs.version }}".TrimStart('v')
+            $tag = "v$v"
+          } else {
+            $tag = "${{ github.ref_name }}"
+            $v = $tag.TrimStart('v')
+          }
+          echo "version=$v" >> $env:GITHUB_OUTPUT
+          echo "tag=$tag" >> $env:GITHUB_OUTPUT
+          Write-Host "Building Power Tray for Windows $tag (version $v)"
+
+      - name: Setup .NET 8 LTS SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Run Static Safety Audit & Automated Test Suite
+        shell: pwsh
+        run: |
+          $pkgs = @(Get-ChildItem src -Recurse -Filter *.csproj | Select-String -Pattern 'PackageReference')
+          if ($pkgs.Count -gt 0) { Write-Error "Third-party PackageReference found!"; exit 1 }
+          $unsafe = @(Get-ChildItem . -Recurse -Include *.csproj,*.props | Select-String -Pattern 'AllowUnsafeBlocks.*true')
+          if ($unsafe.Count -gt 0) { Write-Error "AllowUnsafeBlocks=true found!"; exit 1 }
+
+          dotnet build PowerTray.sln -c Release -p:PowerTrayBaseTfm=net8.0 -p:Version=${{ steps.ver.outputs.version }}
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          dotnet exec tests/PowerTray.Tests/bin/Release/net8.0/PowerTray.Tests.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish Self-Contained Windows x64 Binaries (.NET 8 LTS)
+        shell: pwsh
+        run: |
+          $pub = "dist/publish-x64"
+          if (Test-Path $pub) { Remove-Item $pub -Recurse -Force }
+
+          dotnet publish src/PowerTray.App/PowerTray.App.csproj -c Release -r win-x64 --self-contained true `
+            -o $pub -p:PowerTrayBaseTfm=net8.0 -p:Version=${{ steps.ver.outputs.version }} `
+            -p:PublishReadyToRun=true -p:DebugType=none -p:DebugSymbols=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          dotnet publish src/PowerTray.Cli/PowerTray.Cli.csproj -c Release -r win-x64 --self-contained true `
+            -o $pub -p:PowerTrayBaseTfm=net8.0 -p:Version=${{ steps.ver.outputs.version }} `
+            -p:PublishReadyToRun=true -p:DebugType=none -p:DebugSymbols=false
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Copy-Item LICENSE, NOTICE, README.md, SECURITY.md -Destination $pub
+          & "$pub/PowerTray.Cli.exe" --version
+
+      - name: Build Native Windows Installer (.exe) via Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source } else {
+              choco install innosetup -y --no-progress
+              $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            }
+          }
+          New-Item -ItemType Directory -Path "dist/release" -Force | Out-Null
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" "/DPublishDir=..\dist\publish-x64" "/DOutputDir=..\dist\release" "installer\PowerTray.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package Portable Windows x64 ZIP & SHA-256 Checksums
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $zipPath = "dist/release/PowerTray-Portable-$v-win-x64.zip"
+          Compress-Archive -Path "dist/publish-x64/*" -DestinationPath $zipPath -Force
+
+          $hashes = Get-ChildItem "dist/release" -File | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $($_.Name)"
+          }
+          $hashes | Out-File -FilePath "dist/release/SHA256SUMS.txt" -Encoding ascii
+          Get-Content "dist/release/SHA256SUMS.txt"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Power Tray for Windows ${{ steps.ver.outputs.tag }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          body: |
+            ## Power Tray for Windows `${{ steps.ver.outputs.tag }}`
+
+            **Lightweight, local-first, standard-user Windows 11 tray power manager & live hardware analytics.**
+            Zero kernel drivers, zero admin elevation, zero voltage/clock tinkering, zero cloud telemetry.
+
+            ### Downloads (Self-Contained Windows 11 x64 — No .NET Runtime Required)
+            - **Installer (Recommended):** `PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe` — Standard-user Windows installer (Start Menu shortcut, Windows Installed Apps entry, automatic restore-first uninstaller).
+            - **Portable ZIP:** `PowerTray-Portable-${{ steps.ver.outputs.version }}-win-x64.zip` — Extract anywhere and run `PowerTray.exe`.
+            - **Verification:** `SHA256SUMS.txt` — SHA-256 checksums for every release binary.
+
+            > **Note on Windows SmartScreen:** Because this open-source release is currently unsigned, Windows SmartScreen may show a one-time *"Windows protected your PC"* notice. Click **More info → Run anyway**, or verify the SHA-256 hash / build directly from source (`dotnet build`).
+
+            See [`CHANGELOG.md`](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/main/CHANGELOG.md) for full details.
+          files: |
+            dist/release/PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe
+            dist/release/PowerTray-Portable-${{ steps.ver.outputs.version }}-win-x64.zip
+            dist/release/SHA256SUMS.txt

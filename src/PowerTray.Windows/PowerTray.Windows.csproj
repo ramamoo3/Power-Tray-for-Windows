@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(PowerTrayBaseTfm)-windows</TargetFramework>
+    <RootNamespace>PowerTray.Windows</RootNamespace>
+    <AssemblyName>PowerTray.Windows</AssemblyName>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\PowerTray.Core\PowerTray.Core.csproj" />
+    <ProjectReference Include="..\PowerTray.Platform\PowerTray.Platform.csproj" />
+    <ProjectReference Include="..\PowerTray.Safety\PowerTray.Safety.csproj" />
+    <ProjectReference Include="..\PowerTray.Governor\PowerTray.Governor.csproj" />
+  </ItemGroup>
+</Project>

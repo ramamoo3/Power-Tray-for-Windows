@@ -1,0 +1,1670 @@
+using PowerTray.Core;
+using PowerTray.Governor;
+using PowerTray.Platform;
+using PowerTray.Safety;
+
+namespace PowerTray.Tests;
+
+internal static class Program
+{
+    private static int _passed;
+    private static int _failed;
+
+    private static int Main()
+    {
+        Console.WriteLine("Power Tray Automated Test Suite (Zero External Dependencies)");
+        Console.WriteLine(new string('=', 64));
+
+        // 1. Core unit & boundary tests
+        Run("WindowsPercent bounds validation (0..100 enforced)", TestWindowsPercentBounds);
+        Run("Config sanitization clamps Level 2/unknown back to Level 0", TestConfigSanitization);
+        Run("Config corruption falls back to backup or safe Level 0 defaults", TestConfigCorruptionRecovery);
+        Run("DiagnosticsRedactor strips usernames, paths, hosts, and serials", TestDiagnosticsRedactor);
+        Run("AccessLevel enum contains NO Level 3", TestNoLevel3EnumExists);
+
+        // 2. SafeCore default-deny invariant tests
+        Run("SafeCore blocks ALL writes in Level 0 Monitoring", TestSafeCoreBlocksLevel0Writes);
+        Run("SafeCore blocks Level 2 OEM reserved access", TestSafeCoreBlocksLevel2);
+        Run("SafeCore blocks writes on hardware/BIOS fingerprint mismatch", TestSafeCoreBlocksFingerprintMismatch);
+        Run("SafeCore blocks writes when recovery journal unwritable", TestSafeCoreBlocksUnwritableJournal);
+        Run("SafeCore blocks automatic writes on stale telemetry", TestSafeCoreBlocksStaleTelemetry);
+        Run("SafeCore blocks writes when active power conflict detected", TestSafeCoreBlocksConflict);
+        Run("SafeCore blocks Performance/Compute on battery & unknown/USB-PD AC", TestSafeCoreBlocksHighPowerOnLimitedSource);
+        Run("SafeCore blocks unapproved HKCU GPU preference writes", TestSafeCoreBlocksGpuPrefWithoutOptIn);
+        Run("SafeCore blocks unsupported display refresh rates", TestSafeCoreBlocksUnsupportedRefreshRate);
+        Run("SafeCore always permits emergency restore", TestSafeCoreAllowsEmergencyRestore);
+        Run("SafeCore property fuzz (2,000 random contexts never bypass invariants)", TestSafeCorePropertyFuzz);
+
+        // 3. RecoveryJournal, CrashGuard & SafeExecutor rollback tests
+        Run("SafeExecutor duplicates scheme without touching original & restores cleanly", TestExecutorApplyAndRestore);
+        Run("SafeExecutor rolls back on read-back verification mismatch", TestExecutorRollbackOnVerifyFailure);
+        Run("SafeExecutor validates & rolls back display refresh rate", TestExecutorRefreshRateValidation);
+        Run("SafeExecutor journals & restores HKCU GPU preferences", TestExecutorGpuPreferencesRoundTrip);
+        Run("CrashGuard triggers Level 0 Safe Mode after 3 consecutive unclean exits", TestCrashGuardSafeMode);
+        Run("FingerprintCache detects BIOS update mismatch", TestFingerprintMismatch);
+
+        // 4. AdaptiveGovernor, DrainMonitor & Simulation tests
+        Run("Governor stays read-only in Level 0", TestGovernorLevel0ReadOnly);
+        Run("Governor does NOT promote Compute for idle Ollama on sleeping dGPU", TestGovernorIgnoresIdleOllama);
+        Run("Governor constrains CPU boost on sustained 100W USB-C battery drain", TestGovernorSustainedDrainSimulation);
+        Run("Governor ignores momentary 2-second drain spikes", TestGovernorIgnoresMomentarySpike);
+        Run("Governor handles unknown/missing battery rate without crashing or fabricating zero", TestGovernorUnknownBatteryRate);
+        Run("Governor respects minimum dwell time (no rapid flapping)", TestGovernorDwellAntiFlapping);
+        Run("Governor pauses cleanly when system is suspended (S0ix)", TestGovernorSuspendedState);
+        Run("Governor blocks manual Performance pin on limited USB-C", TestGovernorClampsPerformanceOnUsbC);
+
+        // 5. CTO Audit Regression Tests (Batches 1-4)
+        Run("[Reg B1] SafeCore blocks Performance/Compute on Unknown & Transitioning power", TestSafeCoreBlocksUnknownAndTransitioning);
+        Run("[Reg B1] SafeCore blocks CreateManagedPowerScheme when power conflict active", TestSafeCoreBlocksSchemeCreationOnConflict);
+        Run("[Reg B1] SafeCore rejects UNC paths, traversal (..), and semicolons in GPU prefs", TestSafeCoreRejectsUnsafeExePaths);
+        Run("[Reg B1] Config sanitization replaces NaN/Infinity thresholds safely", TestConfigHandlesNaNAndInfinity);
+        Run("[Reg B1] ApplyDrainConstraint never upgrades Eco Disabled boost to EfficientEnabled", TestEcoDrainConstraintNeverRelaxesBoost);
+        Run("[Reg B1] DiagnosticsRedactor respects word boundaries for short usernames", TestRedactorWordBoundaries);
+        Run("[Reg B1] SafeExecutor preserves AutoHDREnable=0; and restores lossless HKCU raw value", TestGpuPrefPreservesExtraFlagsLossless);
+        Run("[Reg B1] BalancedWithOverlay activates Balanced, verifies read-back & rolls back on mismatch", TestBalancedWithOverlayVerifyAndRollback);
+        Run("[Reg B1] SafeExecutor never weakens caller JournalWritable=false", TestExecutorRespectsCallerJournalFalse);
+        Run("[Reg B1] FingerprintCache.VerifyReadOnly writes zero files on disk", TestFingerprintVerifyReadOnlyZeroDisk);
+        Run("[Reg B2] Governor does not commit state until MarkApplied (retries after preview/failure)", TestGovernorRequiresMarkApplied);
+        Run("[Reg B2] Governor clamps Unknown/Transitioning source (never falls through to 330W)", TestGovernorClampsUnknownSource);
+        Run("[Reg B2] DrainMonitor asymmetric hysteresis, AC-disconnect clear, and long.MinValue guard", TestDrainMonitorHysteresisAndOverflow);
+        Run("[Reg B2] Governor holds Compute for 60s between AI prompts (independent hysteresis)", TestGovernorHoldsComputeBetweenPrompts);
+        Run("[Reg B2] Governor does not auto-apply in Level 1 before user picks mode or enables Adaptive", TestGovernorNoSilentApplyWhenIdleLevel1);
+
+        // 6. UI & Analytics Telemetry Regression Tests (Batch A-E)
+        Run("[Analytics] TelemetryHistoryBuffer enforces ring capacity and preserves chronological order", TestHistoryBufferCapacityAndOrder);
+        Run("[Analytics] TelemetryHistoryBuffer computes exact Avg/Min/Max watts & GPU sleep residency", TestHistoryBufferSummaryStats);
+        Run("[Analytics] TelemetryHistoryBuffer handles empty/null sensors safely without fabricating zero", TestHistoryBufferNullSafety);
+        Run("[Analytics] AppConfig.NotifyOnChange defaults true and round-trips through JSON store", TestConfigNotifyOnChangeRoundTrip);
+        Run("[Analytics] TelemetrySnapshot Memory & CpuFrequency defaults are safely unavailable", TestMemoryAndCpuFreqDefaults);
+
+        // 7. Option A Read-Only Thermal & Fan EC Protocol Tests (0x029F)
+        Run("[Option A] RazerEcProtocol enforces strict read-only GET allowlist (rejects ALL SET opcodes)", TestRazerEcProtocolStrictGetOnly);
+        Run("[Option A] RazerEcProtocol 91-byte wire layout & XOR CRC matches 0x029F spec", TestRazerEcWireLayoutAndCrc);
+        Run("[Option A] RazerEcProtocol validates 0x029F reply headers, remaining_packets & status codes", TestRazerEcResponseValidation);
+        Run("[Option A] RazerEcProtocol parses 0x0d85 EC temperatures & drops sentinel bytes", TestRazerEcTemperaturesParsing);
+        Run("[Option A] RazerEcProtocol parses 0x0d88 fan RPM & filters single-zone sparse glitch", TestRazerEcFanRpmAndGlitchFilter);
+        Run("[Option A] RazerEcProtocol parses 0x078c charger watts & 0x0d82 OEM modes", TestRazerEcChargerAndModes);
+        Run("[Option A] TelemetryHistoryBuffer.GetThermalSummary computes avg/peak temps & fan RPM", TestHistoryThermalSummary);
+        Run("[Option A] AppConfig.EnableReadOnlyEcSensors defaults true and round-trips", TestConfigEcSensorsRoundTrip);
+
+        // 8. Coexistence, Auto EC Charger Detection & Zero-Frequency-Cap Tests
+        Run("[Coexist] Governor auto-classifies 100W USB-C from EC 0x078c -> Portable", TestGovernorAutoEcUsbC100W);
+        Run("[Coexist] Governor auto-classifies 330W main from EC 0x078c -> Balanced & unlocks Compute", TestGovernorAutoEcMain330W);
+        Run("[Coexist] Manual charger override and unplugged Battery state take priority over EC code", TestGovernorChargerOverrideAndBatteryPriority);
+        Run("[Coexist] All 5 operating profiles keep MaxProcessorPercent = 100% (zero clock cap)", TestAllProfilesKeepUncappedMaxProcessorState);
+        Run("[Analytics] TelemetryHistoryBuffer tracks BatteryPercent & computes session delta", TestHistoryBatteryPercentSummary);
+
+        // 9. Razer Blade 16 ACPI Battery Sign-Inversion Regression Tests
+        Run("[BatSign] Corrects positive unsigned mW when SBS reports Chg=1 + Dischg=1 (Razer 60W USB-C quirk)", TestBatterySignRazerUsbCQuirk);
+        Run("[BatSign] Physical mWh capacity drop forces negative rate regardless of BIOS flags", TestBatterySignCapacityDropOverridesFlags);
+        Run("[BatSign] Physical mWh capacity gain forces positive rate even with ambiguous flags", TestBatterySignCapacityGainOverridesFlags);
+        Run("[BatSign] Unplugged battery always negates positive rate; 0 mW stays steady", TestBatterySignUnpluggedAndZero);
+
+        // 10. Live RAPL CPU Package Power & Verified Min Charger Draw Tests
+        Run("[RAPL] ComputeVerifiedMinChargerDrawWatts computes exact lower bound when charging or steady on AC", TestVerifiedMinChargerDraw);
+        Run("[RAPL] ComputeVerifiedMinChargerDrawWatts returns null when discharging or unplugged", TestVerifiedMinChargerDrawNullCases);
+        Run("[RAPL] TelemetryHistoryBuffer.GetCpuPowerSummary computes avg & peak CPU watts", TestHistoryCpuPowerSummary);
+
+        // 11. CTO Audit Batch 1 Regression Tests (v1.0.8)
+        Run("[CTO B1] Auto-switch refresh rate restores 240 Hz when returning from Portable -> Balanced", TestAutoRefreshRestoresHighHz);
+        Run("[CTO B1] Auto-switch refresh rate honors explicit PreferredHighRefreshHz preference", TestAutoRefreshHonorsPreferredHighHz);
+        Run("[CTO B1] AC/DC policy separation never writes Compute/Performance to Battery (DC) slot", TestAcDcPolicySeparation);
+        Run("[CTO B1] BatteryRateSignResolver catches light -2 mWh trickle drain cleanly", TestBatterySignTighterTrickleThreshold);
+        Run("[CTO B1] AppConfig.PreferredHighRefreshHz sanitizes invalid Hz and round-trips", TestConfigPreferredHighHzSanitization);
+        Run("[CTO B1] AppVersionInfo.Current reports live assembly version (no stale alpha string)", TestAppVersionInfoNotStaleAlpha);
+
+        // 12. CTO Audit Batch 2 Regression Tests (v1.0.9)
+        Run("[CTO B2] PERFBOOSTPOL monotonic scaling & drain constraint tightening (all clocks 100% uncapped)", TestBoostPolicyProfilesAndDrainConstraint);
+        Run("[CTO B2] GpuActivityClassifier refines D0 idle vs active without ever overriding SleepingD3", TestGpuActivityClassifierWakeSafety);
+        Run("[CTO B2] Governor names exact VRAM-holding process when RTX 4080 is awake & idle", TestGovernorNamesGpuVramHolder);
+        Run("[CTO B2] SafeExecutor.OptimizeRecommendedIntegratedGpuApps updates everyday apps & restores losslessly", TestOptimizeEverydayGpuAppsAndRestore);
+        Run("[CTO B2] SafeExecutor.OptimizeRecommendedIntegratedGpuApps respects SafeCore opt-in gate", TestOptimizeEverydayGpuAppsRespectsSafeCore);
+
+        // 13. CTO Audit Batch 3 Regression Tests (v1.1.0)
+        Run("[CTO B3] DiagnosticLogger redacts username, machine name & paths on every line", TestDiagnosticLoggerRedaction);
+        Run("[CTO B3] DiagnosticLogger rotates cleanly when exceeding MaxBytes cap", TestDiagnosticLoggerRotation);
+        Run("[CTO B3] DiagnosticLogger writes zero bytes when PersistDiagnosticLogs is false", TestDiagnosticLoggerRespectsDisabledFlag);
+        Run("[CTO B3] AppVersionInfo reports production v1.0.0 cleanly", TestAppVersionInfoIsReleaseSemVer);
+
+        Console.WriteLine(new string('-', 64));
+        Console.WriteLine($"TOTAL: {_passed} passed, {_failed} failed");
+        return _failed == 0 ? 0 : 1;
+    }
+
+    private static void Run(string name, Action test)
+    {
+        try
+        {
+            test();
+            _passed++;
+            Console.WriteLine($"[PASS] {name}");
+        }
+        catch (Exception ex)
+        {
+            _failed++;
+            Console.WriteLine($"[FAIL] {name}\n       {ex.Message}");
+        }
+    }
+
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    private static string NewTempDir()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "PowerTrayTests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private static SafeCoreContext ValidLevel1Ctx(PowerSourceKind source = PowerSourceKind.UsbPdLimited) =>
+        new(AccessLevel.Level1WindowsSafe, true, true, false, true, false, false, false, false, source);
+
+    private static TelemetrySnapshot MakeSnapshot(
+        DateTimeOffset now,
+        bool? onAc,
+        long? rateMw,
+        GpuPowerState dgpuState = GpuPowerState.SleepingD3,
+        bool aiActive = false,
+        bool heavyActive = false,
+        bool suspended = false,
+        bool hasExternalDisplay = false)
+    {
+        var bat = new BatterySnapshot(
+            onAc.HasValue ? Measurement<bool>.Ok(onAc.Value, "Sim", MeasurementQuality.OperatingSystemReported, "", now) : Measurement<bool>.Unavailable("Sim", "", now),
+            Measurement<int>.Ok(70, "Sim", MeasurementQuality.OperatingSystemReported, "%", now),
+            Measurement<int>.Ok(16000, "Sim", MeasurementQuality.FirmwareReported, "mV", now),
+            rateMw.HasValue ? Measurement<long>.Ok(rateMw.Value, "Sim", MeasurementQuality.FirmwareReported, "mW", now) : Measurement<long>.Unavailable("Sim", "mW", now),
+            Measurement<uint>.Ok(65000, "Sim", MeasurementQuality.FirmwareReported, "mWh", now),
+            Measurement<uint>.Ok(92000, "Sim", MeasurementQuality.FirmwareReported, "mWh", now),
+            Measurement<uint>.Ok(95000, "Sim", MeasurementQuality.FirmwareReported, "mWh", now),
+            Measurement<double>.Ok(96.8, "Sim", MeasurementQuality.Estimated, "%", now),
+            Measurement<int>.Unavailable("Sim", "min", now),
+            rateMw is > 0, rateMw is < 0, false, true, false);
+
+        return new TelemetrySnapshot(
+            now, bat,
+            Measurement<double>.Ok(12.0, "Sim", MeasurementQuality.OperatingSystemReported, "%"),
+            new[] { new GpuAdapterInfo("NVIDIA GeForce RTX 4080 Laptop GPU", "32.0", "NVIDIA", "PCI\\VEN_10DE", true, false, dgpuState, hasExternalDisplay, Array.Empty<string>()) },
+            new DisplayModeInfo(@"\\.\DISPLAY1", 2560, 1600, 32, 60, true, true),
+            onAc == false ? PowerSourceKind.Battery : PowerSourceKind.UsbPdLimited,
+            suspended, false, heavyActive, aiActive, "chrome", Array.Empty<string>());
+    }
+
+    private static void TestWindowsPercentBounds()
+    {
+        Assert(new WindowsPercent(0).ToHardwareEppApprox() == 0, "0% must map to 0.");
+        Assert(new WindowsPercent(100).ToHardwareEppApprox() == 255, "100% must map to 255.");
+        Assert(!WindowsPercent.TryCreate(-1, out _), "-1% must be rejected.");
+        Assert(!WindowsPercent.TryCreate(101, out _), "101% must be rejected.");
+        Assert(!WindowsPercent.TryCreate(128, out _), "Hardware scale 128 must be rejected as WindowsPercent.");
+    }
+
+    private static void TestConfigSanitization()
+    {
+        var cfg = new AppConfig
+        {
+            AccessLevel = AccessLevel.Level2OemReservedDisabled,
+            ActivePollIntervalSeconds = 0,
+            DrainConstrainWatts = 1.0,
+            DrainInvestigateWatts = 10.0,
+        }.SanitizeAndValidate();
+
+        Assert(cfg.AccessLevel == AccessLevel.Level0Monitoring, "Level 2 must clamp to Level 0.");
+        Assert(cfg.ActivePollIntervalSeconds >= 2, "Poll interval must clamp >= 2s.");
+        Assert(cfg.DrainConstrainWatts >= cfg.DrainInvestigateWatts, "Constrain threshold must be >= investigate threshold.");
+        Assert(!new AppConfig().StartWithWindows, "StartWithWindows must default to false.");
+        Assert(new AppConfig().AccessLevel == AccessLevel.Level0Monitoring, "Default access level must be Level 0.");
+    }
+
+    private static void TestConfigCorruptionRecovery()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string path = Path.Combine(dir, "config.json");
+            var store = new ConfigStore(path);
+            store.Save(new AppConfig { AccessLevel = AccessLevel.Level1WindowsSafe, AdaptiveEnabled = true });
+            store.Save(new AppConfig { AccessLevel = AccessLevel.Level1WindowsSafe, AdaptiveEnabled = false }); // populates .bak
+
+            File.WriteAllText(path, "{ broken json !!!");
+            var (recovered, warn) = store.Load();
+            Assert(warn is not null, "Warning should be returned on corruption.");
+            Assert(recovered.AccessLevel == AccessLevel.Level1WindowsSafe && recovered.AdaptiveEnabled, "Should recover valid backup.");
+
+            File.WriteAllText(path + ".bak", "also broken");
+            var (fallback, warn2) = store.Load();
+            Assert(warn2 is not null && fallback.AccessLevel == AccessLevel.Level0Monitoring, "Should fall back to safe Level 0.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestDiagnosticsRedactor()
+    {
+        string input = "{\"path\":\"C:\\\\Users\\\\AliceSmith\\\\AppData\\\\Local\\\\PowerTray\",\"plain\":\"C:\\Users\\AliceSmith\\file\",\"host\":\"BLADE16-PC\",\"serial\":\"RZ99991234\"}";
+        string output = DiagnosticsRedactor.RedactText(input, "AliceSmith", "BLADE16-PC");
+        Assert(!output.Contains("AliceSmith", StringComparison.OrdinalIgnoreCase), "Username leaked.");
+        Assert(!output.Contains("BLADE16-PC", StringComparison.OrdinalIgnoreCase), "Hostname leaked.");
+        Assert(!output.Contains("RZ99991234", StringComparison.OrdinalIgnoreCase), "Serial leaked.");
+        Assert(output.Contains("<REDACTED>", StringComparison.Ordinal), "Expected redaction marker.");
+    }
+
+    private static void TestNoLevel3EnumExists()
+    {
+        var values = Enum.GetValues<AccessLevel>().Select(v => (int)v).ToList();
+        Assert(!values.Contains(3), "AccessLevel must NOT contain Level 3.");
+        Assert(!Enum.IsDefined(typeof(AccessLevel), 3), "Value 3 must remain undefined.");
+    }
+
+    private static void TestSafeCoreBlocksLevel0Writes()
+    {
+        var sc = new SafeCore();
+        var ctx = ValidLevel1Ctx() with { ConfiguredAccessLevel = AccessLevel.Level0Monitoring };
+        Assert(sc.Validate(SafeOperationId.ReadTelemetry, ctx).Approved, "ReadTelemetry allowed in Level 0.");
+
+        foreach (SafeOperationId op in Enum.GetValues<SafeOperationId>().Where(o => o != SafeOperationId.ReadTelemetry))
+        {
+            var dec = sc.Validate(op, ctx, ProfileCatalog.Get(ProfileId.Portable), 60,
+                new[] { new DisplayModeInfo("D1", 2560, 1600, 32, 60, true, true) },
+                @"C:\Program Files\Google\Chrome\Application\chrome.exe", GpuPreferenceMode.PowerSavingIntegrated);
+            Assert(!dec.Approved, $"SafeCore must block {op} in Level 0.");
+        }
+    }
+
+    private static void TestSafeCoreBlocksLevel2()
+    {
+        var sc = new SafeCore();
+        var ctx = ValidLevel1Ctx() with { ConfiguredAccessLevel = AccessLevel.Level2OemReservedDisabled };
+        Assert(!sc.Validate(SafeOperationId.ApplyWindowsPowerSchemePolicy, ctx, ProfileCatalog.Get(ProfileId.Portable)).Approved,
+            "Level 2 reserved must be blocked.");
+    }
+
+    private static void TestSafeCoreBlocksFingerprintMismatch()
+    {
+        var sc = new SafeCore();
+        var ctx = ValidLevel1Ctx() with { FingerprintValid = false };
+        Assert(!sc.Validate(SafeOperationId.ApplyWindowsPowerSchemePolicy, ctx, ProfileCatalog.Get(ProfileId.Portable)).Approved,
+            "Fingerprint mismatch must block writes.");
+    }
+
+    private static void TestSafeCoreBlocksUnwritableJournal()
+    {
+        var sc = new SafeCore();
+        var ctx = ValidLevel1Ctx() with { JournalWritable = false };
+        Assert(!sc.Validate(SafeOperationId.ApplyWindowsPowerSchemePolicy, ctx, ProfileCatalog.Get(ProfileId.Portable)).Approved,
+            "Unwritable journal must block writes.");
+    }
+
+    private static void TestSafeCoreBlocksStaleTelemetry()
+    {
+        var sc = new SafeCore();
+        var ctx = ValidLevel1Ctx() with { TelemetryFresh = false, IsExplicitUserAction = false };
+        Assert(!sc.Validate(SafeOperationId.ApplyWindowsPowerSchemePolicy, ctx, ProfileCatalog.Get(ProfileId.Portable)).Approved,
+            "Stale telemetry must block automatic writes.");
+    }
+
+    private static void TestSafeCoreBlocksConflict()
+    {
+        var sc = new SafeCore();
+        var ctx = ValidLevel1Ctx() with { HasActivePowerConflict = true };
+        Assert(!sc.Validate(SafeOperationId.ApplyWindowsPowerSchemePolicy, ctx, ProfileCatalog.Get(ProfileId.Portable)).Approved,
+            "Active conflict must block writes.");
+    }
+
+    private static void TestSafeCoreBlocksHighPowerOnLimitedSource()
+    {
+        var sc = new SafeCore();
+        foreach (PowerSourceKind src in new[] { PowerSourceKind.Battery, PowerSourceKind.UsbPdLimited, PowerSourceKind.ExternalPowerUnknown, PowerSourceKind.ExternalPowerInsufficient })
+        {
+            var ctx = ValidLevel1Ctx(src);
+            Assert(!sc.Validate(SafeOperationId.ApplyWindowsPowerSchemePolicy, ctx, ProfileCatalog.Get(ProfileId.Performance)).Approved,
+                $"Performance must be blocked on {src}.");
+            Assert(!sc.Validate(SafeOperationId.ApplyWindowsPowerSchemePolicy, ctx, ProfileCatalog.Get(ProfileId.Compute)).Approved,
+                $"Compute must be blocked on {src}.");
+        }
+        Assert(sc.Validate(SafeOperationId.ApplyWindowsPowerSchemePolicy, ValidLevel1Ctx(PowerSourceKind.OemFullPower), ProfileCatalog.Get(ProfileId.Performance)).Approved,
+            "Performance should be permitted on confirmed OEM 330W full power.");
+    }
+
+    private static void TestSafeCoreBlocksGpuPrefWithoutOptIn()
+    {
+        var sc = new SafeCore();
+        var ctx = ValidLevel1Ctx() with { AllowRegistryGpuPreferences = false };
+        Assert(!sc.Validate(SafeOperationId.SetUserGpuPreferenceHkcu, ctx, gpuPrefExePath: @"C:\a.exe", gpuPrefMode: GpuPreferenceMode.PowerSavingIntegrated).Approved,
+            "HKCU GPU pref must require opt-in.");
+        var optIn = ctx with { AllowRegistryGpuPreferences = true };
+        Assert(!sc.Validate(SafeOperationId.SetUserGpuPreferenceHkcu, optIn, gpuPrefExePath: "relative.exe", gpuPrefMode: GpuPreferenceMode.PowerSavingIntegrated).Approved,
+            "Relative exe paths must be rejected.");
+        Assert(!sc.Validate(SafeOperationId.SetUserGpuPreferenceHkcu, optIn, gpuPrefExePath: @"C:\foo.bat", gpuPrefMode: GpuPreferenceMode.PowerSavingIntegrated).Approved,
+            "Non-.exe targets must be rejected.");
+    }
+
+    private static void TestSafeCoreBlocksUnsupportedRefreshRate()
+    {
+        var sc = new SafeCore();
+        var modes = new[] { new DisplayModeInfo("D1", 2560, 1600, 32, 60, true, false), new DisplayModeInfo("D1", 2560, 1600, 32, 240, true, true) };
+        var ctx = ValidLevel1Ctx() with { IsExplicitUserAction = true };
+        Assert(!sc.Validate(SafeOperationId.SetDisplayRefreshRate, ctx, requestedRefreshHz: 144, supportedModes: modes).Approved,
+            "Unsupported 144 Hz must be rejected.");
+        Assert(sc.Validate(SafeOperationId.SetDisplayRefreshRate, ctx, requestedRefreshHz: 60, supportedModes: modes).Approved,
+            "Supported 60 Hz must be approved.");
+    }
+
+    private static void TestSafeCoreAllowsEmergencyRestore()
+    {
+        var sc = new SafeCore();
+        var ctx = new SafeCoreContext(AccessLevel.Level0Monitoring, false, false, true, false, false, false, true, true, PowerSourceKind.Unknown);
+        Assert(sc.Validate(SafeOperationId.RestoreOriginalPowerScheme, ctx).Approved, "Emergency restore must always be approved.");
+    }
+
+    private static void TestSafeCorePropertyFuzz()
+    {
+        var rng = new Random(42);
+        var sc = new SafeCore();
+        var ops = Enum.GetValues<SafeOperationId>();
+        var levels = Enum.GetValues<AccessLevel>();
+        var sources = Enum.GetValues<PowerSourceKind>();
+        var policies = ProfileCatalog.DefaultPolicies.Values.ToArray();
+
+        for (int i = 0; i < 2000; i++)
+        {
+            var op = ops[rng.Next(ops.Length)];
+            var ctx = new SafeCoreContext(
+                levels[rng.Next(levels.Length)],
+                rng.Next(2) == 0,
+                rng.Next(2) == 0,
+                rng.Next(2) == 0,
+                rng.Next(2) == 0,
+                rng.Next(2) == 0,
+                rng.Next(2) == 0,
+                rng.Next(2) == 0,
+                rng.Next(10) == 0,
+                sources[rng.Next(sources.Length)]);
+            var policy = policies[rng.Next(policies.Length)];
+            var dec = sc.Validate(op, ctx, policy, rng.Next(0, 600), null, @"C:\test.exe", GpuPreferenceMode.PowerSavingIntegrated);
+
+            if (dec.Approved && op != SafeOperationId.ReadTelemetry && !ctx.IsEmergencyRestore)
+            {
+                Assert(ctx.ConfiguredAccessLevel == AccessLevel.Level1WindowsSafe, "Invariant violated: approved outside Level 1.");
+                Assert(ctx.FingerprintValid, "Invariant violated: approved with invalid fingerprint.");
+                Assert(ctx.JournalWritable, "Invariant violated: approved without writable journal.");
+            }
+        }
+    }
+
+    private static void TestExecutorApplyAndRestore()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var power = new MockPowerBackend();
+            var display = new MockDisplayBackend();
+            var prefs = new MockGpuPreferenceStore();
+            var exec = new SafeExecutor(new SafeCore(), journal, power, display, prefs, new MockSystemInfoReader());
+
+            var res = exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Portable), PowerControlStrategy.DuplicatedScheme, ValidLevel1Ctx(), alsoApplyPreferredRefreshRate: false);
+            Assert(res.Succeeded && res.WasVerifiedByReadBack, "Apply should succeed and verify.");
+            Assert(power.ActiveSchemeGuid == power.ManagedSchemeGuid, "Managed scheme should be active.");
+            Assert(power.OriginalSchemeGuid == WindowsPowerGuids.BalancedScheme, "Original Balanced GUID must stay untouched.");
+
+            var restore = exec.RestoreAll();
+            Assert(restore.All(r => r.Succeeded), "Restore must succeed.");
+            Assert(power.ActiveSchemeGuid == power.OriginalSchemeGuid, "Original scheme must be restored.");
+            Assert(!journal.Load().HasAnyRecordedChanges, "Journal must be cleared after full restore.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestExecutorRollbackOnVerifyFailure()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var power = new MockPowerBackend { FailVerify = true };
+            var exec = new SafeExecutor(new SafeCore(), journal, power, new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader());
+
+            var res = exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Portable), PowerControlStrategy.DuplicatedScheme, ValidLevel1Ctx(), false);
+            Assert(!res.Succeeded && res.RolledBack, "Verification failure must trigger rollback.");
+            Assert(power.ActiveSchemeGuid == power.OriginalSchemeGuid, "Active scheme must revert to original.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestExecutorRefreshRateValidation()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var display = new MockDisplayBackend { CurrentHz = 240 };
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), display, new MockGpuPreferenceStore(), new MockSystemInfoReader());
+            var ctx = ValidLevel1Ctx() with { IsExplicitUserAction = true };
+
+            var bad = exec.SetRefreshRate(144, ctx);
+            Assert(!bad.Succeeded && display.CurrentHz == 240, "Unsupported Hz must fail safely.");
+
+            var ok = exec.SetRefreshRate(60, ctx);
+            Assert(ok.Succeeded && display.CurrentHz == 60, "Supported 60 Hz should apply.");
+
+            exec.RestoreAll();
+            Assert(display.CurrentHz == 240, "Restore must return display to 240 Hz.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestExecutorGpuPreferencesRoundTrip()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var prefs = new MockGpuPreferenceStore();
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), prefs, new MockSystemInfoReader());
+            string exe = @"C:\Program Files\Google\Chrome\Application\chrome.exe";
+            var ctx = ValidLevel1Ctx() with { AllowRegistryGpuPreferences = true, IsExplicitUserAction = true };
+
+            var res = exec.SetGpuPreference(exe, GpuPreferenceMode.PowerSavingIntegrated, ctx);
+            Assert(res.Succeeded && prefs.ReadPreference(exe) == GpuPreferenceMode.PowerSavingIntegrated, "GPU preference should save.");
+
+            exec.RestoreAll();
+            Assert(prefs.ReadPreference(exe) == GpuPreferenceMode.LetWindowsDecide, "Restore must revert GPU preference.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestCrashGuardSafeMode()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var guard = new CrashGuard(Path.Combine(dir, "crash.json"));
+            Assert(!guard.MarkSessionStart().SafeModeTriggered, "Start 1 normal.");
+            Assert(!guard.MarkSessionStart().SafeModeTriggered, "Unclean 1 not yet safe mode.");
+            Assert(!guard.MarkSessionStart().SafeModeTriggered, "Unclean 2 not yet safe mode.");
+            Assert(guard.MarkSessionStart().SafeModeTriggered, "Unclean 3 MUST trigger Level 0 safe mode.");
+            guard.MarkCleanExit();
+            Assert(!guard.MarkSessionStart().SafeModeTriggered, "Clean exit resets counter.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestFingerprintMismatch()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var cache = new FingerprintCache(Path.Combine(dir, "fp.json"));
+            var orig = new HardwareFingerprint("Razer", "Blade 16 - RZ09-0483", "SO690", "2.02", "i9-13950HX", 26300);
+            var biosUpdated = orig with { BiosVersion = "2.03" };
+            Assert(cache.VerifyOrInitialize(orig).MatchesOrInitialized, "First run initializes.");
+            Assert(cache.VerifyOrInitialize(orig).MatchesOrInitialized, "Same hardware matches.");
+            Assert(!cache.VerifyOrInitialize(biosUpdated).MatchesOrInitialized, "BIOS update must invalidate cache.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestGovernorLevel0ReadOnly()
+    {
+        var gov = new AdaptiveGovernor();
+        var cfg = new AppConfig { AccessLevel = AccessLevel.Level0Monitoring, AdaptiveEnabled = true };
+        var dec = gov.Evaluate(MakeSnapshot(DateTimeOffset.UtcNow, true, 10000), cfg, true, false);
+        Assert(dec.State == GovernorState.ReadOnly && !dec.ShouldApply, "Level 0 must never emit ShouldApply=true.");
+    }
+
+    private static void TestGovernorIgnoresIdleOllama()
+    {
+        var clock = new MockClock();
+        var gov = new AdaptiveGovernor();
+        var cfg = new AppConfig
+        {
+            AccessLevel = AccessLevel.Level1WindowsSafe,
+            AdaptiveEnabled = true,
+            AutoDetectAiWorkloads = true,
+            DeclaredExternalAdapter = UserDeclaredAdapter.Oem330W,
+        };
+        var dec = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 5000, GpuPowerState.SleepingD3, aiActive: false), cfg, true, false);
+        Assert(dec.TargetProfile == ProfileId.Balanced, "Idle Ollama with sleeping dGPU must stay Balanced, not Compute.");
+    }
+
+    private static void TestGovernorSustainedDrainSimulation()
+    {
+        var clock = new MockClock();
+        var gov = new AdaptiveGovernor();
+        var cfg = new AppConfig
+        {
+            AccessLevel = AccessLevel.Level1WindowsSafe,
+            AdaptiveEnabled = true,
+            DeclaredExternalAdapter = UserDeclaredAdapter.UsbPd100W,
+            DrainAverageWindowSeconds = 30,
+            DrainConstrainWatts = 8.0,
+        };
+
+        GovernorDecision last = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, -14000), cfg, true, false);
+        for (int i = 0; i < 10; i++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(3));
+            last = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, -14000), cfg, true, false);
+        }
+
+        Assert(last.State == GovernorState.PowerConstrained, "Sustained 14W drain on AC must enter PowerConstrained.");
+        Assert(last.DrainConstraintStep >= 2 && last.EffectivePolicy.BoostMode == CpuBoostMode.Disabled,
+            "Severe sustained drain should disable boost via Windows policy.");
+    }
+
+    private static void TestGovernorIgnoresMomentarySpike()
+    {
+        var clock = new MockClock();
+        var gov = new AdaptiveGovernor();
+        var cfg = new AppConfig
+        {
+            AccessLevel = AccessLevel.Level1WindowsSafe,
+            AdaptiveEnabled = true,
+            DeclaredExternalAdapter = UserDeclaredAdapter.UsbPd100W,
+        };
+
+        gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 12000), cfg, true, false);
+        clock.Advance(TimeSpan.FromSeconds(3));
+        gov.Evaluate(MakeSnapshot(clock.UtcNow, true, -15000), cfg, true, false); // single spike
+        clock.Advance(TimeSpan.FromSeconds(3));
+        var dec = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 11000), cfg, true, false);
+        Assert(dec.DrainConstraintStep == 0, "Momentary single spike must NOT trigger constraint.");
+    }
+
+    private static void TestGovernorUnknownBatteryRate()
+    {
+        var clock = new MockClock();
+        var gov = new AdaptiveGovernor();
+        var cfg = new AppConfig { AccessLevel = AccessLevel.Level1WindowsSafe, AdaptiveEnabled = true };
+        var dec = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, rateMw: null), cfg, true, false);
+        Assert(dec.DrainConstraintStep == 0 && dec.ClassifiedSource == PowerSourceKind.ExternalPowerUnknown,
+            "Missing battery rate must be treated as unknown, never as drain.");
+    }
+
+    private static void TestGovernorDwellAntiFlapping()
+    {
+        var clock = new MockClock();
+        var gov = new AdaptiveGovernor();
+        var cfg = new AppConfig
+        {
+            AccessLevel = AccessLevel.Level1WindowsSafe,
+            AdaptiveEnabled = true,
+            MinimumProfileDwellSeconds = 30,
+            DeclaredExternalAdapter = UserDeclaredAdapter.UsbPd100W,
+        };
+
+        var d1 = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 10000), cfg, true, false);
+        Assert(d1.ShouldApply && d1.TargetProfile == ProfileId.Portable, "Initial switch should apply.");
+        gov.MarkApplied(d1.TargetProfile, d1.DrainConstraintStep, clock.UtcNow);
+
+        clock.Advance(TimeSpan.FromSeconds(5));
+        var d2 = gov.Evaluate(MakeSnapshot(clock.UtcNow, false, -18000), cfg, true, false);
+        Assert(!d2.ShouldApply, "Rapid switch within dwell window must be held back to avoid flapping.");
+
+        clock.Advance(TimeSpan.FromSeconds(35));
+        var d3 = gov.Evaluate(MakeSnapshot(clock.UtcNow, false, -18000), cfg, true, false);
+        Assert(d3.ShouldApply && d3.TargetProfile == ProfileId.Eco, "After dwell expires, switch to Eco should apply.");
+    }
+
+    private static void TestGovernorSuspendedState()
+    {
+        var gov = new AdaptiveGovernor();
+        var cfg = new AppConfig { AccessLevel = AccessLevel.Level1WindowsSafe, AdaptiveEnabled = true };
+        var dec = gov.Evaluate(MakeSnapshot(DateTimeOffset.UtcNow, true, -20000, suspended: true), cfg, true, false);
+        Assert(dec.State == GovernorState.Suspended && !dec.ShouldApply, "Suspended state must pause all actions.");
+    }
+
+    private static void TestGovernorClampsPerformanceOnUsbC()
+    {
+        var gov = new AdaptiveGovernor();
+        var cfg = new AppConfig
+        {
+            AccessLevel = AccessLevel.Level1WindowsSafe,
+            ManualPinnedProfile = ProfileId.Performance,
+            DeclaredExternalAdapter = UserDeclaredAdapter.UsbPd100W,
+        };
+        var dec = gov.Evaluate(MakeSnapshot(DateTimeOffset.UtcNow, true, 5000), cfg, true, false);
+        Assert(dec.TargetProfile == ProfileId.Portable, "Manual Performance pin must be clamped to Portable on 100W USB-C.");
+        Assert(dec.Warnings.Any(w => w.Contains("full-power OEM AC", StringComparison.OrdinalIgnoreCase)), "Warning must explain why Performance was clamped.");
+    }
+
+    private static void TestSafeCoreBlocksUnknownAndTransitioning()
+    {
+        var sc = new SafeCore();
+        foreach (PowerSourceKind src in new[] { PowerSourceKind.Unknown, PowerSourceKind.Transitioning })
+        {
+            var ctx = ValidLevel1Ctx(src);
+            Assert(!sc.Validate(SafeOperationId.ApplyWindowsPowerSchemePolicy, ctx, ProfileCatalog.Get(ProfileId.Performance)).Approved,
+                $"Performance must be blocked when source is {src}.");
+            Assert(!sc.Validate(SafeOperationId.ApplyWindowsPowerSchemePolicy, ctx, ProfileCatalog.Get(ProfileId.Compute)).Approved,
+                $"Compute must be blocked when source is {src}.");
+        }
+    }
+
+    private static void TestSafeCoreBlocksSchemeCreationOnConflict()
+    {
+        var sc = new SafeCore();
+        var ctx = ValidLevel1Ctx() with { HasActivePowerConflict = true };
+        Assert(!sc.Validate(SafeOperationId.CreateManagedPowerScheme, ctx).Approved,
+            "Creating managed power scheme must be denied when a competing controller is active.");
+    }
+
+    private static void TestSafeCoreRejectsUnsafeExePaths()
+    {
+        var sc = new SafeCore();
+        var ctx = ValidLevel1Ctx() with { AllowRegistryGpuPreferences = true, IsExplicitUserAction = true };
+        foreach (string bad in new[] { @"\\evil\share\app.exe", @"C:\Apps\..\Windows\app.exe", @"C:\Apps\app.exe;GpuPreference=2", "C:\\Apps\\app\0.exe" })
+        {
+            Assert(!sc.Validate(SafeOperationId.SetUserGpuPreferenceHkcu, ctx, gpuPrefExePath: bad, gpuPrefMode: GpuPreferenceMode.PowerSavingIntegrated).Approved,
+                $"Unsafe path '{bad}' must be rejected.");
+        }
+        Assert(sc.Validate(SafeOperationId.SetUserGpuPreferenceHkcu, ctx, gpuPrefExePath: @"C:\Program Files\Google\Chrome\Application\chrome.exe", gpuPrefMode: GpuPreferenceMode.PowerSavingIntegrated).Approved,
+            "Canonical local .exe path should be approved.");
+    }
+
+    private static void TestConfigHandlesNaNAndInfinity()
+    {
+        var cfg = new AppConfig
+        {
+            DrainInvestigateWatts = double.NaN,
+            DrainConstrainWatts = double.PositiveInfinity,
+            TelemetryStaleSeconds = double.NegativeInfinity,
+        }.SanitizeAndValidate();
+
+        Assert(double.IsFinite(cfg.DrainInvestigateWatts) && cfg.DrainInvestigateWatts == 3.0, "NaN investigate threshold must reset to finite default.");
+        Assert(double.IsFinite(cfg.DrainConstrainWatts) && cfg.DrainConstrainWatts == 8.0, "Infinity constrain threshold must reset to finite default.");
+        Assert(double.IsFinite(cfg.TelemetryStaleSeconds) && cfg.TelemetryStaleSeconds == 30.0, "Negative infinity stale threshold must reset to finite default.");
+    }
+
+    private static void TestEcoDrainConstraintNeverRelaxesBoost()
+    {
+        ProfilePolicy eco = ProfileCatalog.Get(ProfileId.Eco);
+        Assert(eco.BoostMode == CpuBoostMode.Disabled, "Eco baseline boost must be Disabled.");
+        ProfilePolicy step1 = ProfileCatalog.ApplyDrainConstraint(eco, 1);
+        Assert(step1.BoostMode == CpuBoostMode.Disabled, "Drain step 1 must NEVER upgrade Eco boost from Disabled to EfficientEnabled.");
+        Assert(step1.EppPercent.Value >= eco.EppPercent.Value, "Drain step 1 must not lower Eco EPP.");
+    }
+
+    private static void TestRedactorWordBoundaries()
+    {
+        string input = "{\"device\":\"Razer Blade 16\",\"owner\":\"dev\",\"path\":\"C:\\\\Users\\\\dev\\\\file\"}";
+        string output = DiagnosticsRedactor.RedactText(input, "dev", "pc1");
+        Assert(output.Contains("\"device\"", StringComparison.Ordinal), "Word 'device' must NOT be mangled by username 'dev'.");
+        Assert(output.Contains("\"<USER>\"", StringComparison.Ordinal), "Exact username 'dev' must still be redacted.");
+    }
+
+    private static void TestGpuPrefPreservesExtraFlagsLossless()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var prefs = new MockGpuPreferenceStore();
+            string exe = @"C:\Program Files\Google\Chrome\Application\chrome.exe";
+            prefs.RawEntries[exe] = "AutoHDREnable=0;GpuPreference=2;";
+
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), prefs, new MockSystemInfoReader());
+            var ctx = ValidLevel1Ctx() with { AllowRegistryGpuPreferences = true, IsExplicitUserAction = true };
+
+            var res1 = exec.SetGpuPreference(exe, GpuPreferenceMode.PowerSavingIntegrated, ctx);
+            Assert(res1.Succeeded, "Set iGPU should succeed.");
+            Assert(prefs.ReadRawPreferenceValue(exe)!.Contains("AutoHDREnable=0", StringComparison.Ordinal), "AutoHDREnable flag must be preserved.");
+
+            var res2 = exec.SetGpuPreference(exe, GpuPreferenceMode.LetWindowsDecide, ctx);
+            Assert(res2.Succeeded, "Set default should succeed.");
+            Assert(prefs.ReadRawPreferenceValue(exe)!.Contains("AutoHDREnable=0", StringComparison.Ordinal), "Switching to default must NOT wipe AutoHDREnable.");
+
+            exec.RestoreAll();
+            Assert(prefs.ReadRawPreferenceValue(exe) == "AutoHDREnable=0;GpuPreference=2;", "Restore must restore exact original raw string.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestBalancedWithOverlayVerifyAndRollback()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var power = new MockPowerBackend { ActiveSchemeGuid = new Guid("11111111-2222-3333-4444-555555555555"), HasManagedScheme = true };
+            var exec = new SafeExecutor(new SafeCore(), journal, power, new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader());
+
+            var ok = exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Portable), PowerControlStrategy.BalancedWithOverlay, ValidLevel1Ctx(), false);
+            Assert(ok.Succeeded && ok.WasVerifiedByReadBack, "BalancedWithOverlay should succeed and verify.");
+            Assert(power.ActiveSchemeGuid == WindowsPowerGuids.BalancedScheme, "Balanced base scheme must be activated for Windows 11 overlays.");
+            Assert(power.AcOverlay == WindowsPowerModeOverlay.BestPowerEfficiency, "AC overlay should match Portable.");
+
+            var restored = exec.RestoreAll();
+            Assert(restored.All(r => r.Succeeded), "Restore should succeed.");
+            Assert(power.AcOverlay == WindowsPowerModeOverlay.Balanced, "Original overlay must be restored.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestExecutorRespectsCallerJournalFalse()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader());
+            var ctx = ValidLevel1Ctx() with { JournalWritable = false };
+            var res = exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Portable), PowerControlStrategy.DuplicatedScheme, ctx, false);
+            Assert(!res.Succeeded && res.WasRejectedBySafeCore, "Caller JournalWritable=false must not be weakened.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestFingerprintVerifyReadOnlyZeroDisk()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string fpPath = Path.Combine(dir, "sub", "fp.json");
+            var cache = new FingerprintCache(fpPath);
+            var fp = new HardwareFingerprint("Razer", "Blade 16 - RZ09-0483", "SO690", "2.02", "i9-13950HX", 26300);
+            var (valid, cached, initialized) = cache.VerifyReadOnly(fp);
+            Assert(valid && cached is null && !initialized, "VerifyReadOnly should return Valid=true, IsInitialized=false.");
+            Assert(!File.Exists(fpPath) && !Directory.Exists(Path.GetDirectoryName(fpPath)), "VerifyReadOnly must create ZERO files or folders.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestGovernorRequiresMarkApplied()
+    {
+        var clock = new MockClock();
+        var gov = new AdaptiveGovernor();
+        var cfg = new AppConfig
+        {
+            AccessLevel = AccessLevel.Level1WindowsSafe,
+            AdaptiveEnabled = true,
+            DeclaredExternalAdapter = UserDeclaredAdapter.UsbPd100W,
+        };
+
+        var d1 = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 10000), cfg, true, false);
+        Assert(d1.ShouldApply, "First tick should request apply.");
+
+        // Simulate preview-only or failed apply (MarkApplied NOT called): next tick MUST still retry!
+        clock.Advance(TimeSpan.FromSeconds(3));
+        var d2 = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 10000), cfg, true, false);
+        Assert(d2.ShouldApply, "Without MarkApplied, governor must retry on next tick.");
+
+        gov.MarkApplied(d2.TargetProfile, d2.DrainConstraintStep, clock.UtcNow);
+        clock.Advance(TimeSpan.FromSeconds(3));
+        var d3 = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 10000), cfg, true, false);
+        Assert(!d3.ShouldApply, "After MarkApplied, unchanged state should not rewrite.");
+    }
+
+    private static void TestGovernorClampsUnknownSource()
+    {
+        var clock = new MockClock();
+        var gov = new AdaptiveGovernor();
+        var cfg = new AppConfig
+        {
+            AccessLevel = AccessLevel.Level1WindowsSafe,
+            AdaptiveEnabled = true,
+            AutoDetectAiWorkloads = true,
+            DeclaredExternalAdapter = UserDeclaredAdapter.Oem330W,
+        };
+        var snap = MakeSnapshot(clock.UtcNow, onAc: null, rateMw: null, aiActive: true);
+        var dec = gov.Evaluate(snap, cfg, true, false);
+        Assert(dec.ClassifiedSource == PowerSourceKind.Unknown, "Missing AC status must classify as Unknown.");
+        Assert(dec.TargetProfile == ProfileId.Portable, "Unknown source must stay conservative Portable, never full-power Compute.");
+    }
+
+    private static void TestDrainMonitorHysteresisAndOverflow()
+    {
+        var clock = new MockClock();
+        var monitor = new DrainMonitor();
+        var cfg = new AppConfig { DrainAverageWindowSeconds = 30, DrainInvestigateWatts = 3.0, DrainConstrainWatts = 8.0 };
+
+        // Escalate to Step 1 at 9W sustained
+        int step = 0;
+        for (int i = 0; i < 8; i++)
+        {
+            var snap = MakeSnapshot(clock.UtcNow, true, -9000);
+            (_, _, step) = monitor.RecordAndEvaluate(clock.UtcNow, snap.Battery, cfg);
+            clock.Advance(TimeSpan.FromSeconds(3));
+        }
+        Assert(step == 1, "Sustained 9W drain should escalate to step 1.");
+
+        // Drop slightly to 6W (between 3W and 8W): hysteresis MUST hold step 1, not oscillate back to 0!
+        for (int i = 0; i < 12; i++)
+        {
+            var snap = MakeSnapshot(clock.UtcNow, true, -6000);
+            (_, _, step) = monitor.RecordAndEvaluate(clock.UtcNow, snap.Battery, cfg);
+            clock.Advance(TimeSpan.FromSeconds(3));
+        }
+        Assert(step == 1, "6W drain must stay at step 1 via hysteresis (no flapping around 8W).");
+
+        // Unplugging AC must clear drain step cleanly
+        var unplugged = MakeSnapshot(clock.UtcNow, false, -15000);
+        (_, _, step) = monitor.RecordAndEvaluate(clock.UtcNow, unplugged.Battery, cfg);
+        Assert(step == 0, "Unplugging AC must reset AC-drain step to 0.");
+
+        // Guard long.MinValue overflow
+        var extreme = MakeSnapshot(clock.UtcNow, true, long.MinValue);
+        monitor.RecordAndEvaluate(clock.UtcNow, extreme.Battery, cfg);
+    }
+
+    private static void TestGovernorHoldsComputeBetweenPrompts()
+    {
+        var clock = new MockClock();
+        var gov = new AdaptiveGovernor();
+        var cfg = new AppConfig
+        {
+            AccessLevel = AccessLevel.Level1WindowsSafe,
+            AdaptiveEnabled = true,
+            AutoDetectAiWorkloads = true,
+            DeclaredExternalAdapter = UserDeclaredAdapter.Oem330W,
+        };
+
+        // Confirm AI workload over 6 seconds
+        gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 0, GpuPowerState.AwakeD0Active, aiActive: true), cfg, true, false);
+        clock.Advance(TimeSpan.FromSeconds(6));
+        var active = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 0, GpuPowerState.AwakeD0Active, aiActive: true), cfg, true, false);
+        Assert(active.TargetProfile == ProfileId.Compute, "Confirmed AI workload on 330W should select Compute.");
+
+        // Pause 20s between prompts (aiActive=false): Compute MUST hold open (< 60s de-escalation delay)
+        clock.Advance(TimeSpan.FromSeconds(20));
+        var between = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 0, GpuPowerState.AwakeD0Idle, aiActive: false), cfg, true, false);
+        Assert(between.TargetProfile == ProfileId.Compute, "Compute must hold open for 60s between prompts.");
+
+        // After 65s more idle: de-escalates back to Balanced
+        clock.Advance(TimeSpan.FromSeconds(65));
+        var idle = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 0, GpuPowerState.SleepingD3, aiActive: false), cfg, true, false);
+        Assert(idle.TargetProfile == ProfileId.Balanced, "After 60s idle, governor must de-escalate back to Balanced.");
+    }
+
+    private static void TestGovernorNoSilentApplyWhenIdleLevel1()
+    {
+        var clock = new MockClock();
+        var gov = new AdaptiveGovernor();
+        var cfg = new AppConfig
+        {
+            AccessLevel = AccessLevel.Level1WindowsSafe,
+            AdaptiveEnabled = false,
+            ManualPinnedProfile = null,
+        };
+        var dec = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 5000), cfg, true, false);
+        Assert(!dec.ShouldApply, "Enabling Level 1 with Adaptive=false and no pinned mode must NOT silently modify Windows.");
+    }
+
+    private static void TestHistoryBufferCapacityAndOrder()
+    {
+        // Capacity below minimum (10) clamps safely to 10; adding 14 samples must retain newest 10 (4..13).
+        var buf = new TelemetryHistoryBuffer(capacity: 5);
+        DateTimeOffset t0 = new(2026, 12, 20, 0, 0, 0, TimeSpan.Zero);
+        for (int i = 0; i < 14; i++)
+        {
+            var snap = MakeSnapshot(t0.AddSeconds(i * 2), onAc: true, rateMw: i * 1000L);
+            buf.Add(snap);
+        }
+        var samples = buf.GetSamples();
+        Assert(samples.Count == 10, $"Expected clamped capacity 10 retained samples, got {samples.Count}.");
+        Assert(Math.Abs(samples[0].SignedBatteryWatts!.Value - 4.0) < 0.01, "Oldest retained sample should be index 4 (+4W).");
+        Assert(Math.Abs(samples[^1].SignedBatteryWatts!.Value - 13.0) < 0.01, "Newest retained sample should be index 13 (+13W).");
+
+        buf.Clear();
+        Assert(buf.GetSamples().Count == 0, "Clear must empty buffer.");
+    }
+
+    private static void TestHistoryBufferSummaryStats()
+    {
+        var buf = new TelemetryHistoryBuffer(capacity: 10);
+        DateTimeOffset t0 = new(2026, 12, 20, 0, 0, 0, TimeSpan.Zero);
+        buf.Add(MakeSnapshot(t0, onAc: true, rateMw: 20000, dgpuState: GpuPowerState.SleepingD3));
+        buf.Add(MakeSnapshot(t0.AddSeconds(2), onAc: true, rateMw: -10000, dgpuState: GpuPowerState.AwakeD0Idle));
+        buf.Add(MakeSnapshot(t0.AddSeconds(4), onAc: true, rateMw: 5000, dgpuState: GpuPowerState.SleepingD3));
+        buf.Add(MakeSnapshot(t0.AddSeconds(6), onAc: true, rateMw: 5000, dgpuState: GpuPowerState.SleepingD3));
+
+        var (avgW, minW, maxW, sleepPct) = buf.GetSummary();
+        Assert(avgW.HasValue && Math.Abs(avgW.Value - 5.0) < 0.01, $"Expected Avg +5.0W, got {avgW}.");
+        Assert(minW.HasValue && Math.Abs(minW.Value - (-10.0)) < 0.01, $"Expected Min -10.0W, got {minW}.");
+        Assert(maxW.HasValue && Math.Abs(maxW.Value - 20.0) < 0.01, $"Expected Max +20.0W, got {maxW}.");
+        Assert(sleepPct.HasValue && Math.Abs(sleepPct.Value - 75.0) < 0.01, $"Expected 75% sleep residency (3/4), got {sleepPct}.");
+    }
+
+    private static void TestHistoryBufferNullSafety()
+    {
+        var buf = new TelemetryHistoryBuffer(capacity: 10);
+        DateTimeOffset t0 = new(2026, 12, 20, 0, 0, 0, TimeSpan.Zero);
+        buf.Add(MakeSnapshot(t0, onAc: null, rateMw: null, dgpuState: GpuPowerState.Unknown));
+
+        var (avgW, minW, maxW, sleepPct) = buf.GetSummary();
+        Assert(!avgW.HasValue && !minW.HasValue && !maxW.HasValue, "Missing power sensors must yield null summary, never fabricated 0W.");
+        Assert(!sleepPct.HasValue, "Unknown dGPU state must yield null residency, never fabricated 0% or 100%.");
+    }
+
+    private static void TestConfigNotifyOnChangeRoundTrip()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var store = new ConfigStore(Path.Combine(dir, "config.json"));
+            var (initial, _) = store.Load();
+            Assert(initial.NotifyOnChange, "NotifyOnChange should default to true.");
+
+            initial.NotifyOnChange = false;
+            store.Save(initial);
+
+            var (reloaded, warning) = store.Load();
+            Assert(warning is null, $"Unexpected reload warning: {warning}");
+            Assert(!reloaded.NotifyOnChange, "NotifyOnChange=false must persist across save/load.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestMemoryAndCpuFreqDefaults()
+    {
+        var mem = MemorySnapshot.Empty();
+        Assert(!mem.LoadPercent.IsAvailable && !mem.UsedGb.IsAvailable && !mem.TotalGb.IsAvailable,
+            "MemorySnapshot.Empty() must mark all measurements unavailable.");
+
+        var freq = CpuFrequencySnapshot.Empty();
+        Assert(!freq.EffectiveGhz.IsAvailable && !freq.BaseMaxGhz.IsAvailable && !freq.IsTurboActive,
+            "CpuFrequencySnapshot.Empty() must mark all measurements unavailable and IsTurboActive=false.");
+    }
+
+    private static void TestRazerEcProtocolStrictGetOnly()
+    {
+        foreach (RazerReadOnlyCommand cmd in Enum.GetValues<RazerReadOnlyCommand>())
+        {
+            Assert(((ushort)cmd & 0x0080) == 0x0080, $"Every enum command must have GET bit 0x80 set: {cmd}");
+            Assert(RazerEcProtocol.IsAllowedReadOnlyCommand(cmd), $"Enum value {cmd} must be allowed.");
+        }
+
+        // Forged SET commands (set_fan_rpm 0x0d01, set_perf_mode 0x0d02, set_battery_care 0x0712, set_device_mode 0x0004) MUST throw!
+        ushort[] forbiddenWrites = { 0x0d01, 0x0d02, 0x0d07, 0x070f, 0x0712, 0x0300, 0x0303, 0x0004, 0x0f02 };
+        foreach (ushort bad in forbiddenWrites)
+        {
+            var cast = (RazerReadOnlyCommand)bad;
+            Assert(!RazerEcProtocol.IsAllowedReadOnlyCommand(cast), $"Write command 0x{bad:X4} must NEVER be allowed.");
+            bool threw = false;
+            try { RazerEcProtocol.BuildRequestReport(cast, new byte[] { 0, 1, 20 }); }
+            catch (InvalidOperationException) { threw = true; }
+            Assert(threw, $"BuildRequestReport must throw on write command 0x{bad:X4}.");
+        }
+    }
+
+    private static void TestRazerEcWireLayoutAndCrc()
+    {
+        byte[] rep = RazerEcProtocol.BuildRequestReport(RazerReadOnlyCommand.GetEcTemperatures, new byte[] { 0, 0, 0 });
+        Assert(rep.Length == 91, $"Expected 91-byte HID Feature Report, got {rep.Length}.");
+        Assert(rep[0] == 0x00, "Byte 0 must be Report ID 0x00.");
+        Assert(rep[1] == 0x00, "Byte 1 must be Status New (0x00).");
+        Assert(rep[2] == 0x1F, "Byte 2 must be Transaction ID 0x1F.");
+        Assert(rep[6] == 3, "Byte 6 must be data_size = 3.");
+        Assert(rep[7] == 0x0D && rep[8] == 0x85, "Bytes 7..8 must be 0x0D 0x85.");
+
+        byte expectedCrc = 0;
+        for (int i = 3; i < 89; i++) expectedCrc ^= rep[i];
+        Assert(rep[89] == expectedCrc, $"CRC mismatch: expected 0x{expectedCrc:X2}, got 0x{rep[89]:X2}.");
+        Assert(rep[89] != 0x00, "Non-trivial packet must carry non-zero XOR CRC.");
+        Assert(rep[90] == 0x00, "Byte 90 reserved must be 0x00.");
+    }
+
+    private static void TestRazerEcResponseValidation()
+    {
+        // Hardware-verified 0x029F quirk: 0x0d85 replies with remaining_packets [0x00, 0x03]
+        byte[] reqTemp = RazerEcProtocol.BuildRequestReport(RazerReadOnlyCommand.GetEcTemperatures, new byte[] { 0, 0, 0 });
+        byte[] respTemp = (byte[])reqTemp.Clone();
+        respTemp[1] = 0x02; // Successful
+        respTemp[3] = 0x00;
+        respTemp[4] = 0x03; // 0x029F remaining_packets
+        respTemp[9] = 2; respTemp[10] = 62; respTemp[11] = 48;
+        Assert(RazerEcProtocol.TryValidateResponse(reqTemp, respTemp, out var st1, out var args1) && st1 == RazerResponseStatus.Successful,
+            "0x0d85 reply with [0x00, 0x03] remaining_packets must be accepted.");
+        Assert(args1[0] == 2 && args1[1] == 62 && args1[2] == 48, "Response args must preserve payload.");
+
+        // 0x0d82 must still require matching remaining_packets
+        byte[] reqMode = RazerEcProtocol.BuildRequestReport(RazerReadOnlyCommand.GetPerfAndFanMode, new byte[] { 0, 1, 0, 0 });
+        byte[] respBadRem = (byte[])reqMode.Clone();
+        respBadRem[1] = 0x02;
+        respBadRem[4] = 0x03;
+        Assert(!RazerEcProtocol.TryValidateResponse(reqMode, respBadRem, out _, out _),
+            "0x0d82 reply with wrong remaining_packets must be rejected.");
+
+        // Busy (0x01) and NotSupported (0x05) classified accurately
+        byte[] respBusy = (byte[])reqMode.Clone();
+        respBusy[1] = 0x01;
+        Assert(!RazerEcProtocol.TryValidateResponse(reqMode, respBusy, out var stBusy, out _) && stBusy == RazerResponseStatus.Busy,
+            "Status 0x01 must classify as Busy.");
+
+        byte[] respUnsup = (byte[])reqMode.Clone();
+        respUnsup[1] = 0x05;
+        Assert(!RazerEcProtocol.TryValidateResponse(reqMode, respUnsup, out var stUnsup, out _) && stUnsup == RazerResponseStatus.NotSupported,
+            "Status 0x05 must classify as NotSupported.");
+    }
+
+    private static void TestRazerEcTemperaturesParsing()
+    {
+        Assert(RazerEcProtocol.TryParseEcTemperatures(new byte[] { 2, 62, 48, 0 }, out int? cpu, out int? gpu),
+            "Valid [2, 62, 48] reply must parse.");
+        Assert(cpu == 62 && gpu == 48, $"Expected 62/48, got {cpu}/{gpu}.");
+
+        Assert(!RazerEcProtocol.TryParseEcTemperatures(new byte[] { 2, 0, 255 }, out int? c2, out int? g2) && c2 is null && g2 is null,
+            "Sentinel bytes 0 and 255 must be dropped.");
+        Assert(!RazerEcProtocol.TryParseEcTemperatures(new byte[] { 3, 55, 45, 40 }, out _, out _),
+            "Unseen sensor count layout [3, ...] must be rejected.");
+    }
+
+    private static void TestRazerEcFanRpmAndGlitchFilter()
+    {
+        Assert(RazerEcProtocol.TryParseFanActualRpm(new byte[] { 0, 1, 20 }, expectedZone: 1, out int rpm) && rpm == 2000,
+            "Zone 1 arg 20 must decode to 2000 RPM.");
+        Assert(!RazerEcProtocol.TryParseFanActualRpm(new byte[] { 0, 2, 20 }, expectedZone: 1, out _),
+            "Mismatched zone must be rejected.");
+        Assert(!RazerEcProtocol.TryParseFanActualRpm(new byte[] { 0, 1, 90 }, expectedZone: 1, out _),
+            "Implausible 9000 RPM must be rejected.");
+
+        // Single-zone 0-RPM sparse glitch suppressed when twin fan & previous reading were >= 1800 RPM
+        var (f1, f2) = RazerEcProtocol.FilterTransientFanGlitch(rawFan1: 0, rawFan2: 2000, prevFan1: 2000, prevFan2: 1900);
+        Assert(f1 == 2000 && f2 == 2000, $"Expected glitch filter to hold Fan 1 at 2000, got {f1}/{f2}.");
+
+        // Genuine Auto 0-RPM silent mode (both fans 0) MUST pass through unfiltered!
+        var (s1, s2) = RazerEcProtocol.FilterTransientFanGlitch(rawFan1: 0, rawFan2: 0, prevFan1: 1800, prevFan2: 1800);
+        Assert(s1 == 0 && s2 == 0, $"Dual-fan silent 0 RPM must NOT be suppressed, got {s1}/{s2}.");
+    }
+
+    private static void TestRazerEcChargerAndModes()
+    {
+        var (k100, w100) = RazerEcProtocol.ParsePowerSource(new byte[] { 0x07, 0x12 });
+        Assert(k100 == "usb-c" && w100 == 100, $"0x07 must decode to usb-c 100W, got {k100} {w100}.");
+
+        var (k330, w330) = RazerEcProtocol.ParsePowerSource(new byte[] { 0x12, 0x12 });
+        Assert(k330 == "main" && w330 == 330, $"0x12 must decode to main 330W, got {k330} {w330}.");
+
+        var (kBat, wBat) = RazerEcProtocol.ParsePowerSource(new byte[] { 0x00, 0x12 });
+        Assert(kBat == "battery" && wBat is null, $"0x00 must decode to battery/null, got {kBat} {wBat}.");
+
+        var (perf, fan) = RazerEcProtocol.ParsePerfAndFanMode(new byte[] { 0, 1, 5, 2 });
+        Assert(perf == "Silent" && fan == "Auto", $"Expected Silent/Auto, got {perf}/{fan}.");
+    }
+
+    private static void TestHistoryThermalSummary()
+    {
+        var buf = new TelemetryHistoryBuffer(capacity: 20);
+        DateTimeOffset t0 = new(2026, 12, 20, 0, 0, 0, TimeSpan.Zero);
+        buf.AddSample(new TelemetryHistorySample(t0, 0, 10, 2.0, 45, false, CpuTempC: 50, GpuTempC: 42, FanAvgRpm: 1800));
+        buf.AddSample(new TelemetryHistorySample(t0.AddSeconds(2), 0, 30, 3.0, 46, false, CpuTempC: 70, GpuTempC: 46, FanAvgRpm: 2600));
+
+        var (avgCpu, peakCpu, peakGpu, peakFan) = buf.GetThermalSummary();
+        Assert(avgCpu == 60.0 && peakCpu == 70.0 && peakGpu == 46.0 && peakFan == 2600.0,
+            $"Unexpected thermal summary: avg={avgCpu}, peakCpu={peakCpu}, peakGpu={peakGpu}, peakFan={peakFan}.");
+
+        buf.Clear();
+        var (e1, e2, e3, e4) = buf.GetThermalSummary();
+        Assert(!e1.HasValue && !e2.HasValue && !e3.HasValue && !e4.HasValue, "Empty buffer must return null thermal summary.");
+    }
+
+    private static void TestConfigEcSensorsRoundTrip()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var store = new ConfigStore(Path.Combine(dir, "config.json"));
+            var (cfg, _) = store.Load();
+            Assert(cfg.EnableReadOnlyEcSensors, "EnableReadOnlyEcSensors should default to true.");
+
+            cfg.EnableReadOnlyEcSensors = false;
+            store.Save(cfg);
+            var (reloaded, warn) = store.Load();
+            Assert(warn is null && !reloaded.EnableReadOnlyEcSensors, "EnableReadOnlyEcSensors=false must persist cleanly.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestGovernorAutoEcUsbC100W()
+    {
+        var clock = new MockClock();
+        var gov = new AdaptiveGovernor();
+        var cfg = new AppConfig
+        {
+            AccessLevel = AccessLevel.Level1WindowsSafe,
+            AdaptiveEnabled = true,
+            DeclaredExternalAdapter = UserDeclaredAdapter.AutoUnknown,
+        };
+        var ec100 = ThermalFanSnapshot.Empty() with
+        {
+            EcChargerWatts = Measurement<int>.Ok(100, "Razer EC", MeasurementQuality.FirmwareReported, "W"),
+            EcChargerKind = "usb-c",
+        };
+        var snap = MakeSnapshot(clock.UtcNow, onAc: true, rateMw: 5000) with { ThermalOverride = ec100 };
+        var dec = gov.Evaluate(snap, cfg, fingerprintValid: true, hasConflict: false);
+        Assert(dec.ClassifiedSource == PowerSourceKind.UsbPdLimited, $"Expected UsbPdLimited, got {dec.ClassifiedSource}.");
+        Assert(dec.TargetProfile == ProfileId.Portable, $"Expected Portable on auto 100W USB-C, got {dec.TargetProfile}.");
+        Assert(dec.Reasons.Any(r => r.Contains("100 W USB-C", StringComparison.Ordinal)), "Reason should explain EC 100W auto-detection.");
+    }
+
+    private static void TestGovernorAutoEcMain330W()
+    {
+        var clock = new MockClock();
+        var gov = new AdaptiveGovernor();
+        var cfg = new AppConfig
+        {
+            AccessLevel = AccessLevel.Level1WindowsSafe,
+            AdaptiveEnabled = true,
+            DeclaredExternalAdapter = UserDeclaredAdapter.AutoUnknown,
+        };
+        var ec330 = ThermalFanSnapshot.Empty() with
+        {
+            EcChargerWatts = Measurement<int>.Ok(330, "Razer EC", MeasurementQuality.FirmwareReported, "W"),
+            EcChargerKind = "main",
+        };
+        var snap = MakeSnapshot(clock.UtcNow, onAc: true, rateMw: 0) with { ThermalOverride = ec330 };
+        var dec = gov.Evaluate(snap, cfg, fingerprintValid: true, hasConflict: false);
+        Assert(dec.ClassifiedSource == PowerSourceKind.OemFullPower, $"Expected OemFullPower, got {dec.ClassifiedSource}.");
+        Assert(dec.TargetProfile == ProfileId.Balanced, $"Expected Balanced on auto 330W main, got {dec.TargetProfile}.");
+
+        // Confirm Compute / Performance are unlocked when 330W is EC-detected
+        cfg.ManualPinnedProfile = ProfileId.Performance;
+        var perfDec = gov.Evaluate(snap, cfg, fingerprintValid: true, hasConflict: false);
+        Assert(perfDec.TargetProfile == ProfileId.Performance, "EC-detected 330W must unlock Performance mode.");
+    }
+
+    private static void TestGovernorChargerOverrideAndBatteryPriority()
+    {
+        var batAc = new MockBatteryReader().Snapshot;
+        var ec330 = ThermalFanSnapshot.Empty() with
+        {
+            EcChargerWatts = Measurement<int>.Ok(330, "Razer EC", MeasurementQuality.FirmwareReported, "W"),
+            EcChargerKind = "main",
+        };
+
+        // Explicit user override to 100W USB-C overrides Auto EC detection
+        var overridden = AdaptiveGovernor.ClassifyPowerSource(batAc, UserDeclaredAdapter.UsbPd100W, false, ec330);
+        Assert(overridden == PowerSourceKind.UsbPdLimited, "Explicit user UsbPd100W override must take priority.");
+
+        // Unplugged Battery always wins even if EC snapshot carried a stale charger value
+        var batDc = batAc with { IsOnAcPower = Measurement<bool>.Ok(false, "Mock", MeasurementQuality.OperatingSystemReported) };
+        var onBat = AdaptiveGovernor.ClassifyPowerSource(batDc, UserDeclaredAdapter.AutoUnknown, false, ec330);
+        Assert(onBat == PowerSourceKind.Battery, "Unplugged battery must always classify as Battery.");
+    }
+
+    private static void TestAllProfilesKeepUncappedMaxProcessorState()
+    {
+        foreach (ProfilePolicy p in ProfileCatalog.DefaultPolicies.Values)
+        {
+            Assert(p.MaxProcessorPercent.Value == 100,
+                $"Profile {p.Id} must keep MaxProcessorPercent=100% (no artificial CPU clock cap).");
+        }
+    }
+
+    private static void TestHistoryBatteryPercentSummary()
+    {
+        var buf = new TelemetryHistoryBuffer(capacity: 20);
+        DateTimeOffset t0 = new(2026, 12, 20, 0, 0, 0, TimeSpan.Zero);
+        buf.AddSample(new TelemetryHistorySample(t0, 30, 10, 2.0, 50, false, 55, 40, 2000, BatteryPercent: 51));
+        buf.AddSample(new TelemetryHistorySample(t0.AddSeconds(30), 32, 12, 2.1, 50, false, 56, 40, 2000, BatteryPercent: 54));
+
+        var (start, now, delta) = buf.GetBatteryPercentSummary();
+        Assert(start == 51.0 && now == 54.0 && delta == 3.0,
+            $"Expected 51 -> 54 (+3%), got {start} -> {now} ({delta}).");
+
+        buf.Clear();
+        var (e1, e2, e3) = buf.GetBatteryPercentSummary();
+        Assert(!e1.HasValue && !e2.HasValue && !e3.HasValue, "Empty buffer must return null battery summary.");
+    }
+
+    private static void TestBatterySignRazerUsbCQuirk()
+    {
+        // Exact live capture from RZ09-0483 on 60W USB-C: IOCTL Chg=True/Dischg=False, SBS Chg=1/Dischg=1, Rate=+36904 mW
+        var (rate, chg, dischg, corrected) = BatteryRateSignResolver.Resolve(
+            rawRateMw: 36904,
+            isOnAcPower: true,
+            ioctlCharging: true,
+            ioctlDischarging: false,
+            ntCharging: true,
+            ntDischarging: true,
+            observedCapacityDeltaMwh: null);
+        Assert(rate == -36904 && !chg && dischg && corrected,
+            $"Expected -36904 mW discharging (corrected=true), got rate={rate}, chg={chg}, dischg={dischg}, corrected={corrected}.");
+    }
+
+    private static void TestBatterySignCapacityDropOverridesFlags()
+    {
+        // Even if BOTH IOCTL and SBS falsely claim Charging=true/Discharging=false, -46 mWh drop proves discharge!
+        var (rate, chg, dischg, corrected) = BatteryRateSignResolver.Resolve(
+            rawRateMw: 34580,
+            isOnAcPower: true,
+            ioctlCharging: true,
+            ioctlDischarging: false,
+            ntCharging: true,
+            ntDischarging: false,
+            observedCapacityDeltaMwh: -46);
+        Assert(rate == -34580 && !chg && dischg && corrected, "Observed mWh drop must force negative discharge rate.");
+    }
+
+    private static void TestBatterySignCapacityGainOverridesFlags()
+    {
+        // Genuine charging (+50 mWh gain) must resolve positive even if SBS had both flags set
+        var (rate, chg, dischg, _) = BatteryRateSignResolver.Resolve(
+            rawRateMw: 28000,
+            isOnAcPower: true,
+            ioctlCharging: true,
+            ioctlDischarging: false,
+            ntCharging: true,
+            ntDischarging: true,
+            observedCapacityDeltaMwh: +50);
+        Assert(rate == 28000 && chg && !dischg, "Observed mWh gain must confirm positive charging.");
+    }
+
+    private static void TestBatterySignUnpluggedAndZero()
+    {
+        var (rate, chg, dischg, corrected) = BatteryRateSignResolver.Resolve(
+            rawRateMw: 22000,
+            isOnAcPower: false,
+            ioctlCharging: false,
+            ioctlDischarging: false,
+            ntCharging: false,
+            ntDischarging: false,
+            observedCapacityDeltaMwh: null);
+        Assert(rate == -22000 && !chg && dischg && corrected, "Unplugged battery must always be negative discharge.");
+
+        var (zRate, zChg, zDis, zCorr) = BatteryRateSignResolver.Resolve(
+            rawRateMw: 0,
+            isOnAcPower: true,
+            ioctlCharging: false,
+            ioctlDischarging: false,
+            ntCharging: false,
+            ntDischarging: false,
+            observedCapacityDeltaMwh: 0);
+        Assert(zRate == 0 && !zChg && !zDis && !zCorr, "0 mW at charge limit must stay steady 0.");
+    }
+
+    private static void TestVerifiedMinChargerDraw()
+    {
+        // Charging +35W into battery while CPU draws 11.2W -> charger is guaranteed delivering >= 46.2W
+        double? charging = CpuPowerSnapshot.ComputeVerifiedMinChargerDrawWatts(11.2, 35.0, isOnAcPower: true);
+        Assert(charging.HasValue && Math.Abs(charging.Value - 46.2) < 0.01, $"Expected 46.2W, got {charging}.");
+
+        // Held at 80% charge cap (0W battery flow) while CPU draws 10.9W -> charger >= 10.9W
+        double? steady = CpuPowerSnapshot.ComputeVerifiedMinChargerDrawWatts(10.9, 0.0, isOnAcPower: true);
+        Assert(steady.HasValue && Math.Abs(steady.Value - 10.9) < 0.01, $"Expected 10.9W, got {steady}.");
+    }
+
+    private static void TestVerifiedMinChargerDrawNullCases()
+    {
+        // Draining -32W on 60W USB-C -> must return null (do not pretend charger is supplying load)
+        Assert(CpuPowerSnapshot.ComputeVerifiedMinChargerDrawWatts(10.9, -32.3, isOnAcPower: true) is null,
+            "Draining on AC must return null min charger draw.");
+
+        // Unplugged on battery -> must return null
+        Assert(CpuPowerSnapshot.ComputeVerifiedMinChargerDrawWatts(10.9, -25.0, isOnAcPower: false) is null,
+            "Unplugged battery must return null min charger draw.");
+
+        // Missing CPU watts -> must return null
+        Assert(CpuPowerSnapshot.ComputeVerifiedMinChargerDrawWatts(null, 35.0, isOnAcPower: true) is null,
+            "Missing CPU watts must return null.");
+    }
+
+    private static void TestHistoryCpuPowerSummary()
+    {
+        var buf = new TelemetryHistoryBuffer(capacity: 20);
+        DateTimeOffset t0 = new(2026, 12, 20, 0, 0, 0, TimeSpan.Zero);
+        buf.AddSample(new TelemetryHistorySample(t0, 30, 10, 2.0, 50, false, 55, 40, 2000, 50, CpuPackageWatts: 10.0));
+        buf.AddSample(new TelemetryHistorySample(t0.AddSeconds(2), 30, 20, 2.5, 50, false, 60, 42, 2200, 50, CpuPackageWatts: 20.0));
+        var (avg, peak) = buf.GetCpuPowerSummary();
+        Assert(avg == 15.0 && peak == 20.0, $"Expected Avg 15.0W / Peak 20.0W, got {avg} / {peak}.");
+    }
+
+    private static void TestAutoRefreshRestoresHighHz()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var power = new MockPowerBackend();
+            var display = new MockDisplayBackend { CurrentHz = 240, SupportedHz = new[] { 60, 240 } };
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var exec = new SafeExecutor(new SafeCore(), journal, power, display, new MockGpuPreferenceStore(), new MockSystemInfoReader());
+
+            var acCtx = new SafeCoreContext(
+                AccessLevel.Level1WindowsSafe, true, true, false, true, false, true, true, false, PowerSourceKind.OemFullPower);
+
+            // Step 1: Drop from 240 Hz -> 60 Hz when switching to Portable.
+            OperationResult r1 = exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Portable), PowerControlStrategy.DuplicatedScheme, acCtx, alsoApplyPreferredRefreshRate: true);
+            Assert(r1.Succeeded && display.CurrentHz == 60, $"Expected Portable to drop to 60 Hz, got {display.CurrentHz} Hz ({r1.Message}).");
+
+            // Step 2: Switching back to Balanced MUST restore original 240 Hz automatically!
+            OperationResult r2 = exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Balanced), PowerControlStrategy.DuplicatedScheme, acCtx, alsoApplyPreferredRefreshRate: true);
+            Assert(r2.Succeeded && display.CurrentHz == 240, $"Expected Balanced to restore 240 Hz, got {display.CurrentHz} Hz ({r2.Message}).");
+            Assert(r2.Message.Contains("240 Hz", StringComparison.Ordinal), $"Expected banner to report 240 Hz restore, got: {r2.Message}");
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    private static void TestAutoRefreshHonorsPreferredHighHz()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var power = new MockPowerBackend();
+            var display = new MockDisplayBackend { CurrentHz = 60, SupportedHz = new[] { 60, 120, 240 } };
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var exec = new SafeExecutor(new SafeCore(), journal, power, display, new MockGpuPreferenceStore(), new MockSystemInfoReader());
+
+            var acCtx = new SafeCoreContext(
+                AccessLevel.Level1WindowsSafe, true, true, false, true, false, true, true, false, PowerSourceKind.OemFullPower);
+
+            // User started at 60 Hz, explicitly prefers 240 Hz for Balanced/Performance -> should switch to 240 Hz!
+            OperationResult r = exec.ApplyProfile(
+                ProfileCatalog.Get(ProfileId.Balanced),
+                PowerControlStrategy.DuplicatedScheme,
+                acCtx,
+                alsoApplyPreferredRefreshRate: true,
+                preferredHighRefreshHz: 240);
+            Assert(r.Succeeded && display.CurrentHz == 240, $"Expected preferred 240 Hz, got {display.CurrentHz} Hz.");
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    private static void TestAcDcPolicySeparation()
+    {
+        // Compute & Performance MUST ALWAYS map DC slot to Eco!
+        Assert(ProfileCatalog.ResolveDcPolicy(ProfileCatalog.Get(ProfileId.Performance), isOnBattery: false).Id == ProfileId.Eco,
+            "Performance must keep Eco on DC slot.");
+        Assert(ProfileCatalog.ResolveDcPolicy(ProfileCatalog.Get(ProfileId.Compute), isOnBattery: false).Id == ProfileId.Eco,
+            "Compute must keep Eco on DC slot.");
+
+        // Balanced on AC maps DC slot to Portable; Balanced explicitly selected on Battery writes Balanced to DC!
+        Assert(ProfileCatalog.ResolveDcPolicy(ProfileCatalog.Get(ProfileId.Balanced), isOnBattery: false).Id == ProfileId.Portable,
+            "Balanced on AC should keep Portable on DC slot.");
+        Assert(ProfileCatalog.ResolveDcPolicy(ProfileCatalog.Get(ProfileId.Balanced), isOnBattery: true).Id == ProfileId.Balanced,
+            "Balanced on Battery should write Balanced to DC slot.");
+
+        // Verify SafeExecutor passes separated AC & DC policies to IPowerBackend and verifies both.
+        string dir = NewTempDir();
+        try
+        {
+            var power = new MockPowerBackend();
+            var exec = new SafeExecutor(
+                new SafeCore(),
+                new RecoveryJournal(Path.Combine(dir, "journal.json")),
+                power,
+                new MockDisplayBackend(),
+                new MockGpuPreferenceStore(),
+                new MockSystemInfoReader());
+
+            var fullCtx = new SafeCoreContext(
+                AccessLevel.Level1WindowsSafe, true, true, false, true, false, false, true, false, PowerSourceKind.OemFullPower);
+
+            OperationResult res = exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Performance), PowerControlStrategy.DuplicatedScheme, fullCtx, false);
+            Assert(res.Succeeded, $"Performance on 330W should succeed: {res.Message}");
+            Assert(power.LastAppliedPolicy?.Id == ProfileId.Performance, "AC policy should be Performance.");
+            Assert(power.LastAppliedDcPolicy?.Id == ProfileId.Eco, "DC policy must be Eco (never Performance).");
+
+            // BalancedWithOverlay must also separate AC BestPerformance vs DC BestPowerEfficiency!
+            OperationResult ov = exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Performance), PowerControlStrategy.BalancedWithOverlay, fullCtx, false);
+            Assert(ov.Succeeded, $"Overlay Performance on 330W should succeed: {ov.Message}");
+            Assert(power.AcOverlay == WindowsPowerModeOverlay.BestPerformance, "AC overlay should be BestPerformance.");
+            Assert(power.DcOverlay == WindowsPowerModeOverlay.BestPowerEfficiency, "DC overlay must be BestPowerEfficiency (Eco).");
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    private static void TestBatterySignTighterTrickleThreshold()
+    {
+        // -3 mWh over 3s (~3.6W real trickle drain) must catch Razer's inverted positive sign immediately.
+        var (rate, chg, dischg, corrected) = BatteryRateSignResolver.Resolve(
+            rawRateMw: 3600,
+            isOnAcPower: true,
+            ioctlCharging: true,
+            ioctlDischarging: false,
+            ntCharging: true,
+            ntDischarging: false,
+            observedCapacityDeltaMwh: -3);
+        Assert(rate == -3600 && !chg && dischg && corrected,
+            $"Expected -3600 mW discharging on -3 mWh drop, got rate={rate}, chg={chg}, dischg={dischg}.");
+    }
+
+    private static void TestConfigPreferredHighHzSanitization()
+    {
+        var invalid = new AppConfig { PreferredHighRefreshHz = 999 }.SanitizeAndValidate();
+        Assert(invalid.PreferredHighRefreshHz is null, "Out-of-range PreferredHighRefreshHz (>480) must sanitize to null.");
+
+        var valid = new AppConfig { PreferredHighRefreshHz = 240 }.SanitizeAndValidate();
+        Assert(valid.PreferredHighRefreshHz == 240, "Valid 240 Hz must be preserved.");
+    }
+
+    private static void TestAppVersionInfoNotStaleAlpha()
+    {
+        string ver = AppVersionInfo.Current;
+        Assert(!string.IsNullOrWhiteSpace(ver) && !ver.Contains("alpha", StringComparison.OrdinalIgnoreCase),
+            $"Expected clean version string, got '{ver}'.");
+    }
+
+    private static void TestBoostPolicyProfilesAndDrainConstraint()
+    {
+        var eco = ProfileCatalog.Get(ProfileId.Eco);
+        var portable = ProfileCatalog.Get(ProfileId.Portable);
+        var balanced = ProfileCatalog.Get(ProfileId.Balanced);
+        var compute = ProfileCatalog.Get(ProfileId.Compute);
+        var perf = ProfileCatalog.Get(ProfileId.Performance);
+
+        Assert(eco.BoostPolicyPercent.Value == 0, "Eco BoostPolicyPercent must be 0%.");
+        Assert(portable.BoostPolicyPercent.Value < balanced.BoostPolicyPercent.Value &&
+               balanced.BoostPolicyPercent.Value < compute.BoostPolicyPercent.Value &&
+               compute.BoostPolicyPercent.Value < perf.BoostPolicyPercent.Value &&
+               perf.BoostPolicyPercent.Value == 100,
+            "BoostPolicyPercent must scale monotonically from Eco (0%) to Performance (100%).");
+
+        var drain1 = ProfileCatalog.ApplyDrainConstraint(portable, step: 1);
+        Assert(drain1.BoostPolicyPercent.Value < portable.BoostPolicyPercent.Value, "Drain step 1 must tighten BoostPolicyPercent.");
+        Assert(drain1.MaxProcessorPercent.Value == 100, "Drain constraint must keep MaxProcessorPercent uncapped at 100%.");
+
+        var drain2 = ProfileCatalog.ApplyDrainConstraint(portable, step: 2);
+        Assert(drain2.BoostPolicyPercent.Value == 0 && drain2.BoostMode == CpuBoostMode.Disabled,
+            "Drain step 2 must set BoostMode=Disabled and BoostPolicyPercent=0%.");
+    }
+
+    private static void TestGpuActivityClassifierWakeSafety()
+    {
+        // NEVER override SleepingD3 or DisplayRequired or Unknown!
+        Assert(GpuActivityClassifier.RefineAwakeState(GpuPowerState.SleepingD3, 50, 2048) == GpuPowerState.SleepingD3,
+            "SleepingD3 must NEVER be overridden.");
+        Assert(GpuActivityClassifier.RefineAwakeState(GpuPowerState.DisplayRequired, 10, 500) == GpuPowerState.DisplayRequired,
+            "DisplayRequired must NEVER be overridden.");
+
+        // D0 with tiny idle footprint (e.g. 0% util, 4.6 MB VRAM) stays AwakeD0Idle.
+        Assert(GpuActivityClassifier.RefineAwakeState(GpuPowerState.AwakeD0Idle, 0.2, 4.6) == GpuPowerState.AwakeD0Idle,
+            "Low util + 4.6 MB VRAM should remain AwakeD0Idle.");
+
+        // D0 with real GPU load (>= 2% util or >= 128 MB VRAM) promotes to AwakeD0Active.
+        Assert(GpuActivityClassifier.RefineAwakeState(GpuPowerState.AwakeD0Idle, 18.5, 40) == GpuPowerState.AwakeD0Active,
+            "18.5% util must refine to AwakeD0Active.");
+        Assert(GpuActivityClassifier.RefineAwakeState(GpuPowerState.AwakeD0Idle, 0.0, 2048) == GpuPowerState.AwakeD0Active,
+            "2 GB VRAM must refine to AwakeD0Active.");
+
+        Assert(GpuActivityClassifier.FormatVramCompact(4.2, 11995) == "4 MB / 11.7 GB",
+            $"Unexpected VRAM formatting: {GpuActivityClassifier.FormatVramCompact(4.2, 11995)}");
+    }
+
+    private static void TestGovernorNamesGpuVramHolder()
+    {
+        var gov = new AdaptiveGovernor();
+        var cfg = new AppConfig { AccessLevel = AccessLevel.Level1WindowsSafe, AdaptiveEnabled = true };
+        var dgpu = new GpuAdapterInfo(
+            "NVIDIA GeForce RTX 4080 Laptop GPU", "32.0", "NVIDIA", "PCI\\VEN_10DE",
+            true, false, GpuPowerState.AwakeD0Idle, false, Array.Empty<string>(),
+            UtilizationPercent: 0.0, DedicatedVramUsedMb: 4.6, DedicatedVramTotalMb: 11995,
+            ActiveVramProcesses: new[] { "lghub_system_tray (5 MB)" });
+
+        var snap = new TelemetrySnapshot(
+            DateTimeOffset.UtcNow,
+            new MockBatteryReader().Snapshot,
+            Measurement<double>.Ok(8, "Test", MeasurementQuality.OperatingSystemReported, "%"),
+            new[] { dgpu },
+            null,
+            PowerSourceKind.UsbPdLimited,
+            false, false, false, false, null, Array.Empty<string>());
+
+        var dec = gov.Evaluate(snap, cfg, fingerprintValid: true, hasConflict: false);
+        Assert(dec.Warnings.Any(w => w.Contains("lghub_system_tray (5 MB)", StringComparison.Ordinal)),
+            $"Governor warning should name the exact VRAM-holding process, got: {string.Join(" | ", dec.Warnings)}");
+    }
+
+    private static void TestOptimizeEverydayGpuAppsAndRestore()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var store = new MockGpuPreferenceStore();
+            store.RawEntries[@"C:\Program Files\Google\Chrome\Application\chrome.exe"] = "AutoHDREnable=0;";
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), store, new MockSystemInfoReader());
+
+            var entries = new[]
+            {
+                new GpuPreferenceEntry(@"C:\Program Files\Google\Chrome\Application\chrome.exe", "Google Chrome", GpuPreferenceMode.LetWindowsDecide, true, true),
+                new GpuPreferenceEntry(@"C:\Program Files\LGHUB\system_tray\lghub_system_tray.exe", "Logitech G HUB Tray", GpuPreferenceMode.LetWindowsDecide, true, true),
+                // Must NEVER touch local AI / 3D apps (IsRecommendedIntegrated = false)!
+                new GpuPreferenceEntry(@"C:\Users\u\AppData\Local\Programs\Ollama\ollama app.exe", "Ollama", GpuPreferenceMode.LetWindowsDecide, true, false),
+            };
+
+            var ctx = new SafeCoreContext(
+                AccessLevel.Level1WindowsSafe, true, true, false, true,
+                AllowRegistryGpuPreferences: true, AutoSwitchRefreshRate: false,
+                IsExplicitUserAction: true, IsEmergencyRestore: false, PowerSourceKind.UsbPdLimited);
+
+            OperationResult res = exec.OptimizeRecommendedIntegratedGpuApps(entries, ctx);
+            Assert(res.Succeeded, $"Expected optimize to succeed: {res.Message}");
+            Assert(store.ReadPreference(@"C:\Program Files\Google\Chrome\Application\chrome.exe") == GpuPreferenceMode.PowerSavingIntegrated,
+                "Chrome must be set to PowerSavingIntegrated.");
+            Assert(store.ReadRawPreferenceValue(@"C:\Program Files\Google\Chrome\Application\chrome.exe")!.Contains("AutoHDREnable=0;", StringComparison.Ordinal),
+                "Existing AutoHDREnable flag on Chrome must be preserved.");
+            Assert(store.ReadPreference(@"C:\Program Files\LGHUB\system_tray\lghub_system_tray.exe") == GpuPreferenceMode.PowerSavingIntegrated,
+                "LGHUB tray must be set to PowerSavingIntegrated.");
+            Assert(store.ReadRawPreferenceValue(@"C:\Users\u\AppData\Local\Programs\Ollama\ollama app.exe") is null,
+                "Ollama (not iGPU-recommended) must NEVER be modified by everyday optimizer.");
+
+            // RestoreAll must revert BOTH apps back to exact pre-change values!
+            var restored = exec.RestoreAll();
+            Assert(restored.All(r => r.Succeeded), "RestoreAll must succeed.");
+            Assert(store.ReadRawPreferenceValue(@"C:\Program Files\Google\Chrome\Application\chrome.exe") == "AutoHDREnable=0;",
+                "Chrome must restore back to exact original raw string.");
+            Assert(store.ReadRawPreferenceValue(@"C:\Program Files\LGHUB\system_tray\lghub_system_tray.exe") is null,
+                "LGHUB tray must be cleanly removed back to prior non-existent state.");
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    private static void TestOptimizeEverydayGpuAppsRespectsSafeCore()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var store = new MockGpuPreferenceStore();
+            var exec = new SafeExecutor(
+                new SafeCore(),
+                new RecoveryJournal(Path.Combine(dir, "journal.json")),
+                new MockPowerBackend(),
+                new MockDisplayBackend(),
+                store,
+                new MockSystemInfoReader());
+
+            var entries = new[]
+            {
+                new GpuPreferenceEntry(@"C:\Program Files\Google\Chrome\Application\chrome.exe", "Google Chrome", GpuPreferenceMode.LetWindowsDecide, true, true),
+            };
+
+            // AllowRegistryGpuPreferences = false -> SafeCore MUST deny!
+            var ctx = new SafeCoreContext(
+                AccessLevel.Level1WindowsSafe, true, true, false, true,
+                AllowRegistryGpuPreferences: false, AutoSwitchRefreshRate: false,
+                IsExplicitUserAction: true, IsEmergencyRestore: false, PowerSourceKind.UsbPdLimited);
+
+            OperationResult res = exec.OptimizeRecommendedIntegratedGpuApps(entries, ctx);
+            Assert(!res.Succeeded && res.WasRejectedBySafeCore, "SafeCore must block everyday GPU optimization when registry opt-in is disabled.");
+            Assert(store.WriteCount == 0, "Zero writes permitted when rejected.");
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    private static void TestDiagnosticLoggerRedaction()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string logPath = Path.Combine(dir, "powertray.log");
+            var logger = new DiagnosticLogger(logPath, maxBytes: 16 * 1024, userName: "alice", machineName: "ALICE-BLADE16");
+            logger.Log("PROFILE", @"Switched profile for C:\Users\alice\AppData on ALICE-BLADE16");
+
+            string text = File.ReadAllText(logPath);
+            Assert(!text.Contains("alice", StringComparison.OrdinalIgnoreCase), $"Username leaked into log: {text}");
+            Assert(!text.Contains("ALICE-BLADE16", StringComparison.OrdinalIgnoreCase), $"Machine name leaked into log: {text}");
+            Assert(text.Contains("[PROFILE]", StringComparison.Ordinal), "Expected category tag in log.");
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    private static void TestDiagnosticLoggerRotation()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string logPath = Path.Combine(dir, "powertray.log");
+            // Minimum clamped cap is 4 KB -> write ~6 KB to trigger clean rotation to .1
+            var logger = new DiagnosticLogger(logPath, maxBytes: 4 * 1024, userName: "u", machineName: "host");
+            string payload = new string('x', 500);
+            for (int i = 0; i < 15; i++)
+            {
+                logger.Log("TEST", $"Entry {i}: {payload}");
+            }
+
+            Assert(File.Exists(logPath), "Active log file must exist after rotation.");
+            Assert(File.Exists(logPath + ".1"), "Rotated archive .1 file must exist after crossing cap.");
+            Assert(new FileInfo(logPath).Length < 8 * 1024, "Active log file must stay bounded after rotation.");
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    private static void TestDiagnosticLoggerRespectsDisabledFlag()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string logPath = Path.Combine(dir, "disabled.log");
+            var logger = new DiagnosticLogger(logPath);
+            logger.Log("STARTUP", "Should not write", enabled: false);
+            Assert(!File.Exists(logPath), "Logger must write zero files when PersistDiagnosticLogs is false.");
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    private static void TestAppVersionInfoIsReleaseSemVer()
+    {
+        string ver = AppVersionInfo.Current;
+        string corePart = ver.Split('-')[0];
+        Assert(Version.TryParse(corePart, out Version? parsed) && parsed.Major >= 1,
+            $"Expected valid release SemVer (>= 1.0.0), got '{ver}'.");
+        Assert(!ver.Contains("alpha", StringComparison.OrdinalIgnoreCase),
+            $"Release version must not contain stale alpha tag: '{ver}'.");
+    }
+}

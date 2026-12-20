@@ -1,0 +1,905 @@
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
+using PowerTray.Core;
+using PowerTray.Platform;
+
+namespace PowerTray.Windows;
+
+/// <summary>
+/// Strictly WAKE-SAFE GPU state &amp; D0-only activity monitor.
+/// Never loads NVML and never creates Direct3D/Vulkan/DXGI contexts.
+/// - Baseline D-state: PnP DEVPKEY_Device_PowerData (CM_POWER_DATA) + EnumDisplayDevicesW only.
+/// - Live utilization %, dedicated VRAM, and active VRAM-holding processes:
+///   ONLY queried via Windows DxgKrnl PDH counters WHEN CM_POWER_DATA has ALREADY confirmed
+///   the discrete GPU is awake (D0). The moment the GPU enters SleepingD3, all GPU PDH handles
+///   are closed immediately so Power Tray can NEVER wake or keep a sleeping RTX 4080 awake.
+/// </summary>
+public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
+{
+    private static readonly Guid GuidDevClassDisplay = new("4d36e968-e325-11ce-bfc1-08002be10318");
+    private const uint DigcfPresent = 0x00000002;
+    private const uint DevPropTypeBinary = 0x00001003; // DEVPROP_TYPE_BYTE (0x03) | DEVPROP_TYPEMOD_ARRAY (0x1000)
+    private const uint DisplayDeviceAttachedToDesktop = 0x00000001;
+    private const uint PdhFmtDouble = 0x00000200;
+    private const uint PdhMoreData = 0x800007D2;
+    private const uint KmtQaiGetSegmentSize = 3;
+    private const uint KmtQaiAdapterRegistryInfo = 8;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SpDevInfoData
+    {
+        public uint cbSize;
+        public Guid ClassGuid;
+        public uint DevInst;
+        public IntPtr Reserved;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DevPropKey
+    {
+        public Guid fmtid;
+        public uint pid;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DisplayDevice
+    {
+        public uint cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string DeviceString;
+        public uint StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string DeviceKey;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Luid
+    {
+        public uint LowPart;
+        public int HighPart;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct D3dkmtAdapterInfo
+    {
+        public uint hAdapter;
+        public Luid AdapterLuid;
+        public uint NumOfSources;
+        public int bPresentMoveRegionsPreferred;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct D3dkmtEnumAdapters2
+    {
+        public uint NumAdapters;
+        public IntPtr pAdapters;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct D3dkmtQueryAdapterInfo
+    {
+        public uint hAdapter;
+        public uint Type;
+        public IntPtr pPrivateDriverData;
+        public uint PrivateDriverDataSize;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct D3dkmtCloseAdapter
+    {
+        public uint hAdapter;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct D3dkmtAdapterRegistryInfo
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string AdapterString;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string BiosString;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string DacType;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string ChipType;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct D3dkmtSegmentSizeInfo
+    {
+        public ulong DedicatedVideoMemorySize;
+        public ulong DedicatedSystemMemorySize;
+        public ulong SharedSystemMemorySize;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PdhFmtCounterValue
+    {
+        public uint CStatus;
+        public uint Padding;
+        public double DoubleValue;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PdhFmtCounterValueItemW
+    {
+        public IntPtr szName;
+        public PdhFmtCounterValue FmtValue;
+    }
+
+    private static readonly DevPropKey DevpkeyDevicePowerData = new()
+    {
+        fmtid = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"),
+        pid = 32,
+    };
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    private static extern IntPtr SetupDiGetClassDevs(ref Guid classGuid, IntPtr enumerator, IntPtr hwndParent, uint flags);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetupDiEnumDeviceInfo(IntPtr deviceInfoSet, uint memberIndex, ref SpDevInfoData devInfoData);
+
+    [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetupDiGetDeviceInstanceId(
+        IntPtr deviceInfoSet,
+        ref SpDevInfoData devInfoData,
+        System.Text.StringBuilder instanceId,
+        uint instanceIdSize,
+        out uint requiredSize);
+
+    [DllImport("setupapi.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetupDiDestroyDeviceInfoList(IntPtr deviceInfoSet);
+
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint CM_Get_DevNode_PropertyW(
+        uint dnDevInst,
+        ref DevPropKey propertyKey,
+        out uint propertyType,
+        [Out] byte[]? propertyBuffer,
+        ref uint propertyBufferSize,
+        uint ulFlags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumDisplayDevices(string? lpDevice, uint iDevNum, ref DisplayDevice lpDisplayDevice, uint dwFlags);
+
+    [DllImport("gdi32.dll")]
+    private static extern int D3DKMTEnumAdapters2(ref D3dkmtEnumAdapters2 p);
+
+    [DllImport("gdi32.dll")]
+    private static extern int D3DKMTQueryAdapterInfo(ref D3dkmtQueryAdapterInfo p);
+
+    [DllImport("gdi32.dll")]
+    private static extern int D3DKMTCloseAdapter(ref D3dkmtCloseAdapter p);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhOpenQueryW(string? dataSource, IntPtr userData, out IntPtr query);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhAddEnglishCounterW(IntPtr query, string fullCounterPath, IntPtr userData, out IntPtr counter);
+
+    [DllImport("pdh.dll")]
+    private static extern uint PdhCollectQueryData(IntPtr query);
+
+    [DllImport("pdh.dll")]
+    private static extern uint PdhGetFormattedCounterValue(IntPtr counter, uint format, out uint type, out PdhFmtCounterValue value);
+
+    [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
+    private static extern uint PdhGetFormattedCounterArrayW(
+        IntPtr counter,
+        uint format,
+        ref uint bufferSize,
+        out uint itemCount,
+        IntPtr itemBuffer);
+
+    [DllImport("pdh.dll")]
+    private static extern uint PdhCloseQuery(IntPtr query);
+
+    private sealed record CachedGpuNode(
+        uint DevInst,
+        string InstanceId,
+        string Name,
+        string DriverVersion,
+        string Provider,
+        bool IsDiscrete,
+        bool IsIntegrated);
+
+    private readonly object _cacheLock = new();
+    private readonly object _pdhLock = new();
+    private List<CachedGpuNode>? _cachedNodes;
+    private Dictionary<string, List<string>>? _cachedAttachedDisplays;
+    private DateTimeOffset _lastDisplayScanUtc = DateTimeOffset.MinValue;
+
+    // D0-only WDDM LUID & LUID-scoped PDH handles (NEVER touched when dGPU is in D3 sleep).
+    private string? _discreteLuidTag;
+    private double? _discreteTotalVramMb;
+    private bool _luidDiscoveryAttempted;
+    private IntPtr _pdhQuery;
+    private IntPtr _pdhVramCounter;
+    private IntPtr _pdhEngineCounter;
+    private IntPtr _pdhProcMemCounter;
+    private bool _pdhPrimed;
+    private bool _disposed;
+
+    public void InvalidateCache(bool closePdh = false)
+    {
+        lock (_cacheLock)
+        {
+            _cachedNodes = null;
+            _cachedAttachedDisplays = null;
+            _lastDisplayScanUtc = DateTimeOffset.MinValue;
+        }
+        if (closePdh)
+        {
+            lock (_pdhLock)
+            {
+                ClosePdhQueryLocked();
+                _discreteLuidTag = null;
+                _discreteTotalVramMb = null;
+                _luidDiscoveryAttempted = false;
+            }
+        }
+    }
+
+    public IReadOnlyList<GpuAdapterInfo> ReadAdaptersWakeSafe() =>
+        ReadAdaptersWakeSafe(includeLiveActivityWhenAwake: true, primeDelayMs: 0);
+
+    public IReadOnlyList<GpuAdapterInfo> ReadAdaptersWakeSafe(bool includeLiveActivityWhenAwake, int primeDelayMs = 0)
+    {
+        List<CachedGpuNode> nodes;
+        Dictionary<string, List<string>> attachedByAdapterName;
+
+        lock (_cacheLock)
+        {
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            if (_cachedNodes is null)
+            {
+                _cachedNodes = DiscoverStaticGpuNodes();
+            }
+            if (_cachedAttachedDisplays is null || (now - _lastDisplayScanUtc) >= TimeSpan.FromSeconds(30))
+            {
+                _cachedAttachedDisplays = ReadAttachedDisplaysByAdapter();
+                _lastDisplayScanUtc = now;
+            }
+            nodes = _cachedNodes;
+            attachedByAdapterName = _cachedAttachedDisplays;
+        }
+
+        // Fast steady-state path: query wake-safe CM_POWER_DATA per cached DevInst (~0.05ms).
+        var adapters = BuildAdapterList(nodes, attachedByAdapterName, includeLiveActivityWhenAwake, primeDelayMs, out bool anyInvalidDevNode);
+        if (anyInvalidDevNode)
+        {
+            InvalidateCache(closePdh: true);
+            lock (_cacheLock)
+            {
+                _cachedNodes = DiscoverStaticGpuNodes();
+                _cachedAttachedDisplays = ReadAttachedDisplaysByAdapter();
+                _lastDisplayScanUtc = DateTimeOffset.UtcNow;
+                nodes = _cachedNodes;
+                attachedByAdapterName = _cachedAttachedDisplays;
+            }
+            adapters = BuildAdapterList(nodes, attachedByAdapterName, includeLiveActivityWhenAwake, primeDelayMs, out _);
+        }
+
+        return adapters;
+    }
+
+    private List<GpuAdapterInfo> BuildAdapterList(
+        List<CachedGpuNode> nodes,
+        Dictionary<string, List<string>> attachedByAdapterName,
+        bool includeLiveActivityWhenAwake,
+        int primeDelayMs,
+        out bool anyInvalidDevNode)
+    {
+        anyInvalidDevNode = false;
+        var adapters = new List<GpuAdapterInfo>(nodes.Count);
+        bool anyDiscreteAwake = false;
+
+        foreach (CachedGpuNode node in nodes)
+        {
+            List<string> attached = attachedByAdapterName
+                .Where(kv => !string.IsNullOrWhiteSpace(kv.Key) &&
+                             (kv.Key.Contains(node.Name, StringComparison.OrdinalIgnoreCase) ||
+                              node.Name.Contains(kv.Key, StringComparison.OrdinalIgnoreCase)))
+                .SelectMany(kv => kv.Value)
+                .Distinct()
+                .ToList();
+
+            GpuPowerState pState = ReadDevicePowerState(node.DevInst, attached.Count > 0 && node.IsDiscrete, out bool devNodeInvalid);
+            if (devNodeInvalid)
+            {
+                anyInvalidDevNode = true;
+            }
+
+            double? utilPct = null;
+            double? vramUsedMb = null;
+            double? vramTotalMb = null;
+            IReadOnlyList<string>? activeProcs = null;
+
+            if (node.IsDiscrete)
+            {
+                bool confirmedAwakeD0 = pState is GpuPowerState.AwakeD0Idle or GpuPowerState.DisplayRequired;
+                if (confirmedAwakeD0)
+                {
+                    anyDiscreteAwake = true;
+                    if (includeLiveActivityWhenAwake)
+                    {
+                        (utilPct, vramUsedMb, vramTotalMb, activeProcs) = ReadDiscreteActivityWhileAwake(node.Name, primeDelayMs);
+                        pState = GpuActivityClassifier.RefineAwakeState(pState, utilPct, vramUsedMb);
+                    }
+                }
+            }
+
+            adapters.Add(new GpuAdapterInfo(
+                Name: node.Name,
+                DriverVersion: node.DriverVersion,
+                Provider: node.Provider,
+                DeviceInstanceId: node.InstanceId,
+                IsDiscrete: node.IsDiscrete,
+                IsIntegrated: node.IsIntegrated,
+                PowerState: pState,
+                HasAttachedDisplay: attached.Count > 0 && node.IsDiscrete,
+                AttachedDisplays: attached,
+                UtilizationPercent: utilPct,
+                DedicatedVramUsedMb: vramUsedMb,
+                DedicatedVramTotalMb: vramTotalMb,
+                ActiveVramProcesses: activeProcs));
+        }
+
+        // CRITICAL WAKE-SAFETY: If discrete GPU is sleeping (D3) or activity polling is off,
+        // close our GPU PDH query immediately so we hold ZERO GPU handles while it sleeps.
+        if (!anyDiscreteAwake || !includeLiveActivityWhenAwake)
+        {
+            lock (_pdhLock)
+            {
+                ClosePdhQueryLocked();
+            }
+        }
+
+        return adapters;
+    }
+
+    private (double? UtilPct, double? VramUsedMb, double? VramTotalMb, IReadOnlyList<string>? ActiveProcs)
+        ReadDiscreteActivityWhileAwake(string discreteName, int primeDelayMs)
+    {
+        lock (_pdhLock)
+        {
+            if (_disposed) return (null, null, null, null);
+
+            if (_discreteLuidTag is null && !_luidDiscoveryAttempted)
+            {
+                _luidDiscoveryAttempted = true;
+                (_discreteLuidTag, _discreteTotalVramMb) = TryDiscoverDiscreteAdapterLuid(discreteName);
+            }
+
+            if (string.IsNullOrEmpty(_discreteLuidTag))
+            {
+                return (null, null, _discreteTotalVramMb, null);
+            }
+
+            try
+            {
+                if (_pdhQuery == IntPtr.Zero)
+                {
+                    if (PdhOpenQueryW(null, IntPtr.Zero, out _pdhQuery) != 0 || _pdhQuery == IntPtr.Zero)
+                    {
+                        _pdhQuery = IntPtr.Zero;
+                        return (null, null, _discreteTotalVramMb, null);
+                    }
+
+                    _ = PdhAddEnglishCounterW(_pdhQuery, $@"\GPU Adapter Memory({_discreteLuidTag}_phys_0)\Dedicated Usage", IntPtr.Zero, out _pdhVramCounter);
+                    _ = PdhAddEnglishCounterW(_pdhQuery, $@"\GPU Engine(*{_discreteLuidTag}*)\Utilization Percentage", IntPtr.Zero, out _pdhEngineCounter);
+                    _ = PdhAddEnglishCounterW(_pdhQuery, $@"\GPU Process Memory(*{_discreteLuidTag}*)\Dedicated Usage", IntPtr.Zero, out _pdhProcMemCounter);
+
+                    // Prime baseline for rate counters (GPU Engine % needs 2 samples; VRAM & Process Memory work on sample 1).
+                    PdhCollectQueryData(_pdhQuery);
+                    _pdhPrimed = true;
+
+                    if (primeDelayMs <= 0)
+                    {
+                        double? initialVram = ReadSingleCounterMb(_pdhVramCounter);
+                        var initialProcs = ReadVramHolderProcesses(_pdhProcMemCounter);
+                        return (null, initialVram, _discreteTotalVramMb, initialProcs);
+                    }
+
+                    Thread.Sleep(Math.Clamp(primeDelayMs, 50, 1000));
+                }
+
+                if (!_pdhPrimed || PdhCollectQueryData(_pdhQuery) != 0)
+                {
+                    return (null, null, _discreteTotalVramMb, null);
+                }
+
+                double? vramMb = ReadSingleCounterMb(_pdhVramCounter);
+                double? utilPct = ReadEngineMaxUtilizationPercent(_pdhEngineCounter);
+                var holders = ReadVramHolderProcesses(_pdhProcMemCounter);
+                return (utilPct, vramMb, _discreteTotalVramMb, holders);
+            }
+            catch
+            {
+                ClosePdhQueryLocked();
+                return (null, null, _discreteTotalVramMb, null);
+            }
+        }
+    }
+
+    private static (string? LuidTag, double? DedicatedVramMb) TryDiscoverDiscreteAdapterLuid(string discreteName)
+    {
+        try
+        {
+            var e = new D3dkmtEnumAdapters2();
+            if (D3DKMTEnumAdapters2(ref e) != 0 || e.NumAdapters == 0 || e.NumAdapters > 256)
+            {
+                return (null, null);
+            }
+
+            int infoSize = Marshal.SizeOf<D3dkmtAdapterInfo>();
+            e.pAdapters = Marshal.AllocHGlobal((int)(infoSize * e.NumAdapters));
+            try
+            {
+                if (D3DKMTEnumAdapters2(ref e) != 0)
+                {
+                    return (null, null);
+                }
+
+                string? fallbackLuid = null;
+                double? fallbackVramMb = null;
+
+                for (int i = 0; i < e.NumAdapters; i++)
+                {
+                    var adapter = Marshal.PtrToStructure<D3dkmtAdapterInfo>(IntPtr.Add(e.pAdapters, i * infoSize));
+                    string? adapterStr = null;
+                    ulong dedBytes = 0;
+
+                    int regSz = Marshal.SizeOf<D3dkmtAdapterRegistryInfo>();
+                    int segSz = Marshal.SizeOf<D3dkmtSegmentSizeInfo>();
+                    IntPtr regBuf = Marshal.AllocHGlobal(regSz);
+                    IntPtr segBuf = Marshal.AllocHGlobal(segSz);
+                    Marshal.Copy(new byte[regSz], 0, regBuf, regSz);
+                    Marshal.Copy(new byte[segSz], 0, segBuf, segSz);
+                    try
+                    {
+                        var qReg = new D3dkmtQueryAdapterInfo
+                        {
+                            hAdapter = adapter.hAdapter,
+                            Type = KmtQaiAdapterRegistryInfo,
+                            pPrivateDriverData = regBuf,
+                            PrivateDriverDataSize = (uint)regSz,
+                        };
+                        if (D3DKMTQueryAdapterInfo(ref qReg) == 0)
+                        {
+                            adapterStr = Marshal.PtrToStructure<D3dkmtAdapterRegistryInfo>(regBuf).AdapterString;
+                        }
+
+                        var qSeg = new D3dkmtQueryAdapterInfo
+                        {
+                            hAdapter = adapter.hAdapter,
+                            Type = KmtQaiGetSegmentSize,
+                            pPrivateDriverData = segBuf,
+                            PrivateDriverDataSize = (uint)segSz,
+                        };
+                        if (D3DKMTQueryAdapterInfo(ref qSeg) == 0)
+                        {
+                            dedBytes = Marshal.PtrToStructure<D3dkmtSegmentSizeInfo>(segBuf).DedicatedVideoMemorySize;
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(regBuf);
+                        Marshal.FreeHGlobal(segBuf);
+                        var close = new D3dkmtCloseAdapter { hAdapter = adapter.hAdapter };
+                        D3DKMTCloseAdapter(ref close);
+                    }
+
+                    string luidTag = $"luid_0x{adapter.AdapterLuid.HighPart:x8}_0x{adapter.AdapterLuid.LowPart:x8}";
+                    double vramMb = Math.Round(dedBytes / (1024.0 * 1024.0), 0);
+
+                    if (!string.IsNullOrWhiteSpace(adapterStr) &&
+                        (adapterStr.Contains(discreteName, StringComparison.OrdinalIgnoreCase) ||
+                         discreteName.Contains(adapterStr, StringComparison.OrdinalIgnoreCase) ||
+                         adapterStr.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) ||
+                         adapterStr.Contains("RTX", StringComparison.OrdinalIgnoreCase) ||
+                         adapterStr.Contains("GeForce", StringComparison.OrdinalIgnoreCase) ||
+                         adapterStr.Contains("Radeon RX", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return (luidTag, vramMb > 0 ? vramMb : null);
+                    }
+
+                    // Secondary fallback: dedicated VRAM >= 1024 MB unmistakably identifies discrete GPU.
+                    if (vramMb >= 1024.0 && fallbackLuid is null)
+                    {
+                        fallbackLuid = luidTag;
+                        fallbackVramMb = vramMb;
+                    }
+                }
+
+                return (fallbackLuid, fallbackVramMb);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(e.pAdapters);
+            }
+        }
+        catch
+        {
+            return (null, null);
+        }
+    }
+
+    private static double? ReadSingleCounterMb(IntPtr counter)
+    {
+        if (counter == IntPtr.Zero) return null;
+        if (PdhGetFormattedCounterValue(counter, PdhFmtDouble, out _, out PdhFmtCounterValue val) != 0 ||
+            val.CStatus != 0 ||
+            !double.IsFinite(val.DoubleValue) ||
+            val.DoubleValue < 0)
+        {
+            return null;
+        }
+        return Math.Round(val.DoubleValue / (1024.0 * 1024.0), 1);
+    }
+
+    private static double? ReadEngineMaxUtilizationPercent(IntPtr counter)
+    {
+        if (counter == IntPtr.Zero) return null;
+        var items = ReadCounterArray(counter);
+        if (items.Count == 0) return 0.0;
+
+        // Match Windows Task Manager: sum utilization per engine type (3D, Copy, Compute, VideoDecode, etc.)
+        // across all processes, then take the highest engine type clamped to 0..100%.
+        var byEngine = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, val) in items)
+        {
+            if (val <= 0.0 || !double.IsFinite(val)) continue;
+            string engType = ExtractEngineType(name);
+            byEngine[engType] = byEngine.GetValueOrDefault(engType) + val;
+        }
+
+        double maxPct = byEngine.Count > 0 ? byEngine.Values.Max() : 0.0;
+        return Math.Round(Math.Clamp(maxPct, 0.0, 100.0), 1);
+    }
+
+    private static IReadOnlyList<string>? ReadVramHolderProcesses(IntPtr counter)
+    {
+        if (counter == IntPtr.Zero) return null;
+        var items = ReadCounterArray(counter);
+        if (items.Count == 0) return Array.Empty<string>();
+
+        var pidToMb = new Dictionary<uint, double>();
+        foreach (var (name, bytes) in items)
+        {
+            double mb = bytes / (1024.0 * 1024.0);
+            if (mb < 1.0 || !double.IsFinite(mb)) continue;
+            if (TryParsePidFromInstance(name, out uint pid) && pid > 4)
+            {
+                pidToMb[pid] = pidToMb.GetValueOrDefault(pid) + mb;
+            }
+        }
+
+        if (pidToMb.Count == 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        var procNames = Win32ProcessEnumerator.EnumerateProcesses()
+            .GroupBy(p => p.Pid)
+            .ToDictionary(g => g.Key, g => g.First().Name);
+
+        return pidToMb
+            .OrderByDescending(kv => kv.Value)
+            .Take(3)
+            .Select(kv =>
+            {
+                string label = procNames.TryGetValue(kv.Key, out string? n) ? n : $"PID {kv.Key}";
+                string size = kv.Value >= 1024.0 ? $"{kv.Value / 1024.0:F1} GB" : $"{Math.Round(kv.Value):F0} MB";
+                return $"{label} ({size})";
+            })
+            .ToList();
+    }
+
+    private static List<(string Name, double Value)> ReadCounterArray(IntPtr counter)
+    {
+        var results = new List<(string, double)>();
+        uint bufSize = 0;
+        uint rc = PdhGetFormattedCounterArrayW(counter, PdhFmtDouble, ref bufSize, out uint count, IntPtr.Zero);
+        if (rc != PdhMoreData || bufSize == 0 || bufSize > 4 * 1024 * 1024)
+        {
+            return results;
+        }
+
+        IntPtr buf = Marshal.AllocHGlobal((int)bufSize);
+        try
+        {
+            rc = PdhGetFormattedCounterArrayW(counter, PdhFmtDouble, ref bufSize, out count, buf);
+            if (rc != 0 || count == 0)
+            {
+                return results;
+            }
+
+            int stride = Marshal.SizeOf<PdhFmtCounterValueItemW>();
+            for (uint i = 0; i < count; i++)
+            {
+                var item = Marshal.PtrToStructure<PdhFmtCounterValueItemW>(IntPtr.Add(buf, (int)(i * stride)));
+                if (item.FmtValue.CStatus != 0 || !double.IsFinite(item.FmtValue.DoubleValue))
+                {
+                    continue;
+                }
+                string name = item.szName != IntPtr.Zero ? (Marshal.PtrToStringUni(item.szName) ?? string.Empty) : string.Empty;
+                results.Add((name, item.FmtValue.DoubleValue));
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
+
+        return results;
+    }
+
+    private static string ExtractEngineType(string instanceName)
+    {
+        int idx = instanceName.IndexOf("_engtype_", StringComparison.OrdinalIgnoreCase);
+        if (idx >= 0 && idx + 9 < instanceName.Length)
+        {
+            return instanceName[(idx + 9)..];
+        }
+        return "other";
+    }
+
+    private static bool TryParsePidFromInstance(string instanceName, out uint pid)
+    {
+        pid = 0;
+        if (!instanceName.StartsWith("pid_", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        int end = instanceName.IndexOf('_', 4);
+        if (end <= 4)
+        {
+            return false;
+        }
+        return uint.TryParse(instanceName.AsSpan(4, end - 4), out pid);
+    }
+
+    private void ClosePdhQueryLocked()
+    {
+        if (_pdhQuery != IntPtr.Zero)
+        {
+            try { PdhCloseQuery(_pdhQuery); } catch { }
+            _pdhQuery = IntPtr.Zero;
+            _pdhVramCounter = IntPtr.Zero;
+            _pdhEngineCounter = IntPtr.Zero;
+            _pdhProcMemCounter = IntPtr.Zero;
+            _pdhPrimed = false;
+        }
+    }
+
+    private static List<CachedGpuNode> DiscoverStaticGpuNodes()
+    {
+        var driverMetadata = ReadDriverMetadataByDesc();
+        var nodes = new List<CachedGpuNode>();
+
+        Guid displayClass = GuidDevClassDisplay;
+        IntPtr devInfo = SetupDiGetClassDevs(ref displayClass, IntPtr.Zero, IntPtr.Zero, DigcfPresent);
+        if (devInfo == IntPtr.Zero || devInfo == new IntPtr(-1))
+        {
+            return nodes;
+        }
+
+        try
+        {
+            for (uint i = 0; ; i++)
+            {
+                var devData = new SpDevInfoData { cbSize = (uint)Marshal.SizeOf<SpDevInfoData>() };
+                if (!SetupDiEnumDeviceInfo(devInfo, i, ref devData))
+                {
+                    break;
+                }
+
+                var sb = new System.Text.StringBuilder(512);
+                if (!SetupDiGetDeviceInstanceId(devInfo, ref devData, sb, (uint)sb.Capacity, out _))
+                {
+                    continue;
+                }
+
+                string instanceId = sb.ToString();
+                string name = ReadFriendlyName(instanceId) ?? instanceId;
+                bool isDiscrete = name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) ||
+                                  name.Contains("RTX", StringComparison.OrdinalIgnoreCase) ||
+                                  name.Contains("GeForce", StringComparison.OrdinalIgnoreCase) ||
+                                  name.Contains("Radeon RX", StringComparison.OrdinalIgnoreCase);
+                bool isIntegrated = name.Contains("Intel", StringComparison.OrdinalIgnoreCase) ||
+                                    name.Contains("UHD", StringComparison.OrdinalIgnoreCase) ||
+                                    name.Contains("Iris", StringComparison.OrdinalIgnoreCase) ||
+                                    name.Contains("Arc Graphics", StringComparison.OrdinalIgnoreCase) ||
+                                    (name.Contains("Radeon", StringComparison.OrdinalIgnoreCase) && !isDiscrete);
+
+                string driverVer = "Unknown";
+                string provider = "Unknown";
+                if (driverMetadata.TryGetValue(name, out var meta))
+                {
+                    driverVer = meta.Version;
+                    provider = meta.Provider;
+                }
+
+                nodes.Add(new CachedGpuNode(devData.DevInst, instanceId, name, driverVer, provider, isDiscrete, isIntegrated));
+            }
+        }
+        catch
+        {
+            // Keep read-only safety.
+        }
+        finally
+        {
+            SetupDiDestroyDeviceInfoList(devInfo);
+        }
+
+        return nodes;
+    }
+
+    private static GpuPowerState ReadDevicePowerState(uint devInst, bool displayRequired, out bool devNodeInvalid)
+    {
+        devNodeInvalid = false;
+        try
+        {
+            DevPropKey key = DevpkeyDevicePowerData;
+            uint bufLen = 0;
+            uint probeRc = CM_Get_DevNode_PropertyW(devInst, ref key, out uint propType, null, ref bufLen, 0);
+            // CR_NO_SUCH_DEVNODE = 13, CR_INVALID_DEVNODE = 5
+            if (probeRc is 5 or 13)
+            {
+                devNodeInvalid = true;
+                return displayRequired ? GpuPowerState.DisplayRequired : GpuPowerState.Unknown;
+            }
+            if (bufLen < 8 || bufLen > 256)
+            {
+                return displayRequired ? GpuPowerState.DisplayRequired : GpuPowerState.Unknown;
+            }
+
+            byte[] buffer = new byte[bufLen];
+            uint rc = CM_Get_DevNode_PropertyW(devInst, ref key, out propType, buffer, ref bufLen, 0);
+            if (rc is 5 or 13)
+            {
+                devNodeInvalid = true;
+                return displayRequired ? GpuPowerState.DisplayRequired : GpuPowerState.Unknown;
+            }
+            if (rc != 0 || propType != DevPropTypeBinary || bufLen < 8)
+            {
+                return displayRequired ? GpuPowerState.DisplayRequired : GpuPowerState.Unknown;
+            }
+
+            // CM_POWER_DATA: offset 0 = PD_Size (ULONG), offset 4 = PD_MostRecentPowerState (DEVICE_POWER_STATE)
+            // DEVICE_POWER_STATE: 1 = D0 (awake), 2 = D1, 3 = D2, 4 = D3 (sleeping / D3hot or D3cold).
+            int mostRecent = BitConverter.ToInt32(buffer, 4);
+            return mostRecent switch
+            {
+                4 => GpuPowerState.SleepingD3,
+                1 when displayRequired => GpuPowerState.DisplayRequired,
+                1 => GpuPowerState.AwakeD0Idle,
+                2 or 3 => GpuPowerState.AwakeD0Idle,
+                _ => GpuPowerState.Unknown,
+            };
+        }
+        catch
+        {
+            return GpuPowerState.Unknown;
+        }
+    }
+
+    private static Dictionary<string, List<string>> ReadAttachedDisplaysByAdapter()
+    {
+        var map = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            for (uint i = 0; i < 16; i++)
+            {
+                var dd = new DisplayDevice { cb = (uint)Marshal.SizeOf<DisplayDevice>() };
+                if (!EnumDisplayDevices(null, i, ref dd, 0))
+                {
+                    break;
+                }
+
+                if ((dd.StateFlags & DisplayDeviceAttachedToDesktop) == 0)
+                {
+                    continue;
+                }
+
+                var list = map.TryGetValue(dd.DeviceString, out var existing) ? existing : new List<string>();
+                for (uint m = 0; m < 8; m++)
+                {
+                    var mon = new DisplayDevice { cb = (uint)Marshal.SizeOf<DisplayDevice>() };
+                    if (!EnumDisplayDevices(dd.DeviceName, m, ref mon, 0))
+                    {
+                        break;
+                    }
+                    if ((mon.StateFlags & DisplayDeviceAttachedToDesktop) != 0)
+                    {
+                        list.Add($"{dd.DeviceName} ({mon.DeviceString})");
+                    }
+                }
+
+                if (list.Count == 0)
+                {
+                    list.Add(dd.DeviceName);
+                }
+
+                map[dd.DeviceString] = list;
+            }
+        }
+        catch
+        {
+            // Ignore enumeration failure.
+        }
+        return map;
+    }
+
+    private static string? ReadFriendlyName(string instanceId)
+    {
+        try
+        {
+            using RegistryKey? key = Registry.LocalMachine.OpenSubKey($@"SYSTEM\CurrentControlSet\Enum\{instanceId}", writable: false);
+            string? desc = key?.GetValue("DeviceDesc")?.ToString();
+            if (string.IsNullOrWhiteSpace(desc))
+            {
+                return null;
+            }
+            int semi = desc.LastIndexOf(';');
+            return semi >= 0 ? desc[(semi + 1)..] : desc;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static Dictionary<string, (string Version, string Provider)> ReadDriverMetadataByDesc()
+    {
+        var map = new Dictionary<string, (string, string)>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using RegistryKey? root = Registry.LocalMachine.OpenSubKey(
+                @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}", writable: false);
+            if (root is null)
+            {
+                return map;
+            }
+
+            foreach (string child in root.GetSubKeyNames())
+            {
+                if (child.Length != 4 || !child.All(char.IsDigit))
+                {
+                    continue;
+                }
+                using RegistryKey? k = root.OpenSubKey(child, writable: false);
+                string? desc = k?.GetValue("DriverDesc")?.ToString();
+                if (!string.IsNullOrWhiteSpace(desc))
+                {
+                    map[desc] = (
+                        k?.GetValue("DriverVersion")?.ToString() ?? "Unknown",
+                        k?.GetValue("ProviderName")?.ToString() ?? "Unknown");
+                }
+            }
+        }
+        catch
+        {
+            // Ignore read failure.
+        }
+        return map;
+    }
+
+    public void Dispose()
+    {
+        lock (_pdhLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            ClosePdhQueryLocked();
+        }
+    }
+}

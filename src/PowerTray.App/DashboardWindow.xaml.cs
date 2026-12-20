@@ -1,0 +1,980 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using PowerTray.Core;
+using Brush = System.Windows.Media.Brush;
+using Button = System.Windows.Controls.Button;
+using ComboBox = System.Windows.Controls.ComboBox;
+using Panel = System.Windows.Controls.Panel;
+using RadioButton = System.Windows.Controls.RadioButton;
+
+namespace PowerTray.App;
+
+public partial class DashboardWindow : Window
+{
+    private readonly AppController _controller;
+    private bool _updatingUi;
+    private int _activeTabIndex;
+    private bool _chartThemesApplied;
+
+    // Memoization keys so static / unchanged pages & visual trees are never rebuilt every 3 seconds.
+    private (bool Level1, ProfileId Active)? _lastProfilesKey;
+    private string? _lastGpuAdaptersKey;
+    private (bool CanEdit, long InvVersion)? _lastGpuAppsKey;
+    private (AccessLevel Level, long InvVersion)? _lastCapsKey;
+    private long _lastConflictsVersion = -1;
+
+    internal DashboardWindow(AppController controller)
+    {
+        _controller = controller;
+        InitializeComponent();
+        SourceInitialized += (_, _) => ThemeManager.ApplyWindowChrome(this, isFlyout: false);
+        Loaded += (_, _) =>
+        {
+            if (!_chartThemesApplied)
+            {
+                ApplyChartThemes();
+                _chartThemesApplied = true;
+            }
+            UpdateGpuResidencyBar();
+        };
+        GpuSleepBarHost.SizeChanged += (_, _) => UpdateGpuResidencyBar();
+    }
+
+    public void OnThemeChanged()
+    {
+        ApplyChartThemes();
+        _chartThemesApplied = true;
+        // Force theme-colored dynamically built panels to re-render cleanly when user changes Windows Light/Dark.
+        _lastProfilesKey = null;
+        _lastGpuAdaptersKey = null;
+        _lastGpuAppsKey = null;
+        _lastCapsKey = null;
+        _lastConflictsVersion = -1;
+    }
+
+    public void SelectTab(int index)
+    {
+        RadioButton nav = index switch
+        {
+            1 => NavThermals,
+            2 => NavPower,
+            3 => NavGpu,
+            4 => NavBattery,
+            5 => NavDiagnostics,
+            6 => NavSettings,
+            _ => NavOverview,
+        };
+        nav.IsChecked = true;
+        ShowPage(index);
+    }
+
+    private void OnNavChecked(object sender, RoutedEventArgs e)
+    {
+        if (sender is RadioButton rb && int.TryParse(rb.Tag?.ToString(), out int idx))
+        {
+            ShowPage(idx);
+        }
+    }
+
+    private void ShowPage(int idx)
+    {
+        if (PageOverview is null) return;
+        _activeTabIndex = idx;
+        PageOverview.Visibility = idx == 0 ? Visibility.Visible : Visibility.Collapsed;
+        PageThermals.Visibility = idx == 1 ? Visibility.Visible : Visibility.Collapsed;
+        PagePower.Visibility = idx == 2 ? Visibility.Visible : Visibility.Collapsed;
+        PageGpu.Visibility = idx == 3 ? Visibility.Visible : Visibility.Collapsed;
+        PageBattery.Visibility = idx == 4 ? Visibility.Visible : Visibility.Collapsed;
+        PageDiagnostics.Visibility = idx == 5 ? Visibility.Visible : Visibility.Collapsed;
+        PageSettings.Visibility = idx == 6 ? Visibility.Visible : Visibility.Collapsed;
+
+        // Immediately hydrate the newly shown tab since hidden tabs skip per-tick work.
+        if (IsLoaded)
+        {
+            RefreshView();
+        }
+    }
+
+    public void RefreshView()
+    {
+        _updatingUi = true;
+        try
+        {
+            if (!_chartThemesApplied)
+            {
+                ApplyChartThemes();
+                _chartThemesApplied = true;
+            }
+
+            AppConfig cfg = _controller.Config;
+            SystemInventory inv = _controller.Inventory;
+            TelemetrySnapshot snap = _controller.Snapshot;
+            GovernorDecision dec = _controller.Decision;
+            bool level1 = cfg.AccessLevel == AccessLevel.Level1WindowsSafe;
+
+            SidebarSubtitle.Text = level1 ? "Active • Windows Safe" : "Monitoring";
+
+            if (!string.IsNullOrWhiteSpace(_controller.LastBannerMessage))
+            {
+                FeedbackText.Text = _controller.LastBannerMessage;
+                FeedbackBanner.Background = _controller.LastBannerIsSuccess
+                    ? (Brush)FindResource("PbSuccessFillBrush")
+                    : (Brush)FindResource("PbAccentSubtleBg");
+                FeedbackBanner.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                FeedbackBanner.Visibility = Visibility.Collapsed;
+            }
+
+            // Refresh ONLY the currently visible page (zero hidden-tab chart repaints, zero hidden list churn).
+            switch (_activeTabIndex)
+            {
+                case 0:
+                    RefreshOverviewPage(inv, snap, dec, level1);
+                    break;
+                case 1:
+                    RefreshThermalsPage(snap);
+                    break;
+                case 2:
+                    RefreshPowerPage(cfg, snap, dec, level1);
+                    break;
+                case 3:
+                    RefreshGpuPage(cfg, inv, snap, level1);
+                    break;
+                case 4:
+                    RefreshBatteryPage(snap);
+                    break;
+                case 5:
+                    RefreshDiagnosticsPage(cfg, inv);
+                    break;
+                case 6:
+                    RefreshSettingsPage(cfg);
+                    break;
+            }
+        }
+        finally
+        {
+            _updatingUi = false;
+        }
+    }
+
+    private void RefreshOverviewPage(SystemInventory inv, TelemetrySnapshot snap, GovernorDecision dec, bool level1)
+    {
+        DeviceMeta.Text = $"{inv.Fingerprint.Manufacturer} {inv.Fingerprint.Model} • {inv.Fingerprint.CpuName} ({inv.CpuTopology.PerformanceCoreCount}P/{inv.CpuTopology.EfficiencyCoreCount}E) • BIOS {inv.Fingerprint.BiosVersion} • Windows {inv.WindowsDisplayVersion}";
+
+        Brush green = (Brush)FindResource("PbSuccessBrush");
+        Brush red = (Brush)FindResource("PbErrorBrush");
+        Brush amber = (Brush)FindResource("PbWarningBrush");
+        Brush primary = (Brush)FindResource("PbTextPrimary");
+        Brush secondary = (Brush)FindResource("PbTextSecondary");
+
+        BatterySnapshot bat = snap.Battery;
+        CpuPowerSnapshot cpuPwr = snap.CpuPower;
+        ThermalFanSnapshot th = snap.Thermal;
+        double? cpuPkgW = cpuPwr.PackageWatts.IsAvailable ? cpuPwr.PackageWatts.Value : null;
+        double? signedBatW = bat.SignedRateMw.IsAvailable ? bat.SignedRateMw.Value / 1000.0 : null;
+        double? minChargerW = CpuPowerSnapshot.ComputeVerifiedMinChargerDrawWatts(
+            cpuPkgW,
+            signedBatW,
+            bat.IsOnAcPower.IsAvailable ? bat.IsOnAcPower.Value : null);
+        OvBatPctBadge.Text = bat.ChargePercent.IsAvailable ? $" • {bat.ChargePercent.Value}%" : "";
+
+        bool pendingLimitedAcSignCheck =
+            bat.IsOnAcPower is { IsAvailable: true, Value: true } &&
+            !bat.HasCapacityTrend &&
+            th.EcChargerWatts is { IsAvailable: true, Value: <= 65 } &&
+            bat.SignedRateMw is { IsAvailable: true, Value: > 10_000 };
+
+        if (pendingLimitedAcSignCheck)
+        {
+            OvPowerArrow.Text = "●";
+            OvPowerArrow.Foreground = amber;
+            OvPowerWatts.Text = "Verifying...";
+            OvPowerWatts.Foreground = primary;
+            OvPowerExplain.Text = "Confirming physical battery flow direction on limited USB-C adapter (3s)...";
+        }
+        else if (bat.SignedRateMw.IsAvailable)
+        {
+            double w = bat.SignedRateMw.Value / 1000.0;
+            if (w > 0.05)
+            {
+                OvPowerArrow.Text = "▲";
+                OvPowerArrow.Foreground = green;
+                OvPowerWatts.Text = $"+{w:F1} W";
+                OvPowerWatts.Foreground = green;
+                OvPowerExplain.Text = minChargerW.HasValue
+                    ? $"Charging • CPU {cpuPkgW!.Value:F1} W → Charger ≥ {minChargerW.Value:F1} W (+ display/board)"
+                    : "Positively charging battery.";
+            }
+            else if (w < -0.05)
+            {
+                OvPowerArrow.Text = "▼";
+                OvPowerArrow.Foreground = red;
+                OvPowerWatts.Text = $"{w:F1} W";
+                OvPowerWatts.Foreground = red;
+                OvPowerExplain.Text = bat.IsOnAcPower.IsAvailable && bat.IsOnAcPower.Value
+                    ? (cpuPkgW.HasValue
+                        ? $"Discharging on AC • CPU {cpuPkgW.Value:F1} W (charger not covering load)"
+                        : "Discharging while plugged in — load exceeds charger delivery.")
+                    : (cpuPkgW.HasValue
+                        ? $"Battery draw • CPU Package {cpuPkgW.Value:F1} W"
+                        : "Running on battery — total system power draw.");
+            }
+            else
+            {
+                OvPowerArrow.Text = "●";
+                OvPowerArrow.Foreground = green;
+                OvPowerWatts.Text = "0.0 W";
+                OvPowerWatts.Foreground = primary;
+                OvPowerExplain.Text = bat.IsOnAcPower.IsAvailable && bat.IsOnAcPower.Value
+                    ? (minChargerW.HasValue
+                        ? $"AC at charge limit • CPU {cpuPkgW!.Value:F1} W → Charger ≥ {minChargerW.Value:F1} W (+ display/board)"
+                        : "Running on AC power — battery full or held at limit.")
+                    : "Battery flow idle.";
+            }
+        }
+        else
+        {
+            OvPowerArrow.Text = "●";
+            OvPowerArrow.Foreground = secondary;
+            OvPowerWatts.Text = bat.IsOnAcPower.IsAvailable && bat.IsOnAcPower.Value ? "AC Online" : "Battery";
+            OvPowerWatts.Foreground = primary;
+            OvPowerExplain.Text = "Battery rate sensor currently unavailable.";
+        }
+
+        var (avgW, minW, maxW, _) = _controller.History.GetSummary();
+        OvPowerRange.Text = avgW.HasValue && minW.HasValue && maxW.HasValue
+            ? $"Avg {FormatSignedW(avgW.Value)} • Min {FormatSignedW(minW.Value)} • Max {FormatSignedW(maxW.Value)}"
+            : "Collecting live samples...";
+
+        // CPU Card
+        OvCpuVal.Text = snap.CpuUtilizationPercent.IsAvailable ? $"{snap.CpuUtilizationPercent.Value:F0}%" : "--%";
+        OvCpuGhz.Text = snap.CpuFrequency.EffectiveGhz.IsAvailable
+            ? $"{snap.CpuFrequency.EffectiveGhz.Value:F2} GHz" + (cpuPkgW.HasValue ? $" • {cpuPkgW.Value:F1} W" : "")
+            : (cpuPkgW.HasValue ? $"{cpuPkgW.Value:F1} W" : "-- GHz");
+        if (cpuPkgW.HasValue)
+        {
+            string cores = cpuPwr.CoresWatts.IsAvailable ? $"Cores {cpuPwr.CoresWatts.Value:F1} W" : "";
+            string igpu = cpuPwr.IntegratedGpuWatts.IsAvailable ? $" • iGPU {cpuPwr.IntegratedGpuWatts.Value:F1} W" : "";
+            OvCpuSub.Text = !string.IsNullOrEmpty(cores)
+                ? $"Pkg {cpuPkgW.Value:F1} W ({cores}{igpu})"
+                : $"CPU Package {cpuPkgW.Value:F1} W • {inv.CpuTopology.PerformanceCoreCount}P/{inv.CpuTopology.EfficiencyCoreCount}E";
+        }
+        else
+        {
+            OvCpuSub.Text = snap.CpuFrequency.BaseMaxGhz.IsAvailable
+                ? $"{inv.CpuTopology.PerformanceCoreCount}P / {inv.CpuTopology.EfficiencyCoreCount}E • Base {snap.CpuFrequency.BaseMaxGhz.Value:F2} GHz"
+                : $"{inv.CpuTopology.LogicalProcessors} logical threads";
+        }
+
+        // Memory Card
+        OvRamVal.Text = snap.Memory.LoadPercent.IsAvailable ? $"{snap.Memory.LoadPercent.Value}%" : "--%";
+        OvRamGb.Text = snap.Memory.UsedGb.IsAvailable && snap.Memory.TotalGb.IsAvailable
+            ? $"{snap.Memory.UsedGb.Value:F1} / {snap.Memory.TotalGb.Value:F1} GB"
+            : "-- / -- GB";
+        OvRamSub.Text = snap.Memory.AvailableGb.IsAvailable
+            ? $"Available {snap.Memory.AvailableGb.Value:F1} GB"
+            : "Physical RAM";
+
+        // Update ONLY the 4 charts on Page 0
+        var samples = _controller.History.GetSamples();
+        DashPowerChart.SetData(samples.Select(s => s.SignedBatteryWatts).ToList());
+        DashBatPctChart.SetData(samples.Select(s => s.BatteryPercent).ToList());
+        DashCpuChart.SetData(samples.Select(s => s.CpuPercent).ToList());
+        DashRamChart.SetData(samples.Select(s => s.RamPercent).ToList());
+
+        // Battery Percentage Card
+        var (batStart, batNow, batDelta) = _controller.History.GetBatteryPercentSummary();
+        OvBatBigPct.Text = bat.ChargePercent.IsAvailable ? $"{bat.ChargePercent.Value}%" : "--%";
+        if (bat.ChargePercent.IsAvailable)
+        {
+            OvBatBigPct.Foreground = bat.ChargePercent.Value <= 20 ? red : bat.ChargePercent.Value <= 35 ? amber : green;
+        }
+        if (batStart.HasValue && batNow.HasValue && batDelta.HasValue)
+        {
+            string sign = batDelta.Value > 0 ? "+" : "";
+            OvBatDelta.Text = Math.Abs(batDelta.Value) < 0.1
+                ? "Steady"
+                : $"Session {sign}{batDelta.Value:F0}% ({batStart.Value:F0}% → {batNow.Value:F0}%)";
+        }
+        else
+        {
+            OvBatDelta.Text = "Collecting...";
+        }
+        OvBatTrendSub.Text = bat.EstimatedRuntimeMinutes.IsAvailable
+            ? $"Est. {bat.EstimatedRuntimeMinutes.Value / 60}h {bat.EstimatedRuntimeMinutes.Value % 60}m remaining"
+            : bat.IsOnAcPower.IsAvailable && bat.IsOnAcPower.Value
+                ? "Session charge level (0–100%)"
+                : "Battery percentage trend";
+
+        // Read-Only Thermals & Fans Summary
+        if (th.CpuTempC.IsAvailable && th.GpuTempC.IsAvailable)
+        {
+            OvThermalVal.Text = $"{th.CpuTempC.Value}°C / {th.GpuTempC.Value}°C";
+            OvThermalSub.Text = "CPU-side / GPU (Razer EC read-only)";
+        }
+        else if (th.CpuTempC.IsAvailable)
+        {
+            OvThermalVal.Text = $"{th.CpuTempC.Value}°C";
+            OvThermalSub.Text = th.CpuTempC.Source;
+        }
+        else
+        {
+            OvThermalVal.Text = "Unavailable";
+            OvThermalSub.Text = "EC sensor unavailable or paused";
+        }
+
+        if (th.Fan1Rpm.IsAvailable || th.Fan2Rpm.IsAvailable)
+        {
+            string f1s = th.Fan1Rpm.IsAvailable ? th.Fan1Rpm.Value.ToString("N0") : "--";
+            string f2s = th.Fan2Rpm.IsAvailable ? th.Fan2Rpm.Value.ToString("N0") : "--";
+            OvFanVal.Text = (th.Fan1Rpm.IsAvailable && th.Fan1Rpm.Value == 0 && th.Fan2Rpm.IsAvailable && th.Fan2Rpm.Value == 0)
+                ? "0 RPM"
+                : $"{f1s} / {f2s}";
+            OvFanSub.Text = th.EcFanMode.IsAvailable ? $"OEM {th.EcFanMode.Value} • RPM (L / R)" : "RPM (Fan 1 / Fan 2)";
+        }
+        else
+        {
+            OvFanVal.Text = "Unavailable";
+            OvFanSub.Text = "EC fan tachometer unavailable";
+        }
+
+        // Discrete GPU Residency Card (with D0-only live % + VRAM + holder processes)
+        GpuAdapterInfo? dgpu = snap.Gpus.FirstOrDefault(g => g.IsDiscrete);
+        if (dgpu is null)
+        {
+            OvGpuCardTitle.Text = "Graphics";
+            OvGpuVal.Text = "Integrated Only";
+            OvGpuVal.Foreground = green;
+            OvGpuSub.Text = "No discrete GPU detected";
+        }
+        else
+        {
+            OvGpuCardTitle.Text = $"Discrete GPU ({QuickFlyoutWindow.ShortenGpuName(dgpu.Name)})";
+            string utilTag = dgpu.UtilizationPercent.HasValue ? $" • {dgpu.UtilizationPercent.Value:F0}%" : "";
+            OvGpuVal.Text = FormatGpuState(dgpu.PowerState) + utilTag;
+            OvGpuVal.Foreground = dgpu.PowerState switch
+            {
+                GpuPowerState.SleepingD3 => green,
+                GpuPowerState.DisplayRequired => (Brush)FindResource("PbAccentBrush"),
+                GpuPowerState.AwakeD0Active or GpuPowerState.AwakeD0Idle => amber,
+                _ => secondary,
+            };
+
+            if (dgpu.HasAttachedDisplay)
+            {
+                string vramPart = dgpu.DedicatedVramUsedMb.HasValue
+                    ? $" • VRAM {GpuActivityClassifier.FormatVramCompact(dgpu.DedicatedVramUsedMb.Value, dgpu.DedicatedVramTotalMb)}"
+                    : "";
+                OvGpuSub.Text = $"External display attached to discrete GPU{vramPart}";
+            }
+            else if (dgpu.PowerState == GpuPowerState.SleepingD3)
+            {
+                OvGpuSub.Text = "No external display attached • Wake-safe PnP state (zero GPU polling)";
+            }
+            else if (dgpu.DedicatedVramUsedMb.HasValue || dgpu.ActiveVramProcesses is { Count: > 0 })
+            {
+                string vramPart = dgpu.DedicatedVramUsedMb.HasValue
+                    ? $"VRAM {GpuActivityClassifier.FormatVramCompact(dgpu.DedicatedVramUsedMb.Value, dgpu.DedicatedVramTotalMb)}"
+                    : "Awake (D0)";
+                string holderPart = dgpu.ActiveVramProcesses is { Count: > 0 }
+                    ? $" • Held by: {string.Join(", ", dgpu.ActiveVramProcesses)}"
+                    : " • Live DxgKrnl stats (D0 only)";
+                OvGpuSub.Text = vramPart + holderPart;
+            }
+            else
+            {
+                OvGpuSub.Text = "No external display attached • Wake-safe PnP state";
+            }
+        }
+        UpdateGpuResidencyBar();
+
+        // Display & Plan Card
+        OvDispVal.Text = snap.PrimaryDisplay is not null ? $"{snap.PrimaryDisplay.RefreshHz} Hz" : "-- Hz";
+        OvDispSub.Text = snap.PrimaryDisplay is not null
+            ? $"{snap.PrimaryDisplay.Width}×{snap.PrimaryDisplay.Height} • Verified live"
+            : "Display info unavailable";
+        string activePlanName = inv.ActivePowerSettings?.SchemeName ?? "Balanced";
+        OvPlanSub.Text = $"Windows Plan: {activePlanName} • Mode: {(level1 ? dec.TargetProfile.ToString() : "Monitoring")}";
+
+        // Governor Decision
+        OvHeadline.Text = dec.Headline;
+        OvReasons.Text = string.Join("\n", dec.Reasons.Select(r => "• " + r));
+        OvWarnings.Text = string.Join("\n", dec.Warnings.Select(w => "⚠ " + w));
+        OvWarnings.Visibility = dec.Warnings.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void RefreshThermalsPage(TelemetrySnapshot snap)
+    {
+        Brush amber = (Brush)FindResource("PbWarningBrush");
+        Brush secondary = (Brush)FindResource("PbTextSecondary");
+
+        ThermalFanSnapshot th = snap.Thermal;
+        var (avgCpuC, peakCpuC, peakGpuC, peakFanRpm) = _controller.History.GetThermalSummary();
+
+        var samples = _controller.History.GetSamples();
+        DashCpuTempChart.SetData(samples.Select(s => s.CpuTempC).ToList());
+        DashGpuTempChart.SetData(samples.Select(s => s.GpuTempC).ToList());
+        DashFanChart.SetData(samples.Select(s => s.FanAvgRpm).ToList());
+
+        ThStatusSub.Text = th.StatusNote;
+        ThOemBadge.Text = th.EcFanMode.IsAvailable && th.EcPerfMode.IsAvailable
+            ? $"OEM: {th.EcPerfMode.Value} • Fan {th.EcFanMode.Value}"
+            : th.EcFanMode.IsAvailable ? $"OEM Fan: {th.EcFanMode.Value}" : "Read-Only";
+
+        ThCpuVal.Text = th.CpuTempC.IsAvailable ? $"{th.CpuTempC.Value} °C" : "-- °C";
+        ThCpuSource.Text = th.CpuTempC.IsAvailable ? $"Source: {th.CpuTempC.Source}" : "CPU temperature sensor unavailable";
+        ThCpuPeak.Text = avgCpuC.HasValue && peakCpuC.HasValue
+            ? $"Avg {avgCpuC.Value:F0}°C • Peak {peakCpuC.Value:F0}°C"
+            : "Collecting samples...";
+
+        ThGpuVal.Text = th.GpuTempC.IsAvailable ? $"{th.GpuTempC.Value} °C" : "-- °C";
+        ThGpuSource.Text = th.GpuTempC.IsAvailable
+            ? $"{th.GpuTempC.Source} • Zero GPU wake"
+            : "EC GPU sensor unavailable (zero NVML polling)";
+        ThGpuPeak.Text = peakGpuC.HasValue ? $"Session peak: {peakGpuC.Value:F0} °C" : "Collecting samples...";
+
+        if (th.Fan1Rpm.IsAvailable || th.Fan2Rpm.IsAvailable)
+        {
+            int? avgNow = th.Fan1Rpm.IsAvailable && th.Fan2Rpm.IsAvailable
+                ? (th.Fan1Rpm.Value + th.Fan2Rpm.Value) / 2
+                : th.Fan1Rpm.IsAvailable ? th.Fan1Rpm.Value : th.Fan2Rpm.Value;
+            ThFanHeadline.Text = avgNow == 0 ? "0 RPM (Silent)" : $"{avgNow:N0} RPM";
+            ThFanDetail.Text = $"Fan 1 (CPU): {(th.Fan1Rpm.IsAvailable ? th.Fan1Rpm.Value.ToString("N0") + " RPM" : "--")}  •  Fan 2 (GPU): {(th.Fan2Rpm.IsAvailable ? th.Fan2Rpm.Value.ToString("N0") + " RPM" : "--")}";
+        }
+        else
+        {
+            ThFanHeadline.Text = "-- RPM";
+            ThFanDetail.Text = "Fan tachometer sensors unavailable (enable Read-Only EC Sensors in Settings on Blade 16).";
+        }
+        ThFanPeak.Text = peakFanRpm.HasValue ? $"Session peak: {peakFanRpm.Value:N0} RPM" : "Collecting samples...";
+
+        bool manualHighWhileCool =
+            th.EcFanMode.IsAvailable &&
+            string.Equals(th.EcFanMode.Value, "Manual", StringComparison.OrdinalIgnoreCase) &&
+            ((th.Fan1Rpm.IsAvailable && th.Fan1Rpm.Value >= 3000) || (th.Fan2Rpm.IsAvailable && th.Fan2Rpm.Value >= 3000)) &&
+            th.CpuTempC.IsAvailable && th.CpuTempC.Value <= 68;
+
+        if (manualHighWhileCool)
+        {
+            ThReadOnlyNote.Text = $"Notice: Your laptop's EC Fan Mode is currently locked to Manual ({(th.Fan1Rpm.IsAvailable ? th.Fan1Rpm.Value.ToString("N0") : "--")} RPM) even though temps are cool ({th.CpuTempC.Value} °C CPU). Switching Fan Speed to Auto in Razer Synapse allows the fans to drop quietly to ~1,800–2,000 RPM (or 0 RPM) automatically.";
+            ThReadOnlyNote.Foreground = amber;
+        }
+        else if (th.EcChargerWatts.IsAvailable)
+        {
+            ThReadOnlyNote.Text = $"Power Tray reads temperatures, fan tachometers, and firmware charger rating ({th.EcChargerKind} {th.EcChargerWatts.Value} W) strictly read-only. Your laptop's built-in OEM automatic thermal controller stays in 100% control of fan speeds and hardware protection.";
+            ThReadOnlyNote.Foreground = secondary;
+        }
+        else
+        {
+            ThReadOnlyNote.Text = "Power Tray reads temperatures and fan speeds strictly read-only. Your laptop's built-in OEM automatic thermal controller stays in 100% control of fan speeds and hardware protection.";
+            ThReadOnlyNote.Foreground = secondary;
+        }
+    }
+
+    private void RefreshPowerPage(AppConfig cfg, TelemetrySnapshot snap, GovernorDecision dec, bool level1)
+    {
+        CpuPowerSnapshot cpuPwr = snap.CpuPower;
+        double? cpuPkgW = cpuPwr.PackageWatts.IsAvailable ? cpuPwr.PackageWatts.Value : null;
+        var (avgCpuW, peakCpuW) = _controller.History.GetCpuPowerSummary();
+
+        PwCpuWattsVal.Text = cpuPkgW.HasValue ? $"{cpuPkgW.Value:F1} W" : "-- W";
+        PwCpuRange.Text = avgCpuW.HasValue && peakCpuW.HasValue
+            ? $"Avg {avgCpuW.Value:F1} W • Peak {peakCpuW.Value:F1} W"
+            : "Collecting live RAPL samples...";
+        PwCpuBreakdown.Text = cpuPkgW.HasValue && cpuPwr.CoresWatts.IsAvailable
+            ? $"CPU Cores: {cpuPwr.CoresWatts.Value:F1} W • Intel UHD iGPU: {(cpuPwr.IntegratedGpuWatts.IsAvailable ? cpuPwr.IntegratedGpuWatts.Value.ToString("F1") + " W" : "--")} • Source: Windows Energy Meter"
+            : "Windows RAPL Energy Meter (hardware-measured, zero kernel drivers)";
+
+        DashCpuWattsChart.SetData(_controller.History.GetSamples().Select(s => s.CpuPackageWatts).ToList());
+
+        PwLevel1Toggle.IsChecked = level1;
+        PwAutoHzToggle.IsChecked = cfg.AutoSwitchRefreshRate;
+        if (!PwStrategyCombo.IsDropDownOpen)
+        {
+            foreach (ComboBoxItem item in PwStrategyCombo.Items)
+            {
+                if (string.Equals(item.Tag?.ToString(), cfg.PowerStrategy.ToString(), StringComparison.Ordinal))
+                {
+                    PwStrategyCombo.SelectedItem = item;
+                    break;
+                }
+            }
+        }
+
+        ProfileId active = cfg.ManualPinnedProfile ?? dec.TargetProfile;
+        var profKey = (level1, active);
+        if (_lastProfilesKey != profKey)
+        {
+            BuildProfilesPanel(level1, active);
+            _lastProfilesKey = profKey;
+        }
+    }
+
+    private void RefreshGpuPage(AppConfig cfg, SystemInventory inv, TelemetrySnapshot snap, bool level1)
+    {
+        GpuAllowRegToggle.IsChecked = cfg.AllowRegistryGpuPreferences;
+
+        // Use live snapshot GPU states if present, falling back to inventory.
+        IReadOnlyList<GpuAdapterInfo> gpus = snap.Gpus.Count > 0 ? snap.Gpus : inv.Gpus;
+        string adapterKey = string.Join("|", gpus.Select(g =>
+            $"{g.Name}:{g.PowerState}:{g.HasAttachedDisplay}:{g.AttachedDisplays.Count}:{g.UtilizationPercent:F0}:{g.DedicatedVramUsedMb:F0}:{string.Join(",", g.ActiveVramProcesses ?? Array.Empty<string>())}"));
+        if (!string.Equals(adapterKey, _lastGpuAdaptersKey, StringComparison.Ordinal))
+        {
+            BuildGpuAdaptersPanel(gpus);
+            _lastGpuAdaptersKey = adapterKey;
+        }
+
+        bool canEdit = level1 && cfg.AllowRegistryGpuPreferences;
+        GpuOptimizeEverydayBtn.IsEnabled = canEdit;
+        var appsKey = (canEdit, _controller.InventoryVersion);
+        if (_lastGpuAppsKey != appsKey && !HasOpenComboBox(GpuAppsListPanel))
+        {
+            BuildGpuAppsPanel(inv.GpuPreferences, canEdit);
+            _lastGpuAppsKey = appsKey;
+        }
+    }
+
+    private void RefreshBatteryPage(TelemetrySnapshot snap)
+    {
+        Brush green = (Brush)FindResource("PbSuccessBrush");
+        Brush red = (Brush)FindResource("PbErrorBrush");
+        Brush amber = (Brush)FindResource("PbWarningBrush");
+
+        BatterySnapshot bat = snap.Battery;
+        BatPagePctHeader.Text = bat.ChargePercent.IsAvailable ? $"{bat.ChargePercent.Value}%" : "--%";
+        BatPageFlowHeader.Text = bat.SignedRateMw.IsAvailable ? FormatSignedW(bat.SignedRateMw.Value / 1000.0) : "-- W";
+        if (bat.ChargePercent.IsAvailable)
+        {
+            BatPagePctHeader.Foreground = bat.ChargePercent.Value <= 20 ? red : bat.ChargePercent.Value <= 35 ? amber : green;
+        }
+
+        var samples = _controller.History.GetSamples();
+        BatPctChart.SetData(samples.Select(s => s.BatteryPercent).ToList());
+        BatPowerChart.SetData(samples.Select(s => s.SignedBatteryWatts).ToList());
+
+        BuildBatteryDetailsPanel(bat, snap.CpuPower, snap.Thermal);
+    }
+
+    private void RefreshDiagnosticsPage(AppConfig cfg, SystemInventory inv)
+    {
+        long invVer = _controller.InventoryVersion;
+        var capsKey = (cfg.AccessLevel, invVer);
+        if (_lastCapsKey != capsKey)
+        {
+            BuildCapabilitiesPanel(_controller.Capabilities);
+            _lastCapsKey = capsKey;
+        }
+
+        if (_lastConflictsVersion != invVer)
+        {
+            BuildConflictsPanel(inv.Conflicts);
+            _lastConflictsVersion = invVer;
+        }
+
+        // Read cached journal in memory — ZERO synchronous disk I/O on the UI thread!
+        var journal = _controller.CachedJournal;
+        JournalSummaryText.Text =
+            $"Original Windows power plan: {journal.OriginalActiveSchemeName ?? "None (untouched)"}\n" +
+            $"Recorded reversible changes: {journal.HasAnyRecordedChanges} • Pending transaction: {journal.HasPendingTransaction}";
+        AuditLogText.Text = string.Join("\n", _controller.Host.SafeCore.GetRecentAuditEntries(20));
+    }
+
+    private void RefreshSettingsPage(AppConfig cfg)
+    {
+        SetEcSensorsToggle.IsChecked = cfg.EnableReadOnlyEcSensors;
+        SetNotifyToggle.IsChecked = cfg.NotifyOnChange;
+        SetRestoreOnExitToggle.IsChecked = cfg.RestoreOnFullExit;
+        SetStartupToggle.IsChecked = cfg.StartWithWindows;
+        SetPersistLogsToggle.IsChecked = cfg.PersistDiagnosticLogs;
+
+        var crash = _controller.CachedCrashGuard;
+        FingerprintStatusText.Text =
+            $"Power Tray for Windows v{AppVersionInfo.Current}\n" +
+            $"Hardware/BIOS fingerprint: {(_controller.FingerprintValid ? "Verified" : "Changed — writes paused")}\n" +
+            $"Crash guard unclean exits: {crash.ConsecutiveUncleanExits} / {PowerTray.Safety.CrashGuard.MaxUncleanExitsBeforeSafeMode}";
+        ApproveFpButton.Visibility = _controller.FingerprintValid ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void UpdateGpuResidencyBar()
+    {
+        var (_, _, _, sleepPct) = _controller.History.GetSummary();
+        if (sleepPct.HasValue)
+        {
+            OvGpuResidencyText.Text = $"Session sleep residency: {sleepPct.Value:F0}% asleep (D3)";
+            double parentWidth = GpuSleepBarHost.ActualWidth;
+            GpuSleepBarFill.Width = parentWidth > 0 ? Math.Clamp(parentWidth * (sleepPct.Value / 100.0), 0, parentWidth) : 0;
+        }
+        else
+        {
+            OvGpuResidencyText.Text = "Session sleep residency: collecting...";
+            GpuSleepBarFill.Width = 0;
+        }
+    }
+
+    private void ApplyChartThemes()
+    {
+        Brush grid = (Brush)FindResource("PbChartGrid");
+        Brush bg = (Brush)FindResource("PbChartBg");
+        Brush pos = (Brush)FindResource("PbSuccessBrush");
+        Brush posFill = (Brush)FindResource("PbSuccessFillBrush");
+        Brush neg = (Brush)FindResource("PbErrorBrush");
+        Brush negFill = (Brush)FindResource("PbErrorFillBrush");
+
+        foreach (SparklineChart chart in new[] { DashPowerChart, BatPowerChart })
+        {
+            chart.ChartBackground = bg;
+            chart.GridBrush = grid;
+            chart.PositiveBrush = pos;
+            chart.PositiveFillBrush = posFill;
+            chart.NegativeBrush = neg;
+            chart.NegativeFillBrush = negFill;
+        }
+
+        foreach (SparklineChart chart in new[] { DashBatPctChart, BatPctChart })
+        {
+            chart.ChartBackground = bg;
+            chart.GridBrush = grid;
+            chart.StrokeBrush = pos;
+            chart.FillBrush = posFill;
+        }
+
+        Brush accent = (Brush)FindResource("PbAccentBrush");
+        Brush accentFill = (Brush)FindResource("PbAccentFillBrush");
+        DashCpuChart.ChartBackground = bg;
+        DashCpuChart.GridBrush = grid;
+        DashCpuChart.StrokeBrush = accent;
+        DashCpuChart.FillBrush = accentFill;
+
+        DashCpuWattsChart.ChartBackground = bg;
+        DashCpuWattsChart.GridBrush = grid;
+        DashCpuWattsChart.StrokeBrush = accent;
+        DashCpuWattsChart.FillBrush = accentFill;
+
+        DashRamChart.ChartBackground = bg;
+        DashRamChart.GridBrush = grid;
+        DashRamChart.StrokeBrush = (Brush)FindResource("PbRamBrush");
+        DashRamChart.FillBrush = (Brush)FindResource("PbRamFillBrush");
+
+        DashCpuTempChart.ChartBackground = bg;
+        DashCpuTempChart.GridBrush = grid;
+        DashCpuTempChart.StrokeBrush = (Brush)FindResource("PbThermalBrush");
+        DashCpuTempChart.FillBrush = (Brush)FindResource("PbThermalFillBrush");
+
+        DashGpuTempChart.ChartBackground = bg;
+        DashGpuTempChart.GridBrush = grid;
+        DashGpuTempChart.StrokeBrush = pos;
+        DashGpuTempChart.FillBrush = posFill;
+
+        DashFanChart.ChartBackground = bg;
+        DashFanChart.GridBrush = grid;
+        DashFanChart.StrokeBrush = (Brush)FindResource("PbFanBrush");
+        DashFanChart.FillBrush = (Brush)FindResource("PbFanFillBrush");
+    }
+
+    private void BuildProfilesPanel(bool level1, ProfileId active)
+    {
+        ProfilesListPanel.Children.Clear();
+        foreach (ProfilePolicy p in ProfileCatalog.DefaultPolicies.Values)
+        {
+            var card = new Border { Style = (Style)FindResource("PbCard"), Margin = new Thickness(0, 0, 0, 8), Padding = new Thickness(14, 10, 14, 10) };
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var stack = new StackPanel { Margin = new Thickness(0, 0, 16, 0) };
+            stack.Children.Add(new TextBlock { Text = p.DisplayName, FontSize = 13, FontWeight = FontWeights.SemiBold });
+            stack.Children.Add(new TextBlock { Text = p.Summary, FontSize = 11.5, Foreground = (Brush)FindResource("PbTextSecondary"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 2) });
+            stack.Children.Add(new TextBlock { Text = $"EPP {p.EppPercent} • Boost: {p.BoostMode} ({p.BoostPolicyPercent}) • PCIe ASPM: {p.PcieAspm}", FontSize = 10.5, Foreground = (Brush)FindResource("PbTextMuted") });
+
+            bool isActive = level1 && p.Id == active;
+            var btn = new Button
+            {
+                Content = isActive ? "Active" : "Apply",
+                Style = (Style)FindResource(isActive ? "PbAccentButton" : "PbButton"),
+                VerticalAlignment = VerticalAlignment.Center,
+                IsEnabled = level1,
+                Tag = p.Id,
+                MinWidth = 76,
+            };
+            btn.Click += (_, _) => _controller.SelectProfile(p.Id);
+            Grid.SetColumn(btn, 1);
+
+            grid.Children.Add(stack);
+            grid.Children.Add(btn);
+            card.Child = grid;
+            ProfilesListPanel.Children.Add(card);
+        }
+    }
+
+    private void BuildGpuAdaptersPanel(IReadOnlyList<GpuAdapterInfo> gpus)
+    {
+        GpuAdaptersPanel.Children.Clear();
+        foreach (GpuAdapterInfo g in gpus)
+        {
+            var sp = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
+            string liveHeadline = g.UtilizationPercent.HasValue
+                ? $"{g.Name}  •  {FormatGpuState(g.PowerState)} ({g.UtilizationPercent.Value:F0}%)"
+                : $"{g.Name}  •  {FormatGpuState(g.PowerState)}";
+            sp.Children.Add(new TextBlock { Text = liveHeadline, FontSize = 12.5, FontWeight = FontWeights.SemiBold });
+
+            string vramSeg = g.DedicatedVramUsedMb.HasValue
+                ? $" • VRAM {GpuActivityClassifier.FormatVramCompact(g.DedicatedVramUsedMb.Value, g.DedicatedVramTotalMb)}"
+                : "";
+            sp.Children.Add(new TextBlock
+            {
+                Text = $"Driver {g.DriverVersion}{vramSeg} • {(g.HasAttachedDisplay ? "Attached display: " + string.Join(", ", g.AttachedDisplays) : "No attached display detected")}",
+                FontSize = 11,
+                Foreground = (Brush)FindResource("PbTextSecondary"),
+                TextWrapping = TextWrapping.Wrap,
+            });
+
+            if (g.ActiveVramProcesses is { Count: > 0 })
+            {
+                sp.Children.Add(new TextBlock
+                {
+                    Text = $"Processes holding VRAM: {string.Join(", ", g.ActiveVramProcesses)}",
+                    FontSize = 11,
+                    Foreground = (Brush)FindResource("PbWarningBrush"),
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 2, 0, 0),
+                });
+            }
+
+            GpuAdaptersPanel.Children.Add(sp);
+        }
+    }
+
+    private void BuildGpuAppsPanel(IReadOnlyList<GpuPreferenceEntry> apps, bool canEdit)
+    {
+        GpuAppsListPanel.Children.Clear();
+        if (apps.Count == 0)
+        {
+            GpuAppsListPanel.Children.Add(new TextBlock { Text = "No known Win32 app preferences found yet.", FontSize = 11.5, Foreground = (Brush)FindResource("PbTextMuted") });
+            return;
+        }
+
+        var nameCounts = apps
+            .GroupBy(a => a.DisplayName, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+
+        foreach (GpuPreferenceEntry entry in apps)
+        {
+            var grid = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(182) });
+
+            string title = entry.DisplayName;
+            if (nameCounts.GetValueOrDefault(entry.DisplayName) > 1)
+            {
+                string? folder = System.IO.Path.GetFileName(System.IO.Path.GetDirectoryName(entry.ExecutablePath));
+                if (!string.IsNullOrWhiteSpace(folder))
+                {
+                    title += $" ({folder})";
+                }
+            }
+
+            var sp = new StackPanel { Margin = new Thickness(0, 0, 14, 0) };
+            sp.Children.Add(new TextBlock { Text = title + (entry.IsRecommendedIntegrated ? "  (iGPU recommended)" : ""), FontSize = 12, FontWeight = FontWeights.Medium, TextTrimming = TextTrimming.CharacterEllipsis });
+            sp.Children.Add(new TextBlock { Text = DiagnosticsRedactor.RedactPath(entry.ExecutablePath), FontSize = 10, Foreground = (Brush)FindResource("PbTextMuted"), TextTrimming = TextTrimming.CharacterEllipsis });
+
+            var cb = new ComboBox { Style = (Style)FindResource("PbComboBox"), IsEnabled = canEdit, VerticalAlignment = VerticalAlignment.Center };
+            cb.Items.Add(new ComboBoxItem { Content = "Let Windows decide", Tag = GpuPreferenceMode.LetWindowsDecide });
+            cb.Items.Add(new ComboBoxItem { Content = "Power saving (iGPU)", Tag = GpuPreferenceMode.PowerSavingIntegrated });
+            cb.Items.Add(new ComboBoxItem { Content = "High performance (dGPU)", Tag = GpuPreferenceMode.HighPerformanceDiscrete });
+            cb.SelectedIndex = (int)entry.Mode;
+            cb.SelectionChanged += (_, _) =>
+            {
+                if (_updatingUi || !canEdit || cb.SelectedItem is not ComboBoxItem sel || sel.Tag is not GpuPreferenceMode m) return;
+                _controller.SetGpuPreference(entry.ExecutablePath, m);
+            };
+            Grid.SetColumn(cb, 1);
+
+            grid.Children.Add(sp);
+            grid.Children.Add(cb);
+            GpuAppsListPanel.Children.Add(grid);
+        }
+    }
+
+    private void BuildBatteryDetailsPanel(BatterySnapshot b, CpuPowerSnapshot cpuPwr, ThermalFanSnapshot th)
+    {
+        BatteryDetailsPanel.Children.Clear();
+        AddKvRow(BatteryDetailsPanel, "Charge", b.ChargePercent.IsAvailable ? $"{b.ChargePercent.Value}%" : "Unknown");
+        string srcLabel = b.IsOnAcPower.IsAvailable
+            ? (b.IsOnAcPower.Value
+                ? (th.EcChargerWatts.IsAvailable ? $"AC Online ({th.EcChargerKind} {th.EcChargerWatts.Value} W negotiated)" : "AC Online")
+                : "Battery")
+            : "Unknown";
+        AddKvRow(BatteryDetailsPanel, "Power source", srcLabel);
+        AddKvRow(BatteryDetailsPanel, "Battery flow rate", FormatRateShort(b));
+        if (cpuPwr.PackageWatts.IsAvailable)
+        {
+            string cpuDetail = $"{cpuPwr.PackageWatts.Value:F1} W" +
+                (cpuPwr.CoresWatts.IsAvailable ? $" (Cores {cpuPwr.CoresWatts.Value:F1} W, iGPU {(cpuPwr.IntegratedGpuWatts.IsAvailable ? cpuPwr.IntegratedGpuWatts.Value.ToString("F1") : "?")} W)" : "");
+            AddKvRow(BatteryDetailsPanel, "Measured CPU package power", cpuDetail);
+
+            double? batW = b.SignedRateMw.IsAvailable ? b.SignedRateMw.Value / 1000.0 : null;
+            double? minIn = CpuPowerSnapshot.ComputeVerifiedMinChargerDrawWatts(
+                cpuPwr.PackageWatts.Value, batW, b.IsOnAcPower.IsAvailable ? b.IsOnAcPower.Value : null);
+            if (minIn.HasValue)
+            {
+                AddKvRow(BatteryDetailsPanel, "Verified min charger draw", $"≥ {minIn.Value:F1} W (CPU + battery charge; actual wall draw also includes display & board)");
+            }
+            else if (b.IsOnAcPower.IsAvailable && b.IsOnAcPower.Value && batW is < -0.5)
+            {
+                AddKvRow(BatteryDetailsPanel, "Charger delivery status", "Charger not covering full load — battery is actively discharging");
+            }
+        }
+        AddKvRow(BatteryDetailsPanel, "Voltage", b.VoltageMv.IsAvailable ? $"{b.VoltageMv.Value / 1000.0:F2} V ({b.VoltageMv.Value} mV)" : "Unknown");
+        AddKvRow(BatteryDetailsPanel, "Current / Full / Design", $"{(b.CurrentCapacityMwh.IsAvailable ? b.CurrentCapacityMwh.Value.ToString() : "?")} / {(b.FullChargeCapacityMwh.IsAvailable ? b.FullChargeCapacityMwh.Value.ToString() : "?")} / {(b.DesignCapacityMwh.IsAvailable ? b.DesignCapacityMwh.Value.ToString() : "?")} mWh");
+        AddKvRow(BatteryDetailsPanel, "Estimated battery health", b.HealthPercent.IsAvailable ? $"{b.HealthPercent.Value:F1}% (battery-reported estimate)" : "Unknown");
+        if (b.EstimatedRuntimeMinutes.IsAvailable)
+        {
+            int mins = b.EstimatedRuntimeMinutes.Value;
+            AddKvRow(BatteryDetailsPanel, "Estimated time remaining", $"{mins / 60}h {mins % 60}m");
+        }
+    }
+
+    private void BuildCapabilitiesPanel(IReadOnlyList<CapabilityEntry> caps)
+    {
+        CapabilitiesPanel.Children.Clear();
+        foreach (CapabilityEntry c in caps)
+        {
+            var sp = new StackPanel { Margin = new Thickness(0, 0, 0, 7) };
+            sp.Children.Add(new TextBlock { Text = $"{c.Name}  —  {c.State}", FontSize = 12, FontWeight = FontWeights.SemiBold });
+            sp.Children.Add(new TextBlock { Text = c.Reason, FontSize = 11, Foreground = (Brush)FindResource("PbTextSecondary"), TextWrapping = TextWrapping.Wrap });
+            CapabilitiesPanel.Children.Add(sp);
+        }
+    }
+
+    private void BuildConflictsPanel(IReadOnlyList<ConflictEntry> conflicts)
+    {
+        ConflictsPanel.Children.Clear();
+        if (conflicts.Count == 0)
+        {
+            ConflictsPanel.Children.Add(new TextBlock { Text = "No competing controllers or Razer services detected.", FontSize = 11.5, Foreground = (Brush)FindResource("PbTextSecondary") });
+            return;
+        }
+        foreach (ConflictEntry c in conflicts)
+        {
+            var sp = new StackPanel { Margin = new Thickness(0, 0, 0, 5) };
+            sp.Children.Add(new TextBlock { Text = $"{c.Name} ({c.Kind})", FontSize = 11.5, FontWeight = FontWeights.Medium });
+            sp.Children.Add(new TextBlock { Text = c.Impact, FontSize = 10.5, Foreground = (Brush)FindResource("PbTextMuted"), TextWrapping = TextWrapping.Wrap });
+            ConflictsPanel.Children.Add(sp);
+        }
+    }
+
+    private void AddKvRow(StackPanel parent, string label, string value)
+    {
+        var g = new Grid { Margin = new Thickness(0, 0, 0, 6) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(200) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        g.Children.Add(new TextBlock { Text = label, FontSize = 12, Foreground = (Brush)FindResource("PbTextMuted") });
+        var v = new TextBlock { Text = value, FontSize = 12, TextWrapping = TextWrapping.Wrap };
+        Grid.SetColumn(v, 1);
+        g.Children.Add(v);
+        parent.Children.Add(g);
+    }
+
+    private static bool HasOpenComboBox(Panel panel)
+    {
+        foreach (UIElement child in panel.Children)
+        {
+            if (child is ComboBox cb && cb.IsDropDownOpen) return true;
+            if (child is Panel p && HasOpenComboBox(p)) return true;
+        }
+        return false;
+    }
+
+    private static string FormatGpuState(GpuPowerState state) => state switch
+    {
+        GpuPowerState.SleepingD3 => "Sleeping (D3)",
+        GpuPowerState.AwakeD0Idle => "Awake (D0)",
+        GpuPowerState.AwakeD0Active => "Active (D0)",
+        GpuPowerState.DisplayRequired => "External Display",
+        _ => "Unknown",
+    };
+
+    private static string FormatSignedW(double w) =>
+        Math.Abs(w) < 0.05 ? "0.0 W" : w > 0 ? $"+{w:F1} W" : $"{w:F1} W";
+
+    private static string FormatRateShort(BatterySnapshot b)
+    {
+        if (!b.SignedRateMw.IsAvailable)
+        {
+            return b.IsOnAcPower.IsAvailable && b.IsOnAcPower.Value ? "AC online (rate unknown)" : "Unknown";
+        }
+        double w = b.SignedRateMw.Value / 1000.0;
+        if (Math.Abs(w) < 0.05) return "0.0 W (idle / held at limit)";
+        return w > 0 ? $"▲ +{w:F1} W charging" : $"▼ {w:F1} W discharging";
+    }
+
+    private void OnRefreshClick(object sender, RoutedEventArgs e) => _controller.RefreshFullInventory();
+
+    private void OnLevel1ToggleClick(object sender, RoutedEventArgs e)
+    {
+        if (_updatingUi) return;
+        _controller.SetAccessLevel(PwLevel1Toggle.IsChecked == true ? AccessLevel.Level1WindowsSafe : AccessLevel.Level0Monitoring);
+    }
+
+    private void OnStrategyChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingUi || PwStrategyCombo.SelectedItem is not ComboBoxItem item) return;
+        if (Enum.TryParse(item.Tag?.ToString(), out PowerControlStrategy s))
+        {
+            _controller.SetPowerStrategy(s);
+        }
+    }
+
+    private void OnAutoHzClick(object sender, RoutedEventArgs e)
+    {
+        if (_updatingUi) return;
+        _controller.SetAutoRefreshRate(PwAutoHzToggle.IsChecked == true);
+    }
+
+    private void OnAllowRegGpuClick(object sender, RoutedEventArgs e)
+    {
+        if (_updatingUi) return;
+        _controller.SetAllowRegistryGpuPrefs(GpuAllowRegToggle.IsChecked == true);
+    }
+
+    private void OnEcSensorsToggleClick(object sender, RoutedEventArgs e)
+    {
+        if (_updatingUi) return;
+        _controller.SetEnableReadOnlyEcSensors(SetEcSensorsToggle.IsChecked == true);
+    }
+
+    private void OnNotifyToggleClick(object sender, RoutedEventArgs e)
+    {
+        if (_updatingUi) return;
+        _controller.SetNotifyOnChange(SetNotifyToggle.IsChecked == true);
+    }
+
+    private void OnRestoreOnExitClick(object sender, RoutedEventArgs e)
+    {
+        if (_updatingUi) return;
+        _controller.SetRestoreOnExit(SetRestoreOnExitToggle.IsChecked == true);
+    }
+
+    private void OnStartupClick(object sender, RoutedEventArgs e)
+    {
+        if (_updatingUi) return;
+        _controller.SetStartWithWindows(SetStartupToggle.IsChecked == true);
+    }
+
+    private void OnPersistLogsClick(object sender, RoutedEventArgs e)
+    {
+        if (_updatingUi) return;
+        _controller.SetPersistDiagnosticLogs(SetPersistLogsToggle.IsChecked == true);
+    }
+
+    private void OnOpenWinGraphicsClick(object sender, RoutedEventArgs e) => _controller.OpenWindowsGraphicsSettings();
+    private void OnOptimizeEverydayGpuClick(object sender, RoutedEventArgs e) => _controller.OptimizeEverydayGpuApps();
+    private void OnApproveFpClick(object sender, RoutedEventArgs e) => _controller.ApproveCurrentFingerprint();
+    private void OnRestoreClick(object sender, RoutedEventArgs e) => _controller.RestoreOemSettings();
+    private void OnOpenLogsFolderClick(object sender, RoutedEventArgs e) => _controller.OpenLogsFolder();
+    private void OnCheckReleasesClick(object sender, RoutedEventArgs e) => _controller.OpenReleasesPage();
+    private void OnExportDiagnosticsClick(object sender, RoutedEventArgs e) => _controller.ExportRedactedDiagnosticsToFile();
+}

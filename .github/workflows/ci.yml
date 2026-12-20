@@ -1,0 +1,51 @@
+name: CI — Build, Safety Audit & Tests
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-audit:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 LTS SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Static Safety & Zero-Dependency Audit
+        shell: pwsh
+        run: |
+          $pkgs = @(Get-ChildItem src -Recurse -Filter *.csproj | Select-String -Pattern 'PackageReference')
+          if ($pkgs.Count -gt 0) { Write-Error "Third-party PackageReference found in src/: $pkgs"; exit 1 }
+
+          $unsafe = @(Get-ChildItem . -Recurse -Include *.csproj,*.props | Select-String -Pattern 'AllowUnsafeBlocks.*true')
+          if ($unsafe.Count -gt 0) { Write-Error "AllowUnsafeBlocks=true is prohibited: $unsafe"; exit 1 }
+
+          $elev = @(Get-ChildItem src -Recurse -Filter *.manifest | Select-String -Pattern 'requireAdministrator|highestAvailable')
+          if ($elev.Count -gt 0) { Write-Error "Elevated manifest is prohibited in v1: $elev"; exit 1 }
+
+          foreach ($s in @('scripts/Install-PowerTray.ps1', 'scripts/Uninstall-PowerTray.ps1')) {
+            $tokens = $null; $errs = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $s).Path, [ref]$tokens, [ref]$errs)
+            if ($errs.Count -gt 0) { Write-Error "PowerShell syntax error in ${s}: $errs"; exit 1 }
+          }
+
+          Write-Host "Static safety audit PASSED (0 NuGet deps, 0 unsafe blocks, asInvoker standard-user, valid PS scripts)."
+
+      - name: Build Release (.NET 8 LTS, Warnings as Errors)
+        run: dotnet build PowerTray.sln -c Release -p:PowerTrayBaseTfm=net8.0
+
+      - name: Run Automated Test Suite (85 tests)
+        run: dotnet exec tests/PowerTray.Tests/bin/Release/net8.0/PowerTray.Tests.dll
+
+      - name: Smoke-test CLI
+        shell: pwsh
+        run: |
+          & src/PowerTray.Cli/bin/Release/net8.0-windows/PowerTray.Cli.exe --version
+          & src/PowerTray.Cli/bin/Release/net8.0-windows/PowerTray.Cli.exe profiles list

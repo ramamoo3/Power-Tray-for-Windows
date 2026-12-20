@@ -1,0 +1,23 @@
+Power Tray for Windows — Notice & Provenance
+Copyright (c) 2026 Vigneshwer Ramamoorthi and Power Tray for Windows Contributors
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Power Tray for Windows is an original, clean-room, zero-third-party-dependency
+C# / .NET Windows user-mode application.
+
+External NuGet dependencies: NONE.
+External kernel drivers: NONE.
+Bundled proprietary libraries: NONE.
+
+Architectural, protocol-research, and UX attributions (clean-room implementation;
+no GPL code copied):
+- G-Helper (seerge/g-helper): compact system-tray flyout UX inspiration.
+- Microsoft PowerToys & Twinkle Tray: native Windows 11 visual design philosophy.
+- sqmagellan/razer-ctl (MIT License, Copyright (c) 2024 Tarek Dakhran,
+  Copyright (c) 2026 sqmagellan): documented read-only Razer Blade 16 (2023,
+  PID 0x029F) HID GET packet layout, CRC XOR checksum range, and response byte
+  formats (0x0084, 0x0d82, 0x0d85, 0x0d88, 0x078c) independently implemented in C#.
+- CPUnity/CPUnity-R-Helper: hardware capability research reference.
+- Microsoft Win32 Power Management, Battery Class, Display Configuration, SetupAPI,
+  Configuration Manager, WDDM D3DKMT, PDH Energy Meter/GPU Counters, and Desktop
+  Window Manager public documentation.

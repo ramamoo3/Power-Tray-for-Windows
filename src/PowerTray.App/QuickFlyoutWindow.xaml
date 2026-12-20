@@ -1,0 +1,293 @@
+<Window x:Class="PowerTray.App.QuickFlyoutWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:PowerTray.App"
+        Title="Power Tray for Windows"
+        Icon="pack://application:,,,/Assets/powertray-logo.png"
+        Width="416"
+        SizeToContent="Height"
+        WindowStyle="None"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        Topmost="True"
+        Background="{DynamicResource PbWindowBg}"
+        Foreground="{DynamicResource PbTextPrimary}"
+        FontFamily="{StaticResource PbFont}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+    <Border BorderBrush="{DynamicResource PbBorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14">
+        <StackPanel>
+            <!-- Header -->
+            <Grid Margin="0,0,0,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Image Source="pack://application:,,,/Assets/powertray-logo.png"
+                           Width="18"
+                           Height="18"
+                           VerticalAlignment="Center"
+                           Margin="0,0,7,0"
+                           RenderOptions.BitmapScalingMode="HighQuality"/>
+                    <TextBlock Text="Power Tray" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    <Border Margin="8,0,0,0"
+                            Padding="7,2"
+                            CornerRadius="10"
+                            Background="{DynamicResource PbControlBg}"
+                            BorderBrush="{DynamicResource PbBorderBrush}"
+                            BorderThickness="1"
+                            VerticalAlignment="Center">
+                        <TextBlock x:Name="StatusBadgeText" Text="Monitoring" FontSize="10.5" Foreground="{DynamicResource PbTextSecondary}"/>
+                    </Border>
+                </StackPanel>
+                <Button Grid.Column="1" Style="{StaticResource PbIconButton}" Content="&#xE713;" ToolTip="Open Full Analytics &amp; Settings" Click="OnOpenDashboardClick"/>
+                <Button Grid.Column="2" Style="{StaticResource PbIconButton}" Content="&#xE8BB;" ToolTip="Hide to Tray" Click="OnCloseClick"/>
+            </Grid>
+
+            <!-- Live Power Flow Hero Card (Signed +W Green / -W Red + Live Sparkline) -->
+            <Border Style="{StaticResource PbCard}" Padding="12,10" Margin="0,0,0,8">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="12"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" VerticalAlignment="Center" MinWidth="136">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="Power Flow" FontSize="11" Foreground="{DynamicResource PbTextMuted}"/>
+                            <TextBlock x:Name="BatteryPctInline" Text=" • --%" FontSize="11" Foreground="{DynamicResource PbTextSecondary}"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                            <TextBlock x:Name="PowerArrowText" Text="●" FontSize="14" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                            <TextBlock x:Name="PowerWattsText" Text="-- W" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <TextBlock x:Name="PowerSubText" Text="Reading..." FontSize="10.5" Foreground="{DynamicResource PbTextSecondary}" Margin="0,1,0,0" MaxWidth="156" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+
+                    <Border Grid.Column="2"
+                            CornerRadius="4"
+                            BorderBrush="{DynamicResource PbDividerBrush}"
+                            BorderThickness="1"
+                            Background="{DynamicResource PbChartBg}"
+                            Height="52">
+                        <local:SparklineChart x:Name="FlyoutPowerChart" IsSignedPower="True" ShowGrid="True"/>
+                    </Border>
+                </Grid>
+            </Border>
+
+            <!-- Mini Task-Manager Live Graphs: CPU + RAM -->
+            <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="8"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- CPU Sparkline Tile -->
+                <Border Grid.Column="0" Style="{StaticResource PbCard}" Padding="10,8">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,5">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="CPU" FontSize="11" Foreground="{DynamicResource PbTextMuted}" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="CpuWattsInline" Text="" FontSize="10.5" Foreground="{DynamicResource PbAccentBrush}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                <TextBlock x:Name="CpuPctText" Text="--%" FontSize="12" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="CpuGhzText" Text=" • -- GHz" FontSize="11" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Grid>
+                        <Border CornerRadius="4" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="34">
+                            <local:SparklineChart x:Name="FlyoutCpuChart" MinValue="0" MaxValue="100" ShowGrid="True"/>
+                        </Border>
+                    </StackPanel>
+                </Border>
+
+                <!-- RAM Sparkline Tile -->
+                <Border Grid.Column="2" Style="{StaticResource PbCard}" Padding="10,8">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,5">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="Memory" FontSize="11" Foreground="{DynamicResource PbTextMuted}" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Column="1" x:Name="RamText" Text="-- / -- GB" FontSize="11.5" FontWeight="SemiBold"/>
+                        </Grid>
+                        <Border CornerRadius="4" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="34">
+                            <local:SparklineChart x:Name="FlyoutRamChart" MinValue="0" MaxValue="100" ShowGrid="True"/>
+                        </Border>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- Compact GPU & Display Status Pills -->
+            <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="8"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <Border x:Name="GpuPillCard" Grid.Column="0" Style="{StaticResource PbCard}" Padding="10,7" Cursor="Hand" MouseLeftButtonUp="OnOpenGpuCardClick">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Ellipse x:Name="GpuStatusDot" Width="8" Height="8" Fill="{DynamicResource PbTextMuted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock x:Name="GpuPillTitle" Text="Discrete GPU" FontSize="10.5" Foreground="{DynamicResource PbTextMuted}" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="GpuStateText" Text="Unknown" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <Border Grid.Column="2" Style="{StaticResource PbCard}" Padding="10,7">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE7F4;" FontSize="13" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock Text="Display" FontSize="10.5" Foreground="{DynamicResource PbTextMuted}"/>
+                            <TextBlock x:Name="DisplayHzText" Text="-- Hz" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- Compact Read-Only Thermals & Fans Pills (click to open live graphs) -->
+            <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="8"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" Style="{StaticResource PbCard}" Padding="10,7" Cursor="Hand" ToolTip="Open live temperature graphs" MouseLeftButtonUp="OnOpenThermalsClick">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE9CA;" FontSize="13" Foreground="{DynamicResource PbThermalBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock Text="Thermals (Read-Only)" FontSize="10.5" Foreground="{DynamicResource PbTextMuted}"/>
+                            <TextBlock x:Name="ThermalPillText" Text="-- °C" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+
+                <Border Grid.Column="2" Style="{StaticResource PbCard}" Padding="10,7" Cursor="Hand" ToolTip="Open live fan tachometer graphs" MouseLeftButtonUp="OnOpenThermalsClick">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE9D9;" FontSize="13" Foreground="{DynamicResource PbFanBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock x:Name="FanPillLabel" Text="Fans (Read-Only)" FontSize="10.5" Foreground="{DynamicResource PbTextMuted}"/>
+                            <TextBlock x:Name="FanPillText" Text="-- RPM" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- Operating Mode Selector -->
+            <Border Style="{StaticResource PbCard}" Padding="10,9" Margin="0,0,0,8">
+                <StackPanel>
+                    <Grid Margin="0,0,0,7">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="Mode" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="Adaptive" FontSize="11" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                            <CheckBox x:Name="AdaptiveToggle" Style="{StaticResource PbToggleSwitch}" Click="OnAdaptiveToggleClick"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <UniformGrid Columns="5">
+                        <Button x:Name="BtnEco" Style="{StaticResource PbButton}" Content="Eco" ToolTip="Best battery life • High efficiency, boost off" Padding="4,6" Margin="0,0,3,0" Click="OnModeClick" Tag="Eco"/>
+                        <Button x:Name="BtnPortable" Style="{StaticResource PbButton}" Content="Portable" ToolTip="100W USB-C productivity • Efficient boost, no frequency cap" Padding="4,6" Margin="1.5,0,1.5,0" Click="OnModeClick" Tag="Portable"/>
+                        <Button x:Name="BtnBalanced" Style="{StaticResource PbButton}" Content="Balanced" ToolTip="Snappy everyday performance • Efficient boost" Padding="4,6" Margin="1.5,0,1.5,0" Click="OnModeClick" Tag="Balanced"/>
+                        <Button x:Name="BtnCompute" Style="{StaticResource PbButton}" Content="Compute" ToolTip="Local AI &amp; heavy compute (full-power AC adapter)" Padding="4,6" Margin="1.5,0,1.5,0" Click="OnModeClick" Tag="Compute"/>
+                        <Button x:Name="BtnPerformance" Style="{StaticResource PbButton}" Content="Perf" ToolTip="Full OEM responsiveness (full-power AC adapter)" Padding="4,6" Margin="3,0,0,0" Click="OnModeClick" Tag="Performance"/>
+                    </UniformGrid>
+                </StackPanel>
+            </Border>
+
+            <!-- Minimal Controls Card (Zero Defensive Clutter) -->
+            <Border Style="{StaticResource PbCard}" Padding="12,9" Margin="0,0,0,8">
+                <StackPanel>
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="Power Control" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <CheckBox x:Name="Level1Toggle" Grid.Column="1" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center" Click="OnLevel1ToggleClick"/>
+                    </Grid>
+
+                    <Rectangle Height="1" Fill="{DynamicResource PbDividerBrush}" Margin="0,0,0,8"/>
+
+                    <Grid Margin="0,0,0,7">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="168"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="Charger" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource PbTextSecondary}"/>
+                        <ComboBox x:Name="AdapterCombo" Grid.Column="1" Style="{StaticResource PbComboBox}" SelectionChanged="OnAdapterChanged">
+                            <ComboBoxItem Content="Auto (Detect)" Tag="AutoUnknown"/>
+                            <ComboBoxItem Content="100W USB-C PD" Tag="UsbPd100W"/>
+                            <ComboBoxItem Content="&lt;100W USB-C" Tag="UsbPdLower"/>
+                            <ComboBoxItem Content="OEM Full-Power AC" Tag="Oem330W"/>
+                        </ComboBox>
+                    </Grid>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="168"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="Refresh Rate" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource PbTextSecondary}"/>
+                        <ComboBox x:Name="RefreshCombo" Grid.Column="1" Style="{StaticResource PbComboBox}" SelectionChanged="OnRefreshChanged"/>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- Compact Live Feedback / Warning Pill -->
+            <Border x:Name="NoticeBanner"
+                    Visibility="Collapsed"
+                    Background="{DynamicResource PbAccentSubtleBg}"
+                    BorderBrush="{DynamicResource PbBorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="6"
+                    Padding="10,6"
+                    Margin="0,0,0,8">
+                <TextBlock x:Name="NoticeText" FontSize="11" Foreground="{DynamicResource PbTextPrimary}" TextWrapping="Wrap"/>
+            </Border>
+
+            <!-- Footer -->
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Button Grid.Column="0" Style="{StaticResource PbButton}" Content="Analytics" Margin="0,0,4,0" Click="OnOpenDashboardClick"/>
+                <Button Grid.Column="1" Style="{StaticResource PbButton}" Content="GPU &amp; Apps" Margin="2,0,2,0" Click="OnOpenGpuClick"/>
+                <Button Grid.Column="2" Style="{StaticResource PbButton}" Content="Restore" Margin="4,0,0,0" Click="OnRestoreClick"/>
+            </Grid>
+        </StackPanel>
+    </Border>
+</Window>

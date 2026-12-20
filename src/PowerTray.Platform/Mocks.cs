@@ -1,0 +1,303 @@
+using PowerTray.Core;
+
+namespace PowerTray.Platform;
+
+/// <summary>
+/// Deterministic in-memory fake platform for unit, SafeCore invariant,
+/// simulation, and telemetry-replay testing. Never touches the host OS.
+/// </summary>
+public sealed class MockClock : IClock
+{
+    public DateTimeOffset UtcNow { get; set; } = new(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+    public void Advance(TimeSpan delta) => UtcNow += delta;
+}
+
+public sealed class MockSystemInfoReader : ISystemInfoReader
+{
+    public HardwareFingerprint Fingerprint { get; set; } = new(
+        "Razer", "Blade 16 - RZ09-0483", "SO690", "2.02", "13th Gen Intel(R) Core(TM) i9-13950HX", 26300);
+    public CpuTopologyInfo Topology { get; set; } = new(32, 24, 2, 8, 16, true);
+    public List<RazerDeviceInfo> RazerDevices { get; set; } = new()
+    {
+        new("USB\\VID_1532&PID_029F", "1532", "029F", "Razer Blade 16 Internal HID"),
+    };
+    public bool Elevated { get; set; }
+
+    public HardwareFingerprint ReadFingerprint() => Fingerprint;
+    public CpuTopologyInfo ReadCpuTopology() => Topology;
+    public IReadOnlyList<RazerDeviceInfo> ReadRazerUsbDevices() => RazerDevices;
+    public string ReadBiosReleaseDate() => "09/19/2023";
+    public string ReadWindowsDisplayVersion() => "26H2";
+    public bool IsProcessElevated() => Elevated;
+}
+
+public sealed class MockBatteryReader : IBatteryReader
+{
+    public BatterySnapshot Snapshot { get; set; } = new(
+        IsOnAcPower: Measurement<bool>.Ok(true, "Mock", MeasurementQuality.OperatingSystemReported),
+        ChargePercent: Measurement<int>.Ok(78, "Mock", MeasurementQuality.OperatingSystemReported, "%"),
+        VoltageMv: Measurement<int>.Ok(16400, "Mock", MeasurementQuality.OperatingSystemReported, "mV"),
+        SignedRateMw: Measurement<long>.Ok(12000, "Mock", MeasurementQuality.OperatingSystemReported, "mW"),
+        CurrentCapacityMwh: Measurement<uint>.Ok(71000, "Mock", MeasurementQuality.OperatingSystemReported, "mWh"),
+        FullChargeCapacityMwh: Measurement<uint>.Ok(91000, "Mock", MeasurementQuality.OperatingSystemReported, "mWh"),
+        DesignCapacityMwh: Measurement<uint>.Ok(95000, "Mock", MeasurementQuality.OperatingSystemReported, "mWh"),
+        HealthPercent: Measurement<double>.Ok(95.8, "Mock", MeasurementQuality.Estimated, "%"),
+        EstimatedRuntimeMinutes: Measurement<int>.Unavailable("Mock", "min"),
+        IsCharging: true,
+        IsDischarging: false,
+        IsCritical: false,
+        IsBatteryPresent: true,
+        IsRelativeUnits: false);
+
+    public BatterySnapshot ReadBattery() => Snapshot;
+}
+
+public sealed class MockThermalFanReader : IThermalFanReader
+{
+    public ThermalFanSnapshot Snapshot { get; set; } = new(
+        CpuTempC: Measurement<int>.Ok(54, "Razer EC (CPU-side)", MeasurementQuality.FirmwareReported, "°C"),
+        GpuTempC: Measurement<int>.Ok(44, "Razer EC (GPU)", MeasurementQuality.FirmwareReported, "°C"),
+        Fan1Rpm: Measurement<int>.Ok(2000, "Razer EC Tach (Fan 1)", MeasurementQuality.FirmwareReported, "RPM"),
+        Fan2Rpm: Measurement<int>.Ok(1800, "Razer EC Tach (Fan 2)", MeasurementQuality.FirmwareReported, "RPM"),
+        EcFanMode: Measurement<string>.Ok("Auto", "Razer EC", MeasurementQuality.FirmwareReported),
+        EcPerfMode: Measurement<string>.Ok("Balanced", "Razer EC", MeasurementQuality.FirmwareReported),
+        EcChargerWatts: Measurement<int>.Ok(100, "Razer EC", MeasurementQuality.FirmwareReported, "W"),
+        EcChargerKind: "usb-c",
+        StatusNote: "Mock read-only EC sensors active.");
+
+    public ThermalFanSnapshot ReadThermalAndFans(bool allowEcHid) =>
+        allowEcHid ? Snapshot : ThermalFanSnapshot.Empty("Read-only EC sensors disabled.");
+
+    public void Dispose() { }
+}
+
+public sealed class MockPowerBackend : IPowerBackend
+{
+    public Guid OriginalSchemeGuid { get; } = WindowsPowerGuids.BalancedScheme;
+    public Guid ManagedSchemeGuid { get; } = new("11111111-2222-3333-4444-555555555555");
+    public Guid ActiveSchemeGuid { get; set; } = WindowsPowerGuids.BalancedScheme;
+    public bool HasManagedScheme { get; set; }
+    public bool FailNextWrite { get; set; }
+    public bool FailVerify { get; set; }
+    public int WriteCount { get; private set; }
+    public ProfilePolicy? LastAppliedPolicy { get; private set; }
+    public ProfilePolicy? LastAppliedDcPolicy { get; private set; }
+    public WindowsPowerModeOverlay? AcOverlay { get; set; } = WindowsPowerModeOverlay.Balanced;
+    public WindowsPowerModeOverlay? DcOverlay { get; set; } = WindowsPowerModeOverlay.Balanced;
+
+    public IReadOnlyList<PowerSchemeInfo> ListSchemes()
+    {
+        var list = new List<PowerSchemeInfo>
+        {
+            new(OriginalSchemeGuid, "Balanced", ActiveSchemeGuid == OriginalSchemeGuid, false),
+        };
+        if (HasManagedScheme)
+        {
+            list.Add(new(ManagedSchemeGuid, ProfileCatalog.ManagedSchemeName, ActiveSchemeGuid == ManagedSchemeGuid, true));
+        }
+        return list;
+    }
+
+    public PowerPlanSettingsSnapshot? ReadActiveSchemeSettings() => ReadSchemeSettings(ActiveSchemeGuid);
+
+    public PowerPlanSettingsSnapshot? ReadSchemeSettings(Guid schemeGuid)
+    {
+        bool isManaged = schemeGuid == ManagedSchemeGuid && LastAppliedPolicy is not null;
+        return new PowerPlanSettingsSnapshot(
+            schemeGuid,
+            isManaged ? ProfileCatalog.ManagedSchemeName : "Balanced",
+            isManaged ? LastAppliedPolicy!.EppPercent : new WindowsPercent(50),
+            isManaged ? (LastAppliedDcPolicy ?? LastAppliedPolicy)!.EppPercent : new WindowsPercent(60),
+            isManaged ? LastAppliedPolicy!.EppClass1Percent : new WindowsPercent(50),
+            isManaged ? (LastAppliedDcPolicy ?? LastAppliedPolicy)!.EppClass1Percent : new WindowsPercent(60),
+            isManaged ? LastAppliedPolicy!.BoostMode : CpuBoostMode.Aggressive,
+            isManaged ? (LastAppliedDcPolicy ?? LastAppliedPolicy)!.BoostMode : CpuBoostMode.EfficientEnabled,
+            new WindowsPercent(5),
+            new WindowsPercent(5),
+            new WindowsPercent(100),
+            new WindowsPercent(100),
+            isManaged ? LastAppliedPolicy!.PcieAspm : PcieAspmMode.ModeratePowerSavings,
+            isManaged ? (LastAppliedDcPolicy ?? LastAppliedPolicy)!.PcieAspm : PcieAspmMode.MaximumPowerSavings,
+            AcOverlay,
+            DcOverlay,
+            isManaged ? LastAppliedPolicy!.BoostPolicyPercent : new WindowsPercent(60),
+            isManaged ? (LastAppliedDcPolicy ?? LastAppliedPolicy)!.BoostPolicyPercent : new WindowsPercent(40));
+    }
+
+    public bool TryGetOrCreateManagedScheme(Guid baseSchemeGuid, out Guid managedSchemeGuid, out string error)
+    {
+        if (FailNextWrite)
+        {
+            managedSchemeGuid = Guid.Empty;
+            error = "Simulated duplicate failure.";
+            return false;
+        }
+        HasManagedScheme = true;
+        managedSchemeGuid = ManagedSchemeGuid;
+        error = string.Empty;
+        return true;
+    }
+
+    public bool TryApplyPolicyToScheme(Guid schemeGuid, ProfilePolicy policy, out string error, ProfilePolicy? dcPolicy = null)
+    {
+        if (FailNextWrite)
+        {
+            error = "Simulated policy write failure.";
+            return false;
+        }
+        WriteCount++;
+        LastAppliedPolicy = policy;
+        LastAppliedDcPolicy = dcPolicy ?? policy;
+        error = string.Empty;
+        return true;
+    }
+
+    public bool TryActivateScheme(Guid schemeGuid, out string error)
+    {
+        if (FailNextWrite)
+        {
+            error = "Simulated activate failure.";
+            return false;
+        }
+        ActiveSchemeGuid = schemeGuid;
+        error = string.Empty;
+        return true;
+    }
+
+    public bool TrySetPowerModeOverlays(WindowsPowerModeOverlay acOverlay, WindowsPowerModeOverlay dcOverlay, out string error)
+    {
+        if (FailNextWrite)
+        {
+            error = "Simulated overlay write failure.";
+            return false;
+        }
+        WriteCount++;
+        AcOverlay = acOverlay;
+        DcOverlay = dcOverlay;
+        error = string.Empty;
+        return true;
+    }
+
+    public bool TryReadPowerModeOverlays(out WindowsPowerModeOverlay? acOverlay, out WindowsPowerModeOverlay? dcOverlay)
+    {
+        acOverlay = AcOverlay;
+        dcOverlay = DcOverlay;
+        return true;
+    }
+
+    public bool VerifyPolicyApplied(Guid schemeGuid, ProfilePolicy expectedPolicy, out string details, ProfilePolicy? expectedDcPolicy = null)
+    {
+        if (FailVerify)
+        {
+            details = "Simulated read-back mismatch.";
+            return false;
+        }
+        ProfilePolicy dcExpected = expectedDcPolicy ?? expectedPolicy;
+        bool ok = LastAppliedPolicy == expectedPolicy && (LastAppliedDcPolicy ?? LastAppliedPolicy) == dcExpected;
+        details = ok ? "Verified by read-back." : "Policy mismatch.";
+        return ok;
+    }
+}
+
+public sealed class MockDisplayBackend : IDisplayBackend
+{
+    public int CurrentHz { get; set; } = 240;
+    public int[] SupportedHz { get; set; } = { 60, 120, 240 };
+    public bool FailSet { get; set; }
+    public int ChangeCount { get; private set; }
+
+    public IReadOnlyList<DisplayModeInfo> GetCurrentModes() => new[] { GetPrimaryCurrentMode()! };
+
+    public IReadOnlyList<DisplayModeInfo> GetPrimaryAvailableModes() =>
+        SupportedHz.Select(hz => new DisplayModeInfo(@"\\.\DISPLAY1", 2560, 1600, 32, hz, true, hz == CurrentHz)).ToList();
+
+    public DisplayModeInfo? GetPrimaryCurrentMode() =>
+        new(@"\\.\DISPLAY1", 2560, 1600, 32, CurrentHz, true, true);
+
+    public bool TryValidateRefreshRate(int refreshHz, out string error)
+    {
+        if (SupportedHz.Contains(refreshHz))
+        {
+            error = string.Empty;
+            return true;
+        }
+        error = $"Refresh rate {refreshHz} Hz is not supported.";
+        return false;
+    }
+
+    public bool TrySetRefreshRate(int refreshHz, out string error)
+    {
+        if (FailSet || !SupportedHz.Contains(refreshHz))
+        {
+            error = "Simulated display switch rejection.";
+            return false;
+        }
+        CurrentHz = refreshHz;
+        ChangeCount++;
+        error = string.Empty;
+        return true;
+    }
+}
+
+public sealed class MockGpuPreferenceStore : IGpuPreferenceStore
+{
+    public Dictionary<string, string> RawEntries { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public int WriteCount { get; private set; }
+    public bool OpenedSettings { get; private set; }
+
+    public IReadOnlyList<GpuPreferenceEntry> ReadKnownPreferences() =>
+        RawEntries.Select(kv => new GpuPreferenceEntry(kv.Key, Path.GetFileNameWithoutExtension(kv.Key), Parse(kv.Value), true, true)).ToList();
+
+    public GpuPreferenceMode ReadPreference(string executablePath) =>
+        RawEntries.TryGetValue(executablePath, out string? raw) ? Parse(raw) : GpuPreferenceMode.LetWindowsDecide;
+
+    public string? ReadRawPreferenceValue(string executablePath) =>
+        RawEntries.TryGetValue(executablePath, out string? raw) ? raw : null;
+
+    public bool TrySetPreference(string executablePath, GpuPreferenceMode mode, out string error)
+    {
+        string existing = RawEntries.TryGetValue(executablePath, out string? raw) ? raw : string.Empty;
+        var parts = existing
+            .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(p => !p.StartsWith("GpuPreference=", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        parts.Insert(0, $"GpuPreference={(int)mode}");
+        RawEntries[executablePath] = string.Join(";", parts) + ";";
+        WriteCount++;
+        error = string.Empty;
+        return true;
+    }
+
+    public bool TrySetRawPreferenceValue(string executablePath, string? rawValue, out string error)
+    {
+        if (rawValue is null)
+        {
+            RawEntries.Remove(executablePath);
+        }
+        else
+        {
+            RawEntries[executablePath] = rawValue;
+        }
+        WriteCount++;
+        error = string.Empty;
+        return true;
+    }
+
+    public bool TryRemovePreference(string executablePath, out string error)
+    {
+        RawEntries.Remove(executablePath);
+        WriteCount++;
+        error = string.Empty;
+        return true;
+    }
+
+    public void OpenWindowsGraphicsSettings() => OpenedSettings = true;
+
+    private static GpuPreferenceMode Parse(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return GpuPreferenceMode.LetWindowsDecide;
+        if (raw.Contains("GpuPreference=1", StringComparison.OrdinalIgnoreCase)) return GpuPreferenceMode.PowerSavingIntegrated;
+        if (raw.Contains("GpuPreference=2", StringComparison.OrdinalIgnoreCase)) return GpuPreferenceMode.HighPerformanceDiscrete;
+        return GpuPreferenceMode.LetWindowsDecide;
+    }
+}

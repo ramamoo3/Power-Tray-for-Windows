@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>$(PowerTrayBaseTfm)</TargetFramework>
+    <RootNamespace>PowerTray.Governor</RootNamespace>
+    <AssemblyName>PowerTray.Governor</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\PowerTray.Core\PowerTray.Core.csproj" />
+    <ProjectReference Include="..\PowerTray.Platform\PowerTray.Platform.csproj" />
+    <ProjectReference Include="..\PowerTray.Safety\PowerTray.Safety.csproj" />
+  </ItemGroup>
+</Project>
