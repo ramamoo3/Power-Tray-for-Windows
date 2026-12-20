@@ -527,6 +527,8 @@ public partial class App : System.Windows.Application
         _controller?.HandleDisplaySettingsChanged();
     }
 
+    private static readonly object CrashLogLock = new();
+
     private void OnDispatcherUnhandledException(object sender, System.Windows.Threading.DispatcherUnhandledExceptionEventArgs e)
     {
         try
@@ -534,7 +536,7 @@ public partial class App : System.Windows.Application
             PowerTrayPaths.EnsureDataDirectory();
             string logPath = System.IO.Path.Combine(PowerTrayPaths.LogsDirectory, "crash.log");
             string entry = $"[{DateTimeOffset.UtcNow:O}] Unhandled UI exception: {DiagnosticsRedactor.RedactText(e.Exception.ToString(), Environment.UserName, Environment.MachineName)}\n\n";
-            System.IO.File.AppendAllText(logPath, entry);
+            DiagnosticLogger.AppendCappedLine(logPath, entry, maxBytes: 2 * 1024 * 1024, syncRoot: CrashLogLock);
         }
         catch
         {

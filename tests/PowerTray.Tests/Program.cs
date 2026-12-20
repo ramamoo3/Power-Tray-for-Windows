@@ -171,6 +171,14 @@ internal static class Program
         // 18. Slice E — Shared Tray View State Tests
         Run("[Slice E] TrayViewStateBuilder handles monitoring, mismatch, battery, drain, recovery precedence & 63-char tooltip", TestSliceETrayViewState);
 
+        // 19. Batch 1 — Safety-Critical CTO Audit Fixes
+        Run("[Batch 1] SafeCore rejects null CPU/GPU temps and non-fresh firmware temps even when TelemetryFresh=true", TestBatch1SafeCoreRejectsNullOrNonFirmwareTemps);
+        Run("[Batch 1] OemThermalWatchdog rejects ACPI/OS fallback, estimated, missing GPU & stale temps", TestBatch1FirmwareOnlyTempHelperRejectsAcpiAndStale);
+        Run("[Batch 1] Poll interval hard-capped at <=2s whenever fan supervision is active (even locked/idle)", TestBatch1SupervisedPollIntervalCappedAt2Seconds);
+        Run("[Batch 1] Watchdog-only EvaluateTelemetryTick(updateFanTach: false) preserves live fan tach readings", TestBatch1WatchdogTickPreservesFanTachometer);
+        Run("[Batch 1] DiagnosticLogger.AppendCappedLine rotates crash.log to .1 at size cap", TestBatch1CrashLogRotationCap);
+        Run("[Batch 1] Static safety audit catches Directory.Packages.props & .targets bypasses", TestBatch1StaticSafetyAuditCatchesBypasses);
+
         Console.WriteLine(new string('-', 64));
         Console.WriteLine($"TOTAL: {_passed} passed, {_failed} failed");
         return _failed == 0 ? 0 : 1;
@@ -1812,6 +1820,7 @@ internal static class Program
         {
             AllowAuditedOemHidControls = true,
             VerifiedRazerBlade16Hid = true,
+            FirmwareTempsFresh = true,
         };
 
         // Default-deny when opt-in is OFF
@@ -1843,6 +1852,12 @@ internal static class Program
             "Must reject >5000 RPM.");
         Assert(!sc.Validate(SafeOperationId.SetOemFanManualRpm, baseCtx with { TelemetryFresh = false }, requestedFanRpm: 2400, currentCpuTempC: 50, currentGpuTempC: 40).Approved,
             "Must reject stale telemetry for manual fan.");
+        Assert(!sc.Validate(SafeOperationId.SetOemFanManualRpm, baseCtx with { FirmwareTempsFresh = false }, requestedFanRpm: 2400, currentCpuTempC: 50, currentGpuTempC: 40).Approved,
+            "Must reject non-fresh firmware temps for manual fan.");
+        Assert(!sc.Validate(SafeOperationId.SetOemFanManualRpm, baseCtx, requestedFanRpm: 2400, currentCpuTempC: null, currentGpuTempC: 40).Approved,
+            "Must reject null CPU temperature for manual fan.");
+        Assert(!sc.Validate(SafeOperationId.SetOemFanManualRpm, baseCtx, requestedFanRpm: 2400, currentCpuTempC: 50, currentGpuTempC: null).Approved,
+            "Must reject null GPU temperature for manual fan.");
         Assert(!sc.Validate(SafeOperationId.SetOemFanManualRpm, baseCtx, requestedFanRpm: 2400, currentCpuTempC: 82, currentGpuTempC: 50).Approved,
             "Must reject manual fan when CPU >= 82C.");
         Assert(!sc.Validate(SafeOperationId.SetOemFanManualRpm, baseCtx, requestedFanRpm: 2400, currentCpuTempC: 60, currentGpuTempC: 78).Approved,
@@ -1922,6 +1937,7 @@ internal static class Program
             {
                 AllowAuditedOemHidControls = true,
                 VerifiedRazerBlade16Hid = true,
+                FirmwareTempsFresh = true,
             };
 
             Assert(exec.SetOemFanManualRpm(2400, ctx, currentCpuTempC: 54, currentGpuTempC: 44).Succeeded, "Manual fan apply failed.");
@@ -2036,7 +2052,7 @@ internal static class Program
             var sys = new MockSystemInfoReader();
             var oemOnline = new MockRazerOemControlBackend { CurrentPerfPreset = RazerSafePerfPreset.Silent, BatteryChargeLimitPercent = 100 };
             var execOnline = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), sys, oemOnline);
-            var ctx = ValidLevel1Ctx(PowerSourceKind.UsbPdLimited) with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+            var ctx = ValidLevel1Ctx(PowerSourceKind.UsbPdLimited) with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true, FirmwareTempsFresh = true };
 
             Assert(execOnline.SetOemFanManualRpm(2400, ctx, 54, 44).Succeeded, "Manual fan apply should succeed.");
             Assert(execOnline.SetOemBatteryChargeLimit(80, ctx).Succeeded, "Battery care apply should succeed.");
@@ -2072,7 +2088,7 @@ internal static class Program
             var oem = new MockRazerOemControlBackend { CurrentPerfPreset = RazerSafePerfPreset.Balanced };
             var sys = new MockSystemInfoReader();
             var exec = new SafeExecutor(new SafeCore(), journal, power, new MockDisplayBackend(), new MockGpuPreferenceStore(), sys, oem);
-            var ctx = ValidLevel1Ctx(PowerSourceKind.UsbPdLimited) with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+            var ctx = ValidLevel1Ctx(PowerSourceKind.UsbPdLimited) with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true, FirmwareTempsFresh = true };
 
             Assert(exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Portable), PowerControlStrategy.DuplicatedScheme, ctx, false).Succeeded, "Scheme apply failed.");
             Assert(exec.SetOemFanManualRpm(2600, ctx, 50, 42).Succeeded, "Manual fan apply failed.");
@@ -2143,7 +2159,7 @@ internal static class Program
             var oemOrig = new MockRazerOemControlBackend { CurrentPerfPreset = RazerSafePerfPreset.Silent };
             var powerOrig = new MockPowerBackend();
             var execOrig = new SafeExecutor(new SafeCore(), journal, powerOrig, new MockDisplayBackend(), new MockGpuPreferenceStore(), sysOrig, oemOrig);
-            var ctx = ValidLevel1Ctx(PowerSourceKind.UsbPdLimited) with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+            var ctx = ValidLevel1Ctx(PowerSourceKind.UsbPdLimited) with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true, FirmwareTempsFresh = true };
             Assert(execOrig.SetOemFanManualRpm(2400, ctx, 52, 42).Succeeded, "Seed manual fan failed.");
             Assert(execOrig.ApplyProfile(ProfileCatalog.Get(ProfileId.Portable), PowerControlStrategy.DuplicatedScheme, ctx, false).Succeeded, "Seed scheme failed.");
 
@@ -2335,7 +2351,7 @@ internal static class Program
             var sys = new MockSystemInfoReader();
             var oem = new MockRazerOemControlBackend { CurrentFanMode = "Auto", CurrentPerfPreset = RazerSafePerfPreset.Silent, BatteryChargeLimitPercent = 100 };
             var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), sys, oem);
-            var ctx = ValidLevel1Ctx(PowerSourceKind.UsbPdLimited) with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+            var ctx = ValidLevel1Ctx(PowerSourceKind.UsbPdLimited) with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true, FirmwareTempsFresh = true };
 
             Assert(exec.SetOemFanManualRpm(2400, ctx, 50, 40).Succeeded, "Manual fan failed.");
             var d = journal.ReadDetailed().Data;
@@ -2536,7 +2552,7 @@ internal static class Program
             var clock = new MockClock();
             var mono = new MockMonotonicClock();
             var coord = new FanControlCoordinator(exec, new OemThermalWatchdog(mono), clock, mono);
-            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true, FirmwareTempsFresh = true };
 
             var res = coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true);
             Assert(!res.Succeeded && oem.WriteCount == 0, "Zero manual writes may be sent if pre-write persistence fails.");
@@ -2606,7 +2622,7 @@ internal static class Program
             var coord = new FanControlCoordinator(exec, new OemThermalWatchdog(mono), clock, mono);
             var notifications = new List<(string Title, string Body)>();
             coord.NotificationRequested += (t, b) => notifications.Add((t, b));
-            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true, FirmwareTempsFresh = true };
 
             // Case 1: manual write fails, immediate Auto rollback succeeds -> STILL reported as Failed!
             var r1 = coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true);
@@ -2639,7 +2655,7 @@ internal static class Program
             var coord = new FanControlCoordinator(exec, new OemThermalWatchdog(mono), clock, mono);
             var notes = new List<(string Title, string Body)>();
             coord.NotificationRequested += (t, b) => notes.Add((t, b));
-            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true, FirmwareTempsFresh = true };
 
             Assert(coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true).Succeeded, "Manual apply failed.");
 
@@ -2708,7 +2724,7 @@ internal static class Program
             var mono = new MockMonotonicClock();
             var clock = new MockClock();
             var coord = new FanControlCoordinator(exec, new OemThermalWatchdog(mono), clock, mono);
-            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true, FirmwareTempsFresh = true };
 
             Assert(coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true).Succeeded, "Manual apply failed.");
             var sus = coord.HandleSuspend();
@@ -2734,7 +2750,7 @@ internal static class Program
             var mono = new MockMonotonicClock();
             var clock = new MockClock();
             var coord = new FanControlCoordinator(exec, new OemThermalWatchdog(mono), clock, mono);
-            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true, FirmwareTempsFresh = true };
 
             Assert(coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true).Succeeded, "Initial manual apply failed.");
             // Pre-check SafeCore rejection on replacement (e.g. out-of-range RPM 1000) MUST retain 2400 RPM supervision!
@@ -2760,7 +2776,7 @@ internal static class Program
             var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"), faulty);
             var oem = new ScriptedOemBackend();
             var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader(), oem);
-            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true, FirmwareTempsFresh = true };
 
             var res = exec.SetOemFanManualRpm(2400, ctx, 55, 44);
             Assert(!res.Succeeded && oem.AutoWrites >= 1, "Journal commit failure after manual write must trigger immediate Auto revert.");
@@ -2781,7 +2797,7 @@ internal static class Program
             var mono = new MockMonotonicClock();
             var clock = new MockClock();
             var coord = new FanControlCoordinator(exec, new OemThermalWatchdog(mono), clock, mono);
-            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true, FirmwareTempsFresh = true };
 
             var manualTask = Task.Run(() => coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true));
             Assert(enteredWrite.Wait(TimeSpan.FromSeconds(5)), "Manual apply never reached backend.");
@@ -3002,6 +3018,208 @@ internal static class Program
 
         var corrupt = TrayViewStateBuilder.Build(snap, cfg, dec, pp, fanOk, JournalReadStatus.Corrupt, 0, false, false, false);
         Assert(corrupt.ShowRecoveryBanner && corrupt.ShowWarningBadgeOnIcon && corrupt.ProfileItems.All(i => !i.IsEnabled), "Corrupt journal must show recovery banner and block profile switching.");
+    }
+
+    private static void TestBatch1SafeCoreRejectsNullOrNonFirmwareTemps()
+    {
+        var sc = new SafeCore();
+        SafeCoreContext baseCtx = ValidLevel1Ctx(PowerSourceKind.UsbPdLimited) with
+        {
+            AllowAuditedOemHidControls = true,
+            VerifiedRazerBlade16Hid = true,
+            TelemetryFresh = true,
+            IsExplicitUserAction = true,
+            FirmwareTempsFresh = true,
+        };
+
+        SafeCoreDecision noFwFresh = sc.Validate(
+            SafeOperationId.SetOemFanManualRpm,
+            baseCtx with { FirmwareTempsFresh = false },
+            requestedFanRpm: 2400,
+            currentCpuTempC: 55,
+            currentGpuTempC: 45);
+        Assert(!noFwFresh.Approved && noFwFresh.PolicyRule == "StaleTelemetry-Deny",
+            "Must reject manual fan when FirmwareTempsFresh is false even if Battery TelemetryFresh is true.");
+
+        Assert(!sc.Validate(SafeOperationId.SetOemFanManualRpm, baseCtx, requestedFanRpm: 2400, currentCpuTempC: null, currentGpuTempC: 45).Approved,
+            "Must reject null CPU temperature.");
+        Assert(!sc.Validate(SafeOperationId.SetOemFanManualRpm, baseCtx, requestedFanRpm: 2400, currentCpuTempC: 55, currentGpuTempC: null).Approved,
+            "Must reject null GPU temperature.");
+        Assert(!sc.Validate(SafeOperationId.SetOemFanManualRpm, baseCtx, requestedFanRpm: 2400, currentCpuTempC: null, currentGpuTempC: null).Approved,
+            "Must reject both null temperatures.");
+        Assert(sc.Validate(SafeOperationId.SetOemFanManualRpm, baseCtx, requestedFanRpm: 2400, currentCpuTempC: 55, currentGpuTempC: 45).Approved,
+            "Must approve when FirmwareTempsFresh is true and both temps are valid.");
+    }
+
+    private static void TestBatch1FirmwareOnlyTempHelperRejectsAcpiAndStale()
+    {
+        DateTimeOffset now = new(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+
+        var acpiSnap = ThermalFanSnapshot.Empty() with
+        {
+            CpuTempC = Measurement<int>.Ok(50, "Windows ACPI Thermal Zone", MeasurementQuality.OperatingSystemReported, "°C", now),
+            GpuTempC = Measurement<int>.Ok(45, "Razer EC (GPU)", MeasurementQuality.FirmwareReported, "°C", now),
+        };
+        Assert(OemThermalWatchdog.GetFirmwareTempOrNull(acpiSnap.CpuTempC) is null,
+            "ACPI OS-reported CPU temp must be rejected for watchdog.");
+        Assert(!OemThermalWatchdog.AreFirmwareTempsFresh(acpiSnap, now),
+            "AreFirmwareTempsFresh must reject ACPI fallback CPU temp.");
+
+        var estimatedSnap = ThermalFanSnapshot.Empty() with
+        {
+            CpuTempC = Measurement<int>.Ok(50, "Estimated", MeasurementQuality.Estimated, "°C", now),
+            GpuTempC = Measurement<int>.Ok(45, "Razer EC (GPU)", MeasurementQuality.FirmwareReported, "°C", now),
+        };
+        Assert(!OemThermalWatchdog.AreFirmwareTempsFresh(estimatedSnap, now),
+            "AreFirmwareTempsFresh must reject Estimated temps.");
+
+        var missingGpu = ThermalFanSnapshot.Empty() with
+        {
+            CpuTempC = Measurement<int>.Ok(50, "Razer EC (CPU-side)", MeasurementQuality.FirmwareReported, "°C", now),
+            GpuTempC = Measurement<int>.Unavailable("Razer EC (GPU)", "°C", now),
+        };
+        Assert(!OemThermalWatchdog.AreFirmwareTempsFresh(missingGpu, now),
+            "AreFirmwareTempsFresh must reject unavailable GPU temp.");
+
+        var staleSnap = ThermalFanSnapshot.Empty() with
+        {
+            CpuTempC = Measurement<int>.Ok(50, "Razer EC (CPU-side)", MeasurementQuality.FirmwareReported, "°C", now.AddSeconds(-11)),
+            GpuTempC = Measurement<int>.Ok(45, "Razer EC (GPU)", MeasurementQuality.FirmwareReported, "°C", now),
+        };
+        Assert(!OemThermalWatchdog.AreFirmwareTempsFresh(staleSnap, now),
+            "AreFirmwareTempsFresh must reject firmware temp older than 10s.");
+
+        var freshSnap = ThermalFanSnapshot.Empty() with
+        {
+            CpuTempC = Measurement<int>.Ok(50, "Razer EC (CPU-side)", MeasurementQuality.FirmwareReported, "°C", now.AddSeconds(-2)),
+            GpuTempC = Measurement<int>.Ok(45, "Razer EC (GPU)", MeasurementQuality.FirmwareReported, "°C", now.AddSeconds(-1)),
+        };
+        Assert(OemThermalWatchdog.AreFirmwareTempsFresh(freshSnap, now),
+            "AreFirmwareTempsFresh must accept fresh FirmwareReported CPU and GPU temps.");
+        Assert(OemThermalWatchdog.GetFirmwareTempOrNull(freshSnap.CpuTempC) == 50,
+            "GetFirmwareTempOrNull must return value for FirmwareReported sample.");
+    }
+
+    private static void TestBatch1SupervisedPollIntervalCappedAt2Seconds()
+    {
+        Assert(FanControlCoordinator.ComputeEffectivePollIntervalSeconds(true, false, true, activePollSeconds: 5, backgroundPollSeconds: 10, idlePollSeconds: 15) == 2,
+            "Supervised mode must cap poll interval at 2s even when locked/idle and ActivePollIntervalSeconds > 2.");
+        Assert(FanControlCoordinator.ComputeEffectivePollIntervalSeconds(true, false, true, activePollSeconds: 1, backgroundPollSeconds: 10, idlePollSeconds: 15) == 1,
+            "Supervised mode must honor ActivePollIntervalSeconds=1.");
+        Assert(FanControlCoordinator.ComputeEffectivePollIntervalSeconds(false, false, true, activePollSeconds: 2, backgroundPollSeconds: 5, idlePollSeconds: 15) == 15,
+            "Unsupervised locked/idle mode should still use IdlePollIntervalSeconds.");
+        Assert(FanControlCoordinator.ComputeEffectivePollIntervalSeconds(false, true, true, activePollSeconds: 3, backgroundPollSeconds: 5, idlePollSeconds: 15) == 3,
+            "Unsupervised visible UI should use ActivePollIntervalSeconds.");
+        Assert(FanControlCoordinator.ComputeEffectivePollIntervalSeconds(false, false, false, activePollSeconds: 2, backgroundPollSeconds: 6, idlePollSeconds: 15) == 6,
+            "Unsupervised background mode should use BackgroundPollIntervalSeconds.");
+    }
+
+    private static void TestBatch1WatchdogTickPreservesFanTachometer()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var mono = new MockMonotonicClock();
+            var clock = new MockClock();
+            var oem = new MockRazerOemControlBackend();
+            var exec = new SafeExecutor(new SafeCore(), new RecoveryJournal(Path.Combine(dir, "journal.json")),
+                new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader(), oem);
+            var coord = new FanControlCoordinator(exec, new OemThermalWatchdog(mono), clock, mono);
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true, FirmwareTempsFresh = true };
+
+            Assert(coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true).Succeeded, "Manual fan apply failed.");
+            coord.EvaluateTelemetryTick(2400, 2350, 56, mono.ElapsedSeconds, 45, mono.ElapsedSeconds, true, clock.UtcNow, updateFanTach: true);
+            Assert(coord.GetStatus().MeasuredFan1Rpm == 2400 && coord.GetStatus().MeasuredFan2Rpm == 2350, "Initial fan tach should be recorded.");
+
+            mono.AdvanceSeconds(1.0);
+            clock.Advance(TimeSpan.FromSeconds(1));
+            coord.EvaluateTelemetryTick(null, null, 57, mono.ElapsedSeconds, 46, mono.ElapsedSeconds, true, clock.UtcNow, updateFanTach: false);
+            Assert(coord.GetStatus().MeasuredFan1Rpm == 2400 && coord.GetStatus().MeasuredFan2Rpm == 2350,
+                "Watchdog-only temp tick must NOT overwrite fan tachometer readings with null.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestBatch1CrashLogRotationCap()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string logPath = Path.Combine(dir, "crash.log");
+            string chunk = new string('x', 2048) + "\n";
+            var sync = new object();
+            // maxBytes is clamped to >= 4096 inside AppendCappedLine.
+            for (int i = 0; i < 6; i++)
+            {
+                DiagnosticLogger.AppendCappedLine(logPath, chunk, maxBytes: 4096, syncRoot: sync);
+            }
+
+            Assert(File.Exists(logPath) && File.Exists(logPath + ".1"), "crash.log must rotate to crash.log.1 when reaching cap.");
+            long activeLen = new FileInfo(logPath).Length;
+            long archiveLen = new FileInfo(logPath + ".1").Length;
+            Assert(activeLen < 8192 && archiveLen < 8192, $"Rotated logs must stay bounded (got active={activeLen}, archive={archiveLen}).");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestBatch1StaticSafetyAuditCatchesBypasses()
+    {
+        string? repoRoot = null;
+        var dirInfo = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dirInfo is not null)
+        {
+            if (File.Exists(Path.Combine(dirInfo.FullName, "scripts", "Test-StaticSafety.ps1")))
+            {
+                repoRoot = dirInfo.FullName;
+                break;
+            }
+            dirInfo = dirInfo.Parent;
+        }
+        Assert(repoRoot is not null, "Could not locate scripts/Test-StaticSafety.ps1.");
+        string script = Path.Combine(repoRoot!, "scripts", "Test-StaticSafety.ps1");
+
+        static int RunAudit(string scriptPath, string targetDir)
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("powershell.exe")
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-ExecutionPolicy");
+            psi.ArgumentList.Add("Bypass");
+            psi.ArgumentList.Add("-File");
+            psi.ArgumentList.Add(scriptPath);
+            psi.ArgumentList.Add("-RootDir");
+            psi.ArgumentList.Add(targetDir);
+            psi.ArgumentList.Add("-SkipPsSyntaxCheck");
+            using var proc = System.Diagnostics.Process.Start(psi)!;
+            proc.WaitForExit(10000);
+            return proc.ExitCode;
+        }
+
+        string tempRoot = NewTempDir();
+        try
+        {
+            // Clean project passes
+            File.WriteAllText(Path.Combine(tempRoot, "Directory.Build.props"), "<Project><PropertyGroup><AllowUnsafeBlocks>false</AllowUnsafeBlocks></PropertyGroup></Project>");
+            Assert(RunAudit(script, tempRoot) == 0, "Clean fixture must pass static safety audit.");
+
+            // Directory.Packages.props bypass MUST fail!
+            string cpmPath = Path.Combine(tempRoot, "Directory.Packages.props");
+            File.WriteAllText(cpmPath, "<Project><ItemGroup><PackageVersion Include=\"BadPkg\" Version=\"1.0.0\" /></ItemGroup></Project>");
+            Assert(RunAudit(script, tempRoot) != 0, "Directory.Packages.props with PackageVersion must fail static safety audit.");
+            File.Delete(cpmPath);
+
+            // AllowUnsafeBlocks=true inside .targets MUST fail!
+            string targetsPath = Path.Combine(tempRoot, "Custom.targets");
+            File.WriteAllText(targetsPath, "<Project><PropertyGroup><AllowUnsafeBlocks>true</AllowUnsafeBlocks></PropertyGroup></Project>");
+            Assert(RunAudit(script, tempRoot) != 0, "AllowUnsafeBlocks=true in .targets must fail static safety audit.");
+            File.Delete(targetsPath);
+        }
+        finally { Directory.Delete(tempRoot, true); }
     }
 
     private static void AssertThrows<TException>(Action action) where TException : Exception

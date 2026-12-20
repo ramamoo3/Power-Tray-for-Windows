@@ -47,7 +47,8 @@ public sealed record SafeCoreContext(
     bool IsEmergencyRestore,
     PowerSourceKind PowerSource,
     bool AllowAuditedOemHidControls = false,
-    bool VerifiedRazerBlade16Hid = false);
+    bool VerifiedRazerBlade16Hid = false,
+    bool FirmwareTempsFresh = false);
 
 /// <summary>
 /// Independent default-deny validation gate between the governor/UI and every Windows backend.
@@ -334,10 +335,17 @@ public sealed class SafeCore
                 "Conflict-Deny");
         }
 
-        if (!ctx.TelemetryFresh)
+        if (!ctx.FirmwareTempsFresh)
         {
             return new(false, op,
-                "Manual fan speed requires fresh live temperature telemetry so the thermal watchdog can protect the laptop.",
+                "Manual fan speed requires fresh firmware-reported CPU and GPU temperature telemetry so the thermal watchdog can protect the laptop.",
+                "StaleTelemetry-Deny");
+        }
+
+        if (!currentCpuTempC.HasValue || !currentGpuTempC.HasValue)
+        {
+            return new(false, op,
+                "Manual fan speed requires live firmware-reported CPU and GPU temperature readings (null/missing temperature rejected).",
                 "StaleTelemetry-Deny");
         }
 

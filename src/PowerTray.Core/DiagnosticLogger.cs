@@ -43,29 +43,59 @@ public sealed class DiagnosticLogger
 
         lock (_lock)
         {
-            try
-            {
-                string? dir = Path.GetDirectoryName(_logPath);
-                if (!string.IsNullOrEmpty(dir))
-                {
-                    Directory.CreateDirectory(dir);
-                }
+            RotateAndAppend(_logPath, _archivePath, line, _maxBytes);
+        }
+    }
 
-                if (File.Exists(_logPath))
-                {
-                    var fi = new FileInfo(_logPath);
-                    if (fi.Length >= _maxBytes)
-                    {
-                        File.Move(_logPath, _archivePath, overwrite: true);
-                    }
-                }
-
-                File.AppendAllText(_logPath, line);
-            }
-            catch
+    /// <summary>
+    /// Shared bounded log writer used by both <see cref="DiagnosticLogger"/> and the unhandled-exception crash log.
+    /// Rotates <paramref name="logPath"/> to <c>.1</c> once it would reach or exceed <paramref name="maxBytes"/>.
+    /// </summary>
+    public static void AppendCappedLine(
+        string logPath,
+        string line,
+        long maxBytes = 2 * 1024 * 1024,
+        object? syncRoot = null)
+    {
+        long clampedMax = Math.Clamp(maxBytes, 4 * 1024, 16 * 1024 * 1024);
+        string archivePath = logPath + ".1";
+        if (syncRoot is not null)
+        {
+            lock (syncRoot)
             {
-                // Logging must NEVER crash or block hardware control.
+                RotateAndAppend(logPath, archivePath, line, clampedMax);
             }
+        }
+        else
+        {
+            RotateAndAppend(logPath, archivePath, line, clampedMax);
+        }
+    }
+
+    private static void RotateAndAppend(string logPath, string archivePath, string line, long maxBytes)
+    {
+        try
+        {
+            string? dir = Path.GetDirectoryName(logPath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            if (File.Exists(logPath))
+            {
+                var fi = new FileInfo(logPath);
+                if (fi.Length >= maxBytes)
+                {
+                    File.Move(logPath, archivePath, overwrite: true);
+                }
+            }
+
+            File.AppendAllText(logPath, line);
+        }
+        catch
+        {
+            // Logging must NEVER crash or block hardware control.
         }
     }
 }

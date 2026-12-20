@@ -103,6 +103,38 @@ public sealed class FanControlCoordinator
         _mono = monotonicClock;
     }
 
+    public const int MaxSupervisedPollIntervalSeconds = 2;
+
+    /// <summary>
+    /// Computes the telemetry polling interval. While manual fan supervision or Auto recovery is active,
+    /// polling is hard-capped at 2 seconds even when the screen is locked or the user is idle.
+    /// </summary>
+    public static int ComputeEffectivePollIntervalSeconds(
+        bool supervisionActive,
+        bool isUiVisible,
+        bool isLockedOrIdle,
+        int activePollSeconds,
+        int backgroundPollSeconds,
+        int idlePollSeconds)
+    {
+        if (supervisionActive)
+        {
+            return Math.Clamp(Math.Min(activePollSeconds, MaxSupervisedPollIntervalSeconds), 1, MaxSupervisedPollIntervalSeconds);
+        }
+
+        if (isUiVisible)
+        {
+            return Math.Max(1, activePollSeconds);
+        }
+
+        if (isLockedOrIdle)
+        {
+            return Math.Max(1, idlePollSeconds);
+        }
+
+        return Math.Max(1, backgroundPollSeconds);
+    }
+
     public OemThermalWatchdog Watchdog => _watchdog;
 
     public FanControlStatus GetStatus()
@@ -195,7 +227,7 @@ public sealed class FanControlCoordinator
             bool gpuFresh = gpuTempC.HasValue && gpuSampleMonoSeconds.HasValue && (nowMono - gpuSampleMonoSeconds.Value) < OemThermalWatchdog.MaxMissingTelemetrySeconds;
             if (!cpuFresh || !gpuFresh)
             {
-                return OperationResult.Rejected(nameof(SafeOperationId.SetOemFanManualRpm), "Fresh CPU and GPU temperature samples are required before applying manual fan speed.");
+                return OperationResult.Rejected(nameof(SafeOperationId.SetOemFanManualRpm), "Fresh firmware-reported CPU and GPU temperature samples are required before applying manual fan speed.");
             }
 
             previousState = _state;
@@ -484,15 +516,19 @@ public sealed class FanControlCoordinator
         int? gpuTempC,
         double? gpuSampleMonoSeconds,
         bool ecSensorsEnabled,
-        DateTimeOffset nowUtc)
+        DateTimeOffset nowUtc,
+        bool updateFanTach = true)
     {
         string? autoTrigger = null;
         double nowMono = _mono.ElapsedSeconds;
 
         lock (_stateLock)
         {
-            _measuredFan1Rpm = measuredFan1Rpm;
-            _measuredFan2Rpm = measuredFan2Rpm;
+            if (updateFanTach)
+            {
+                _measuredFan1Rpm = measuredFan1Rpm;
+                _measuredFan2Rpm = measuredFan2Rpm;
+            }
             if ((cpuTempC.HasValue && cpuSampleMonoSeconds.HasValue) || (gpuTempC.HasValue && gpuSampleMonoSeconds.HasValue))
             {
                 _lastFreshSampleUtc = nowUtc;

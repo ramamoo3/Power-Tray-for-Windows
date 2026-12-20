@@ -181,6 +181,7 @@ public sealed class WindowsPlatformHost : IDisposable
         IReadOnlyList<ConflictEntry> conflicts = Conflicts.DetectConflicts();
         bool activeConflict = Win32ConflictDetector.HasActivePowerControllerConflict(conflicts);
         bool fresh = snapshot.Battery.IsOnAcPower.IsFresh(Clock.UtcNow, TimeSpan.FromSeconds(config.TelemetryStaleSeconds));
+        bool firmwareTempsFresh = OemThermalWatchdog.AreFirmwareTempsFresh(snapshot.Thermal, Clock.UtcNow);
 
         return new SafeCoreContext(
             ConfiguredAccessLevel: config.AccessLevel,
@@ -194,7 +195,8 @@ public sealed class WindowsPlatformHost : IDisposable
             IsEmergencyRestore: isEmergencyRestore,
             PowerSource: snapshot.DetectedPowerSource,
             AllowAuditedOemHidControls: config.AllowAuditedOemHidControls,
-            VerifiedRazerBlade16Hid: ThermalFans.IsVerifiedBlade16Available || snapshot.Thermal.IsVerifiedBlade16Hid);
+            VerifiedRazerBlade16Hid: ThermalFans.IsVerifiedBlade16Available || snapshot.Thermal.IsVerifiedBlade16Hid,
+            FirmwareTempsFresh: firmwareTempsFresh);
     }
 
     public IReadOnlyList<CapabilityEntry> EvaluateCapabilities(AppConfig config, SystemInventory inventory)

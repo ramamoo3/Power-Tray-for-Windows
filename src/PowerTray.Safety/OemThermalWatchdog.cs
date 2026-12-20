@@ -1,3 +1,4 @@
+using PowerTray.Core;
 using PowerTray.Platform;
 
 namespace PowerTray.Safety;
@@ -16,6 +17,36 @@ public sealed class OemThermalWatchdog
     public const int CpuAutoRevertThresholdC = 82;
     public const int GpuAutoRevertThresholdC = 78;
     public const int MaxMissingTelemetrySeconds = 10;
+
+    /// <summary>
+    /// Returns the sensor value only when it is available AND firmware-reported (never OS/ACPI fallback).
+    /// </summary>
+    public static int? GetFirmwareTempOrNull(Measurement<int> sample) =>
+        sample.IsAvailable && sample.Quality == MeasurementQuality.FirmwareReported
+            ? sample.Value
+            : null;
+
+    /// <summary>
+    /// True only when both CPU and GPU temperatures are present, firmware-reported, and within the watchdog freshness window.
+    /// </summary>
+    public static bool AreFirmwareTempsFresh(
+        ThermalFanSnapshot? thermal,
+        DateTimeOffset nowUtc,
+        int maxAgeSeconds = MaxMissingTelemetrySeconds)
+    {
+        if (thermal is null)
+        {
+            return false;
+        }
+
+        TimeSpan maxAge = TimeSpan.FromSeconds(maxAgeSeconds);
+        return thermal.CpuTempC.IsAvailable &&
+               thermal.CpuTempC.Quality == MeasurementQuality.FirmwareReported &&
+               thermal.CpuTempC.IsFresh(nowUtc, maxAge) &&
+               thermal.GpuTempC.IsAvailable &&
+               thermal.GpuTempC.Quality == MeasurementQuality.FirmwareReported &&
+               thermal.GpuTempC.IsFresh(nowUtc, maxAge);
+    }
 
     private readonly IMonotonicClock _monoClock;
     private readonly object _lock = new();
