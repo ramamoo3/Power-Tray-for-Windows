@@ -9,7 +9,7 @@
         Background="{DynamicResource PbWindowBg}"
         Foreground="{DynamicResource PbTextPrimary}"
         FontFamily="{StaticResource PbFont}">
-    <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="680">
+    <ScrollViewer VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled" MaxHeight="680">
         <StackPanel Margin="18">
             <TextBlock Text="Compare cables (A / B / A)" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,4"/>
             <TextBlock Text="Read-only check comparing your original cable (A), a known 5 A cable (B), and the original cable again (A). Never changes power limits, charge caps, or firmware."
@@ -76,7 +76,7 @@
                     <TextBlock x:Name="ReportHeadline" FontSize="13.5" FontWeight="SemiBold" TextWrapping="Wrap"/>
                     <TextBlock x:Name="ReportNextStep" FontSize="11.5" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,3,0,8"/>
                     <TextBox x:Name="ReportPreviewBox" IsReadOnly="True" TextWrapping="Wrap" FontFamily="Consolas" FontSize="11"
-                             Height="180" VerticalScrollBarVisibility="Auto" Padding="8"
+                             Height="180" VerticalScrollBarVisibility="Hidden" Padding="8"
                              AutomationProperties.Name="Redacted cable comparison report preview"
                              Background="{DynamicResource PbChartBg}" Foreground="{DynamicResource PbTextPrimary}"/>
                     <StackPanel Orientation="Horizontal" Margin="0,8,0,0">

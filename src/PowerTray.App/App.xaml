@@ -566,7 +566,7 @@
                                         BorderThickness="1"
                                         CornerRadius="10"
                                         Padding="4">
-                                    <ScrollViewer>
+                                    <ScrollViewer VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
                                         <ItemsPresenter/>
                                     </ScrollViewer>
                                 </Border>

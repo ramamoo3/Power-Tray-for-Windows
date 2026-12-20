@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Media3D;
 using Microsoft.Win32;
 using PowerTray.Core;
 using Forms = System.Windows.Forms;
@@ -49,6 +50,7 @@ public partial class App : System.Windows.Application
         RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
 
         base.OnStartup(e);
+        RegisterDampedScrolling();
 
         string mutexName = $"Local\\PowerTray.SingleInstance.{Environment.UserName}";
         string activateName = $"Local\\PowerTray.Activate.{Environment.UserName}";
@@ -107,6 +109,61 @@ public partial class App : System.Windows.Application
         {
             UpdateUiVisibility();
         }
+    }
+
+    private static void RegisterDampedScrolling()
+    {
+        EventManager.RegisterClassHandler(
+            typeof(System.Windows.Controls.ScrollViewer),
+            UIElement.PreviewMouseWheelEvent,
+            new System.Windows.Input.MouseWheelEventHandler(OnScrollViewerPreviewMouseWheel));
+    }
+
+    private static void OnScrollViewerPreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e)
+    {
+        if (e.Handled || sender is not System.Windows.Controls.ScrollViewer sv)
+        {
+            return;
+        }
+
+        System.Windows.Controls.ScrollViewer? target = FindInnermostScrollable(e.OriginalSource as DependencyObject, e.Delta);
+        if (target is null || !ReferenceEquals(target, sv))
+        {
+            return;
+        }
+
+        // Damp mouse wheel and Precision Touchpad deltas so scrolling feels calm and controlled
+        // (1 notch = 120 -> ~26 px; small touchpad tick = 12 -> ~2.6 px; clamped max 36 px/event).
+        double step = Math.Clamp(-(e.Delta * 0.22), -36.0, 36.0);
+        double next = Math.Clamp(target.VerticalOffset + step, 0.0, target.ScrollableHeight);
+        if (Math.Abs(next - target.VerticalOffset) > 0.01)
+        {
+            target.ScrollToVerticalOffset(next);
+            e.Handled = true;
+        }
+    }
+
+    private static System.Windows.Controls.ScrollViewer? FindInnermostScrollable(DependencyObject? source, int delta)
+    {
+        DependencyObject? cur = source;
+        while (cur is not null)
+        {
+            if (cur is System.Windows.Controls.ScrollViewer sv && sv.ScrollableHeight > 0.5)
+            {
+                bool canScrollUp = delta > 0 && sv.VerticalOffset > 0.5;
+                bool canScrollDown = delta < 0 && sv.VerticalOffset < sv.ScrollableHeight - 0.5;
+                if (canScrollUp || canScrollDown)
+                {
+                    return sv;
+                }
+            }
+
+            cur = cur is Visual or Visual3D
+                ? VisualTreeHelper.GetParent(cur)
+                : LogicalTreeHelper.GetParent(cur);
+        }
+
+        return null;
     }
 
     private void StartSingleInstanceListener(string activateName, string requestExitName)

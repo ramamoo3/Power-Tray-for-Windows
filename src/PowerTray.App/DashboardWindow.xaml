@@ -46,7 +46,7 @@
                 <StackPanel DockPanel.Dock="Bottom" Margin="2,12,2,0">
                     <Button x:Name="SidebarVersionButton"
                             Style="{StaticResource PbChipButton}"
-                            Content="v1.2.2"
+                            Content="v1.2.3"
                             HorizontalAlignment="Stretch"
                             Margin="0,0,0,6"
                             AutomationProperties.Name="Installed version — open Settings to check for updates"
@@ -126,7 +126,7 @@
         </Border>
 
         <!-- Fluid Main Content Area -->
-        <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="28,24">
+        <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled" Padding="28,24">
             <StackPanel MaxWidth="920" HorizontalAlignment="Stretch">
                 <!-- Live feedback pill -->
                 <Border x:Name="FeedbackBanner"
@@ -1019,7 +1019,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock x:Name="SetVersionBadgeText" Text="Installed: v1.2.2" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="SetVersionBadgeText" Text="Installed: v1.2.3" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold"/>
                                     <TextBlock Text="Check GitHub for updates when opening panel or Settings (off by default, max once every 6 hours)."
                                                FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                 </StackPanel>
@@ -1042,7 +1042,7 @@
 
                             <Border x:Name="SetUpdateNotesBorder" Visibility="Collapsed" Margin="0,8,0,0" Padding="10,8"
                                     CornerRadius="{StaticResource PbRadiusMd}" Background="{DynamicResource PbChartBg}" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1">
-                                <ScrollViewer MaxHeight="140" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <ScrollViewer MaxHeight="140" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
                                     <TextBlock x:Name="SetUpdateNotesText" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextPrimary}" TextWrapping="Wrap"/>
                                 </ScrollViewer>
                             </Border>

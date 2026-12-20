@@ -188,10 +188,10 @@ internal static class Program
         Run("[Audit] RecoveryJournal lock order (OS mutex -> _lock) prevents AB-BA deadlock under contention", TestPreInstallJournalLockOrderNoDeadlock);
         Run("[Audit] FanControlCoordinator.ResumeAfterCancelledShutdown keeps RecoveryPending safe & restores OEM presets", TestPreInstallCancelShutdownAllowsPresetsAgain);
         Run("[Audit] Sidebar icon badges meet WCAG >=4.5:1 in dark/light mode & external EC Manual badges stay honest", TestPreInstallDarkSidebarBadgeContrastAndExternalManual);
-        Run("[Audit] Version 1.2.2 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestPreInstallVersionSyncedTo120);
+        Run("[Audit] Version 1.2.3 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestPreInstallVersionSyncedTo120);
         Run("[Audit] Shutdown re-entry guard, journal status sync & flyout Escape button label reset", TestPreInstallShutdownAndEscapeGuards);
         Run("[Audit] Dashboard RecoveryPending fan button gating & Flyout external EC Manual Auto chip fix", TestFinalAuditFanButtonAndAutoChipStates);
-        Run("[Audit] CHANGELOG & README document v1.2.2 release notes accurately", TestFinalAuditReleaseNotesSynced);
+        Run("[Audit] CHANGELOG & README document v1.2.3 release notes accurately", TestFinalAuditReleaseNotesSynced);
 
         // 22. Version Badge & Allowlisted SHA-256 GitHub Releases Updater
         Run("[Updater] TryParseSemVer & URL allowlists enforce strict HTTPS repo/redirect rules", TestUpdaterSemVerAndAllowlists);
@@ -3515,13 +3515,13 @@ internal static class Program
     private static void TestPreInstallVersionSyncedTo120()
     {
         string root = FindRepoRoot();
-        Assert(AppVersionInfo.Current == "1.2.2", $"Expected AppVersionInfo.Current == '1.2.2', got '{AppVersionInfo.Current}'.");
-        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.2.2</Version>", StringComparison.Ordinal),
-            "Directory.Build.props must declare <Version>1.2.2</Version>.");
-        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.2.2\"", StringComparison.Ordinal),
-            "PowerTray.iss must define AppVersion 1.2.2.");
-        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.2.2\"", StringComparison.Ordinal),
-            "Install-PowerTray.ps1 fallback version must be 1.2.2.");
+        Assert(AppVersionInfo.Current == "1.2.3", $"Expected AppVersionInfo.Current == '1.2.3', got '{AppVersionInfo.Current}'.");
+        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.2.3</Version>", StringComparison.Ordinal),
+            "Directory.Build.props must declare <Version>1.2.3</Version>.");
+        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.2.3\"", StringComparison.Ordinal),
+            "PowerTray.iss must define AppVersion 1.2.3.");
+        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.2.3\"", StringComparison.Ordinal),
+            "Install-PowerTray.ps1 fallback version must be 1.2.3.");
     }
 
     private static void TestPreInstallShutdownAndEscapeGuards()
@@ -3569,12 +3569,12 @@ internal static class Program
     private static void TestFinalAuditReleaseNotesSynced()
     {
         string root = FindRepoRoot();
-        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.2.2]", StringComparison.Ordinal),
-            "CHANGELOG.md must contain [1.2.2] release notes.");
+        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.2.3]", StringComparison.Ordinal),
+            "CHANGELOG.md must contain [1.2.3] release notes.");
         string readme = File.ReadAllText(Path.Combine(root, "README.md"));
-        Assert(readme.Contains("Key Features Built (v1.2.2)", StringComparison.Ordinal) &&
+        Assert(readme.Contains("Key Features Built (v1.2.3)", StringComparison.Ordinal) &&
                readme.Contains("141 automated tests", StringComparison.Ordinal),
-            "README.md must reflect v1.2.2 and 141 automated tests.");
+            "README.md must reflect v1.2.3 and 141 automated tests.");
     }
 
     private static void TestUpdaterSemVerAndAllowlists()

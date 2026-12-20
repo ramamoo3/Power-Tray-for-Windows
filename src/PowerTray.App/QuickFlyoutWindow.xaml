@@ -40,7 +40,7 @@
                            AutomationProperties.Name="Power Tray icon"/>
                     <TextBlock Text="Power Tray" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontMd}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     <Button x:Name="FlyoutVersionButton" Style="{StaticResource PbChipButton}"
-                            Content="v1.2.2" VerticalAlignment="Center" Margin="6,0,0,0"
+                            Content="v1.2.3" VerticalAlignment="Center" Margin="6,0,0,0"
                             Padding="6,2" MinHeight="24" MinWidth="24"
                             AutomationProperties.Name="Installed version — click to check for updates in Settings"
                             ToolTip="Click to check for updates and install latest release in Settings"
@@ -81,7 +81,7 @@
             </Border>
 
             <!-- Row 2: Dense Single-Glance Command Center Body (Zero buried accordions!) -->
-            <ScrollViewer Grid.Row="2" x:Name="RootScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,0,0,8">
+            <ScrollViewer Grid.Row="2" x:Name="RootScroll" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled" Margin="0,0,0,8">
                 <StackPanel>
                     <!-- 1. Hero Power Flow + Live Sparkline -->
                     <Border Style="{StaticResource PbCard}" Padding="11,9" Margin="0,0,0,7">

@@ -3,6 +3,12 @@
 All notable changes to **Power Tray for Windows** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.2.3] — 2026-12-20
+
+### Fixed & Improved (Smooth Hidden Scrolling)
+- **Hidden Scrollbars Across All Views:** Switched `VerticalScrollBarVisibility="Hidden"` across `QuickFlyoutWindow`, `DashboardWindow` (main content + release-notes box), `CableCompareWindow` (view + report box), and `PbComboBox` dropdowns so trackpad gestures, mouse wheel, and keyboard scrolling work cleanly without visible scrollbar clutter.
+- **Global Damped Scrolling (`RegisterDampedScrolling`):** Added a `PreviewMouseWheel` class handler in `App.xaml.cs` targeting only the innermost scrollable `ScrollViewer` (scales `delta * 0.22`, clamped at `±36 px/event`) to tame hypersensitive Precision Touchpad and high-resolution mouse-wheel scrolling.
+
 ## [1.2.2] — 2026-12-20
 
 ### Fixed & Improved (Live CTO/CDO Audit Batch)
