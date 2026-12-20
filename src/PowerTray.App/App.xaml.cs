@@ -383,6 +383,7 @@ public partial class App : System.Windows.Application
         _flyout.Activate();
         ThemeManager.ApplyWindowChrome(_flyout, isFlyout: true);
         UpdateUiVisibility();
+        _controller.MaybeAutoCheckForUpdates();
     }
 
     internal void ShowDashboard(int initialTabIndex = 0)
@@ -410,6 +411,10 @@ public partial class App : System.Windows.Application
         _dashboard.Activate();
         ThemeManager.ApplyWindowChrome(_dashboard, isFlyout: false);
         UpdateUiVisibility();
+        if (initialTabIndex == 6)
+        {
+            _controller.MaybeAutoCheckForUpdates();
+        }
     }
 
     private void ShowDashboard() => ShowDashboard(0);

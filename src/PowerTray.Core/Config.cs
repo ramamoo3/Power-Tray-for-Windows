@@ -95,6 +95,12 @@ public sealed class AppConfig
     /// </summary>
     public bool UseWindowsAccentColor { get; set; } = true;
 
+    /// <summary>
+    /// Opt-in automatic update check against public GitHub Releases when opening the tray panel or Settings
+    /// (throttled to once every 6 hours, zero telemetry, OFF by default).
+    /// </summary>
+    public bool AutoCheckForUpdates { get; set; }
+
     /// <summary>Default safe behavior: keep Power Tray running or revert reversible policies on full exit.</summary>
     public bool RestoreOnFullExit { get; set; } = true;
 

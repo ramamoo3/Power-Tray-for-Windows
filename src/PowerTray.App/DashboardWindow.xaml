@@ -44,6 +44,14 @@
                 </StackPanel>
 
                 <StackPanel DockPanel.Dock="Bottom" Margin="2,12,2,0">
+                    <Button x:Name="SidebarVersionButton"
+                            Style="{StaticResource PbChipButton}"
+                            Content="v1.2.0"
+                            HorizontalAlignment="Stretch"
+                            Margin="0,0,0,6"
+                            AutomationProperties.Name="Installed version — open Settings to check for updates"
+                            ToolTip="Click to open Settings and check for updates"
+                            Click="OnSidebarVersionClick"/>
                     <Button Style="{StaticResource PbButton}"
                             Content="Restore Defaults"
                             HorizontalAlignment="Stretch"
@@ -997,15 +1005,50 @@
                     </Border>
 
                     <!-- Group 4: Protection & Updates -->
-                    <TextBlock Text="PROTECTION &amp; UPDATES" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource PbTextMuted}" Margin="6,0,0,6"/>
+                    <TextBlock Text="PROTECTION &amp; UPDATES" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextMuted}" Margin="6,0,0,6"/>
                     <Border Style="{StaticResource PbCard}" Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="Hardware Protection &amp; Updates" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,6"/>
-                            <TextBlock x:Name="FingerprintStatusText" FontSize="12" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap"/>
-                            <WrapPanel Orientation="Horizontal" Margin="0,10,0,0">
-                                <Button x:Name="ApproveFpButton" Style="{StaticResource PbButton}" Content="Approve Updated Fingerprint" Margin="0,0,8,0" Visibility="Collapsed" Click="OnApproveFpClick"/>
-                                <Button Style="{StaticResource PbButton}" Content="Check GitHub Releases" ToolTip="Opens the official Power Tray for Windows releases page in your browser (zero automatic network calls)." Click="OnCheckReleasesClick"/>
+                            <TextBlock Text="Hardware Protection &amp; Updates" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                            <TextBlock x:Name="FingerprintStatusText" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap"/>
+
+                            <Rectangle Height="1" Fill="{DynamicResource PbDividerBrush}" Margin="0,12,0,12"/>
+
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                                    <TextBlock x:Name="SetVersionBadgeText" Text="Installed: v1.2.0" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Check GitHub for updates when opening panel or Settings (off by default, max once every 6 hours)."
+                                               FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                </StackPanel>
+                                <CheckBox Grid.Column="1" x:Name="SetAutoCheckUpdatesToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center"
+                                          AutomationProperties.Name="Automatically check GitHub for updates" Click="OnAutoCheckUpdatesClick"/>
+                            </Grid>
+
+                            <WrapPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                <Button x:Name="BtnCheckUpdates" Style="{StaticResource PbButton}" Content="Check for updates" Margin="0,0,8,6"
+                                        AutomationProperties.Name="Check GitHub Releases for updates" Click="OnCheckUpdatesClick"/>
+                                <Button x:Name="BtnApplyUpdate" Style="{StaticResource PbPrimaryButton}" Content="Download &amp; Update" Margin="0,0,8,6"
+                                        Visibility="Collapsed" AutomationProperties.Name="Download, verify, and install available update" Click="OnApplyUpdateClick"/>
+                                <Button x:Name="ApproveFpButton" Style="{StaticResource PbButton}" Content="Approve Updated Fingerprint" Margin="0,0,8,6" Visibility="Collapsed" Click="OnApproveFpClick"/>
+                                <Button Style="{StaticResource PbButton}" Content="Open GitHub Releases" Margin="0,0,0,6"
+                                        ToolTip="Opens the official Power Tray for Windows releases page in your browser."
+                                        AutomationProperties.Name="Open GitHub Releases in browser" Click="OnCheckReleasesClick"/>
                             </WrapPanel>
+
+                            <TextBlock x:Name="SetUpdateStatusText" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+
+                            <Border x:Name="SetUpdateNotesBorder" Visibility="Collapsed" Margin="0,8,0,0" Padding="10,8"
+                                    CornerRadius="{StaticResource PbRadiusMd}" Background="{DynamicResource PbChartBg}" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1">
+                                <ScrollViewer MaxHeight="140" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                    <TextBlock x:Name="SetUpdateNotesText" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextPrimary}" TextWrapping="Wrap"/>
+                                </ScrollViewer>
+                            </Border>
+
+                            <TextBlock FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                       Text="In-app updates download only from github.com/ramamoo3/Power-Tray-for-Windows and verify SHA-256 against SHA256SUMS.txt from the same release. Releases are currently unsigned — SHA-256 protects against corrupted or wrong-asset downloads, not against a compromised GitHub account."/>
                         </StackPanel>
                     </Border>
 

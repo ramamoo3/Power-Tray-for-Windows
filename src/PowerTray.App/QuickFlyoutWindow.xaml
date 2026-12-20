@@ -397,17 +397,25 @@
             </ScrollViewer>
 
             <!-- Row 6: Footer -->
-            <Grid Grid.Row="6">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="8"/>
-                    <ColumnDefinition Width="*"/>
-                </Grid.ColumnDefinitions>
-                <Button Grid.Column="0" Style="{StaticResource PbButton}" Content="Dashboard"
-                        AutomationProperties.Name="Open Dashboard" Click="OnOpenDashboardClick"/>
-                <Button Grid.Column="2" Style="{StaticResource PbButton}" Content="Restore changes…"
-                        AutomationProperties.Name="Preview and restore recorded changes" Click="OnRestoreClick"/>
-            </Grid>
+            <StackPanel Grid.Row="6">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="8"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Button Grid.Column="0" Style="{StaticResource PbButton}" Content="Dashboard"
+                            AutomationProperties.Name="Open Dashboard" Click="OnOpenDashboardClick"/>
+                    <Button Grid.Column="2" Style="{StaticResource PbButton}" Content="Restore changes…"
+                            AutomationProperties.Name="Preview and restore recorded changes" Click="OnRestoreClick"/>
+                </Grid>
+                <Button x:Name="FlyoutVersionButton" Style="{StaticResource PbChipButton}"
+                        Content="v1.2.0" HorizontalAlignment="Center" Margin="0,6,0,0"
+                        Padding="10,2" MinHeight="24"
+                        AutomationProperties.Name="Installed version — click to check for updates in Settings"
+                        ToolTip="Open Settings to check for updates and view release notes"
+                        Click="OnOpenSettingsButtonClick"/>
+            </StackPanel>
         </Grid>
     </Border>
 </Window>

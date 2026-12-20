@@ -95,6 +95,10 @@ public partial class DashboardWindow : Window
         if (IsLoaded)
         {
             RefreshView();
+            if (idx == 6)
+            {
+                _controller.MaybeAutoCheckForUpdates();
+            }
         }
     }
 
@@ -116,6 +120,16 @@ public partial class DashboardWindow : Window
             bool level1 = cfg.AccessLevel == AccessLevel.Level1WindowsSafe;
 
             SidebarSubtitle.Text = level1 ? "Active • Windows Safe" : "Monitoring";
+
+            UpdateCheckResult? latestUpdate = _controller.LatestUpdate;
+            bool hasUpdate = latestUpdate is { Status: UpdateCheckStatus.UpdateAvailable, LatestVersion: not null };
+            SidebarVersionButton.Content = hasUpdate
+                ? $"v{AppVersionInfo.Current} • Update v{latestUpdate!.LatestVersion}"
+                : $"v{AppVersionInfo.Current}";
+            StyleChip(SidebarVersionButton, hasUpdate);
+            SidebarVersionButton.ToolTip = hasUpdate
+                ? $"Update v{latestUpdate!.LatestVersion} is available — click to review in Settings"
+                : "Click to check for updates in Settings";
 
             if (!string.IsNullOrWhiteSpace(_controller.LastBannerMessage))
             {
@@ -700,10 +714,60 @@ public partial class DashboardWindow : Window
 
         var crash = _controller.CachedCrashGuard;
         FingerprintStatusText.Text =
-            $"Power Tray for Windows v{AppVersionInfo.Current}\n" +
             $"Hardware/BIOS fingerprint: {(_controller.FingerprintValid ? "Verified" : "Changed — writes paused")}\n" +
             $"Crash guard unclean exits: {crash.ConsecutiveUncleanExits} / {PowerTray.Safety.CrashGuard.MaxUncleanExitsBeforeSafeMode}";
         ApproveFpButton.Visibility = _controller.FingerprintValid ? Visibility.Collapsed : Visibility.Visible;
+
+        SetVersionBadgeText.Text = $"Installed version: v{AppVersionInfo.Current}";
+        SetAutoCheckUpdatesToggle.IsChecked = cfg.AutoCheckForUpdates;
+
+        bool checking = _controller.IsCheckingForUpdates;
+        bool applying = _controller.IsApplyingUpdate;
+        UpdateCheckResult? upd = _controller.LatestUpdate;
+        bool canApply = upd is { Status: UpdateCheckStatus.UpdateAvailable, PortableZipAsset: not null, ChecksumsAsset: not null };
+        bool safetyBlocked = _controller.FanStatus.NeedsSupervision ||
+                             _controller.CachedJournal.HasFanSafetyObligation ||
+                             _controller.CachedJournal.HasAnyPendingResource;
+
+        BtnCheckUpdates.IsEnabled = !checking && !applying;
+        BtnCheckUpdates.Content = checking ? "Checking…" : "Check for updates";
+
+        if (canApply)
+        {
+            BtnApplyUpdate.Visibility = Visibility.Visible;
+            BtnApplyUpdate.IsEnabled = !applying && !checking && !safetyBlocked;
+            BtnApplyUpdate.Content = applying ? "Updating…" : $"Download & Update to v{upd!.LatestVersion}";
+            BtnApplyUpdate.ToolTip = safetyBlocked
+                ? "Return fans to OEM Auto and resolve pending restore changes before updating."
+                : "Downloads the portable ZIP + SHA256SUMS.txt, verifies SHA-256, backs up, updates, and restarts.";
+        }
+        else
+        {
+            BtnApplyUpdate.Visibility = Visibility.Collapsed;
+        }
+
+        string? updMsg = _controller.UpdateStatusMessage;
+        SetUpdateStatusText.Text = !string.IsNullOrWhiteSpace(updMsg)
+            ? updMsg
+            : cfg.AutoCheckForUpdates
+                ? "Automatic check enabled (runs when opening panel or Settings, max once every 6 hours)."
+                : "Manual mode: click 'Check for updates' to query GitHub Releases.";
+        SetUpdateStatusText.Foreground = upd?.Status switch
+        {
+            UpdateCheckStatus.UpdateAvailable => (Brush)FindResource("PbSuccessBrush"),
+            UpdateCheckStatus.Error => (Brush)FindResource("PbErrorBrush"),
+            _ => (Brush)FindResource("PbTextSecondary"),
+        };
+
+        if (upd is { Status: UpdateCheckStatus.UpdateAvailable } && !string.IsNullOrWhiteSpace(upd.ReleaseNotes))
+        {
+            SetUpdateNotesBorder.Visibility = Visibility.Visible;
+            SetUpdateNotesText.Text = upd.ReleaseNotes.Trim();
+        }
+        else
+        {
+            SetUpdateNotesBorder.Visibility = Visibility.Collapsed;
+        }
     }
 
     private void UpdateGpuResidencyBar()
@@ -1223,5 +1287,13 @@ public partial class DashboardWindow : Window
     }
     private void OnOpenLogsFolderClick(object sender, RoutedEventArgs e) => _controller.OpenLogsFolder();
     private void OnCheckReleasesClick(object sender, RoutedEventArgs e) => _controller.OpenReleasesPage();
+    private void OnSidebarVersionClick(object sender, RoutedEventArgs e) => SelectTab(6);
+    private void OnAutoCheckUpdatesClick(object sender, RoutedEventArgs e)
+    {
+        if (_updatingUi) return;
+        _controller.SetAutoCheckForUpdates(SetAutoCheckUpdatesToggle.IsChecked == true);
+    }
+    private void OnCheckUpdatesClick(object sender, RoutedEventArgs e) => _controller.CheckForUpdatesAsync(isAutomatic: false);
+    private void OnApplyUpdateClick(object sender, RoutedEventArgs e) => _controller.ApplyAvailableUpdateAsync();
     private void OnExportDiagnosticsClick(object sender, RoutedEventArgs e) => _controller.ExportRedactedDiagnosticsToFile();
 }

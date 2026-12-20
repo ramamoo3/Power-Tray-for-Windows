@@ -383,7 +383,7 @@ public static class PowerPresentationBuilder
 
     public static string FormatExpectedAdapterLabel(UserDeclaredAdapter adapter) => adapter switch
     {
-        UserDeclaredAdapter.AutoUnknown => "Auto (EC / conservative)",
+        UserDeclaredAdapter.AutoUnknown => "Auto detect",
         UserDeclaredAdapter.UsbPd100W => "100 W USB-C",
         UserDeclaredAdapter.UsbPdLower => "Under 100 W USB-C",
         UserDeclaredAdapter.Oem330W => "Full-power OEM adapter",

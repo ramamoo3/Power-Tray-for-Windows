@@ -19,6 +19,7 @@ internal sealed class AppController : IDisposable
     private readonly DiagnosticLogger _logger = new();
     private readonly StopwatchMonotonicClock _monoClock = new();
     private readonly FanControlCoordinator _fanCoordinator;
+    private readonly ReleaseUpdateService _updater = new();
     private readonly object _workLock = new();
     private readonly object _thermalSampleLock = new();
     private readonly object _cacheLock = new();
@@ -35,6 +36,13 @@ internal sealed class AppController : IDisposable
     private DateTimeOffset _lastWatchdogErrorLogUtc = DateTimeOffset.MinValue;
     private int _consecutiveWatchdogErrors;
     private int _shutdownInFlight;
+    private int _updateCheckInFlight;
+    private int _updateApplyInFlight;
+    private DateTimeOffset _lastUpdateCheckUtc = DateTimeOffset.MinValue;
+    private UpdateCheckResult? _latestUpdate;
+    private string? _updateStatusMessage;
+    private bool _isCheckingForUpdates;
+    private bool _isApplyingUpdate;
     private DateTimeOffset? _lastCpuCapturedUtc;
     private double? _lastCpuSampleMono;
     private DateTimeOffset? _lastGpuCapturedUtc;
@@ -79,6 +87,22 @@ internal sealed class AppController : IDisposable
     public bool LastBannerIsSuccess
     {
         get { lock (_cacheLock) { return _lastBannerIsSuccess; } }
+    }
+    public UpdateCheckResult? LatestUpdate
+    {
+        get { lock (_cacheLock) { return _latestUpdate; } }
+    }
+    public bool IsCheckingForUpdates
+    {
+        get { lock (_cacheLock) { return _isCheckingForUpdates; } }
+    }
+    public bool IsApplyingUpdate
+    {
+        get { lock (_cacheLock) { return _isApplyingUpdate; } }
+    }
+    public string? UpdateStatusMessage
+    {
+        get { lock (_cacheLock) { return _updateStatusMessage; } }
     }
     public bool CrashSafeModeTriggered { get; }
 
@@ -871,6 +895,224 @@ internal sealed class AppController : IDisposable
         StateUpdated?.Invoke();
     });
 
+    public void SetAutoCheckForUpdates(bool enabled) => RunSafely("SETTINGS", () =>
+    {
+        Config.AutoCheckForUpdates = enabled;
+        _host.ConfigStore.Save(Config);
+        _logger.Log("UPDATE", $"AutoCheckForUpdates={enabled}", Config.PersistDiagnosticLogs);
+        StateUpdated?.Invoke();
+    });
+
+    public void MaybeAutoCheckForUpdates()
+    {
+        if (_disposed || !Config.AutoCheckForUpdates) return;
+        if ((_host.Clock.UtcNow - _lastUpdateCheckUtc) < TimeSpan.FromHours(6)) return;
+        CheckForUpdatesAsync(isAutomatic: true);
+    }
+
+    public void CheckForUpdatesAsync(bool isAutomatic = false)
+    {
+        if (_disposed) return;
+        if (Interlocked.CompareExchange(ref _updateCheckInFlight, 1, 0) != 0) return;
+
+        lock (_cacheLock)
+        {
+            _isCheckingForUpdates = true;
+            _updateStatusMessage = "Checking GitHub Releases…";
+        }
+        StateUpdated?.Invoke();
+
+        Task.Run(async () =>
+        {
+            try
+            {
+                UpdateCheckResult res = await _updater.CheckForUpdatesAsync(AppVersionInfo.Current, _cts.Token).ConfigureAwait(false);
+                lock (_cacheLock)
+                {
+                    _latestUpdate = res;
+                    _updateStatusMessage = res.Message;
+                    _isCheckingForUpdates = false;
+                    // Throttle even on transient errors during auto-checks so opening the flyout never spams GitHub.
+                    if (res.Status != UpdateCheckStatus.Error || isAutomatic)
+                    {
+                        _lastUpdateCheckUtc = _host.Clock.UtcNow;
+                    }
+                }
+                _logger.Log("UPDATE", $"Check status={res.Status} latest={res.LatestVersion ?? "none"} auto={isAutomatic}", Config.PersistDiagnosticLogs);
+                if (!isAutomatic && res.Status == UpdateCheckStatus.UpdateAvailable)
+                {
+                    SetBanner($"Update available: v{res.LatestVersion}. Open Settings to review release notes and install.", isSuccess: true);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                lock (_cacheLock)
+                {
+                    _isCheckingForUpdates = false;
+                    _updateStatusMessage = "Update check cancelled.";
+                }
+            }
+            catch (Exception ex)
+            {
+                lock (_cacheLock)
+                {
+                    _isCheckingForUpdates = false;
+                    _updateStatusMessage = $"Update check failed: {ex.Message}";
+                    if (isAutomatic)
+                    {
+                        _lastUpdateCheckUtc = _host.Clock.UtcNow;
+                    }
+                }
+                _logger.Log("UPDATE_ERROR", $"Check failed: {ex.GetType().Name}: {ex.Message}", Config.PersistDiagnosticLogs);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _updateCheckInFlight, 0);
+                if (!_disposed) StateUpdated?.Invoke();
+            }
+        });
+    }
+
+    public void ApplyAvailableUpdateAsync()
+    {
+        if (_disposed) return;
+
+        UpdateCheckResult? latest;
+        lock (_cacheLock)
+        {
+            latest = _latestUpdate;
+        }
+
+        if (latest is null || latest.Status != UpdateCheckStatus.UpdateAvailable ||
+            latest.PortableZipAsset is null || latest.ChecksumsAsset is null)
+        {
+            lock (_cacheLock)
+            {
+                _updateStatusMessage = "No verified portable update package is currently ready to install.";
+            }
+            StateUpdated?.Invoke();
+            return;
+        }
+
+        if (_fanCoordinator.IsSupervisionActive || CachedJournal.HasFanSafetyObligation || CachedJournal.HasAnyPendingResource)
+        {
+            string msg = "Update blocked: return fans to OEM Auto and resolve any pending restore changes before updating.";
+            lock (_cacheLock)
+            {
+                _updateStatusMessage = msg;
+            }
+            SetBanner(msg, isSuccess: false);
+            StateUpdated?.Invoke();
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _updateApplyInFlight, 1, 0) != 0) return;
+
+        lock (_cacheLock)
+        {
+            _isApplyingUpdate = true;
+            _updateStatusMessage = $"Preparing v{latest.LatestVersion}…";
+        }
+        StateUpdated?.Invoke();
+
+        Task.Run(async () =>
+        {
+            try
+            {
+                var progress = new Progress<string>(status =>
+                {
+                    lock (_cacheLock)
+                    {
+                        _updateStatusMessage = status;
+                    }
+                    if (!_disposed) StateUpdated?.Invoke();
+                });
+
+                string installDir = AppContext.BaseDirectory;
+                var stage = await _updater.DownloadAndStageUpdateAsync(latest, installDir, progress, _cts.Token).ConfigureAwait(false);
+                if (!stage.Succeeded || string.IsNullOrWhiteSpace(stage.ScriptPath))
+                {
+                    lock (_cacheLock)
+                    {
+                        _isApplyingUpdate = false;
+                        _updateStatusMessage = stage.Message;
+                    }
+                    SetBanner(stage.Message, isSuccess: false);
+                    _logger.Log("UPDATE_ERROR", $"Stage failed: {stage.Message}", Config.PersistDiagnosticLogs);
+                    return;
+                }
+
+                // Re-check hardware safety state right before launching the updater script.
+                if (_fanCoordinator.IsSupervisionActive || CachedJournal.HasFanSafetyObligation || CachedJournal.HasAnyPendingResource)
+                {
+                    string blockedMsg = "Update paused before restart: return fans to OEM Auto and resolve pending changes first.";
+                    lock (_cacheLock)
+                    {
+                        _isApplyingUpdate = false;
+                        _updateStatusMessage = blockedMsg;
+                    }
+                    SetBanner(blockedMsg, isSuccess: false);
+                    return;
+                }
+
+                var psi = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
+                    WorkingDirectory = Path.GetTempPath(),
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                psi.ArgumentList.Add("-NoProfile");
+                psi.ArgumentList.Add("-ExecutionPolicy");
+                psi.ArgumentList.Add("Bypass");
+                psi.ArgumentList.Add("-WindowStyle");
+                psi.ArgumentList.Add("Hidden");
+                psi.ArgumentList.Add("-File");
+                psi.ArgumentList.Add(stage.ScriptPath);
+
+                using var proc = System.Diagnostics.Process.Start(psi);
+                if (proc is null)
+                {
+                    lock (_cacheLock)
+                    {
+                        _isApplyingUpdate = false;
+                        _updateStatusMessage = "Could not start the detached updater helper.";
+                    }
+                    return;
+                }
+
+                lock (_cacheLock)
+                {
+                    _updateStatusMessage = $"Verified v{latest.LatestVersion}. Restarting to apply update…";
+                }
+                _logger.Log("UPDATE", $"Launched verified updater script for v{latest.LatestVersion}.", Config.PersistDiagnosticLogs);
+            }
+            catch (OperationCanceledException)
+            {
+                lock (_cacheLock)
+                {
+                    _isApplyingUpdate = false;
+                    _updateStatusMessage = "Update download cancelled.";
+                }
+            }
+            catch (Exception ex)
+            {
+                lock (_cacheLock)
+                {
+                    _isApplyingUpdate = false;
+                    _updateStatusMessage = $"Update failed: {ex.Message}";
+                }
+                SetBanner($"Update failed: {ex.Message}", isSuccess: false);
+                _logger.Log("UPDATE_ERROR", $"Apply failed: {ex.GetType().Name}: {ex.Message}", Config.PersistDiagnosticLogs);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _updateApplyInFlight, 0);
+                if (!_disposed) StateUpdated?.Invoke();
+            }
+        });
+    }
+
     public void OpenReleasesPage()
     {
         try
@@ -1343,6 +1585,10 @@ internal sealed class AppController : IDisposable
                 _watchdogSignal.Dispose();
                 _wakeSignal.Dispose();
                 _cts.Dispose();
+                if (Volatile.Read(ref _updateCheckInFlight) == 0 && Volatile.Read(ref _updateApplyInFlight) == 0)
+                {
+                    _updater.Dispose();
+                }
             }
             else
             {

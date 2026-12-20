@@ -304,6 +304,17 @@ public partial class QuickFlyoutWindow : Window
             CompactFanText.Text = view.CompactFanLabel;
             CompactFanText.Foreground = view.RecoveryBannerIsFanRetry ? red : secondary;
 
+            // Clickable version & update badge
+            UpdateCheckResult? latestUpdate = _controller.LatestUpdate;
+            bool hasUpdate = latestUpdate is { Status: UpdateCheckStatus.UpdateAvailable, LatestVersion: not null };
+            FlyoutVersionButton.Content = hasUpdate
+                ? $"v{AppVersionInfo.Current} • Update v{latestUpdate!.LatestVersion}"
+                : $"v{AppVersionInfo.Current}";
+            StyleChip(FlyoutVersionButton, hasUpdate);
+            FlyoutVersionButton.ToolTip = hasUpdate
+                ? $"Update v{latestUpdate!.LatestVersion} is available — click to review release notes and install in Settings"
+                : "Click to check for updates in Settings";
+
             // Collapsible Details content
             DetailsScroll.Visibility = _detailsExpanded ? Visibility.Visible : Visibility.Collapsed;
             if (_detailsExpanded)

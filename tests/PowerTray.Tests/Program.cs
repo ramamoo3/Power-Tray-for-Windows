@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using PowerTray.Core;
 using PowerTray.Governor;
 using PowerTray.Platform;
@@ -191,6 +192,14 @@ internal static class Program
         Run("[Audit] Shutdown re-entry guard, journal status sync & flyout Escape button label reset", TestPreInstallShutdownAndEscapeGuards);
         Run("[Audit] Dashboard RecoveryPending fan button gating & Flyout external EC Manual Auto chip fix", TestFinalAuditFanButtonAndAutoChipStates);
         Run("[Audit] CHANGELOG & README document v1.2.0 release notes accurately", TestFinalAuditReleaseNotesSynced);
+
+        // 22. Version Badge & Allowlisted SHA-256 GitHub Releases Updater
+        Run("[Updater] TryParseSemVer & URL allowlists enforce strict HTTPS repo/redirect rules", TestUpdaterSemVerAndAllowlists);
+        Run("[Updater] ParseReleaseJson handles draft, prerelease, up-to-date, assets & untrusted URLs", TestUpdaterParseReleaseJson);
+        Run("[Updater] ParseSha256Sums & VerifyFileSha256 validate exact 64-hex digests", TestUpdaterSha256Verification);
+        Run("[Updater] ValidateZipEntriesNoSlip blocks traversal, rooted paths & missing PowerTray.exe", TestUpdaterZipSlipProtection);
+        Run("[Updater] BuildUpdaterScript escapes quotes, preserves uninstaller & avoids Force kill", TestUpdaterScriptSafety);
+        Run("[Updater] AutoCheckForUpdates defaults false & round-trips; UI wires version badges & safety gate", TestUpdaterConfigAndUiInvariants);
 
         Console.WriteLine(new string('-', 64));
         Console.WriteLine($"TOTAL: {_passed} passed, {_failed} failed");
@@ -3547,8 +3556,174 @@ internal static class Program
             "CHANGELOG.md must contain [1.2.0] release notes.");
         string readme = File.ReadAllText(Path.Combine(root, "README.md"));
         Assert(readme.Contains("Key Features Built (v1.2.0)", StringComparison.Ordinal) &&
-               readme.Contains("135 automated tests", StringComparison.Ordinal),
-            "README.md must reflect v1.2.0 and 135 automated tests.");
+               readme.Contains("141 automated tests", StringComparison.Ordinal),
+            "README.md must reflect v1.2.0 and 141 automated tests.");
+    }
+
+    private static void TestUpdaterSemVerAndAllowlists()
+    {
+        Assert(ReleaseUpdateService.TryParseSemVer("v1.2.3", out Version v1) && v1 == new Version(1, 2, 3), "Should parse v-prefixed SemVer.");
+        Assert(ReleaseUpdateService.TryParseSemVer("1.10.0", out Version v2) && v2 == new Version(1, 10, 0), "Should parse plain SemVer.");
+        Assert(!ReleaseUpdateService.TryParseSemVer("1.2.0-rc1", out _), "Must reject prerelease suffix.");
+        Assert(!ReleaseUpdateService.TryParseSemVer("1.2.0+build5", out _), "Must reject build metadata.");
+        Assert(!ReleaseUpdateService.TryParseSemVer("1.2", out _), "Must reject incomplete SemVer.");
+        Assert(!ReleaseUpdateService.TryParseSemVer("-1.2.3", out _), "Must reject negative major.");
+
+        Assert(ReleaseUpdateService.IsAllowedMetadataUri(new Uri(ReleaseUpdateService.LatestReleaseApiUrl)), "Official API URL must be allowed.");
+        Assert(!ReleaseUpdateService.IsAllowedMetadataUri(new Uri("http://api.github.com/repos/ramamoo3/Power-Tray-for-Windows/releases/latest")), "Must reject HTTP metadata URL.");
+        Assert(!ReleaseUpdateService.IsAllowedMetadataUri(new Uri("https://api.github.com/repos/other/repo/releases/latest")), "Must reject wrong repo.");
+
+        var dl = new Uri("https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.3.0/PowerTray-Portable-1.3.0-win-x64.zip");
+        var cdn = new Uri("https://objects.githubusercontent.com/github-production-release-asset-123/asset");
+        Assert(ReleaseUpdateService.IsAllowedDownloadUri(dl, isRedirect: false), "Official release download URL must be allowed.");
+        Assert(!ReleaseUpdateService.IsAllowedDownloadUri(cdn, isRedirect: false), "CDN host must only be allowed on redirect.");
+        Assert(ReleaseUpdateService.IsAllowedDownloadUri(cdn, isRedirect: true), "Official githubusercontent redirect must be allowed.");
+        Assert(!ReleaseUpdateService.IsAllowedDownloadUri(new Uri("https://evil.example.com/file.zip"), isRedirect: true), "Untrusted redirect must be blocked.");
+        Assert(!ReleaseUpdateService.IsAllowedDownloadUri(new Uri("http://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.3.0/a.zip"), isRedirect: false), "HTTP download must be blocked.");
+    }
+
+    private static void TestUpdaterParseReleaseJson()
+    {
+        DateTimeOffset now = new(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+
+        var draft = ReleaseUpdateService.ParseReleaseJson("{\"draft\":true,\"tag_name\":\"v9.0.0\"}", "1.2.0", now);
+        Assert(draft.Status == UpdateCheckStatus.UpToDate, "Draft release must be ignored.");
+
+        var pre = ReleaseUpdateService.ParseReleaseJson("{\"prerelease\":true,\"tag_name\":\"v9.0.0\"}", "1.2.0", now);
+        Assert(pre.Status == UpdateCheckStatus.UpToDate, "Prerelease must be ignored.");
+
+        var same = ReleaseUpdateService.ParseReleaseJson("{\"tag_name\":\"v1.2.0\",\"html_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/tag/v1.2.0\"}", "1.2.0", now);
+        Assert(same.Status == UpdateCheckStatus.UpToDate, "Equal version must report UpToDate.");
+
+        string validJson = "{\"tag_name\":\"v1.3.0\",\"body\":\"Bug fixes\",\"html_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/tag/v1.3.0\",\"assets\":[" +
+            "{\"name\":\"PowerTray-Portable-1.3.0-win-x64.zip\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.3.0/PowerTray-Portable-1.3.0-win-x64.zip\",\"size\":1024}," +
+            "{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.3.0/SHA256SUMS.txt\",\"size\":200}]}";
+        var ok = ReleaseUpdateService.ParseReleaseJson(validJson, "1.2.0", now);
+        Assert(ok.Status == UpdateCheckStatus.UpdateAvailable && ok.LatestVersion == "1.3.0" && ok.PortableZipAsset is not null && ok.ChecksumsAsset is not null,
+            "Valid v1.3.0 release with ZIP and SHA256SUMS must be installable.");
+
+        string noSumsJson = "{\"tag_name\":\"v1.3.0\",\"assets\":[{\"name\":\"PowerTray-Portable-1.3.0-win-x64.zip\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.3.0/PowerTray-Portable-1.3.0-win-x64.zip\",\"size\":1024}]}";
+        var noSums = ReleaseUpdateService.ParseReleaseJson(noSumsJson, "1.2.0", now);
+        Assert(noSums.Status == UpdateCheckStatus.UpdateAvailable && noSums.ChecksumsAsset is null, "Missing SHA256SUMS must leave ChecksumsAsset null.");
+
+        string evilUrlJson = "{\"tag_name\":\"v1.3.0\",\"assets\":[{\"name\":\"PowerTray-Portable-1.3.0-win-x64.zip\",\"browser_download_url\":\"https://evil.example.com/PowerTray-Portable-1.3.0-win-x64.zip\",\"size\":1024}," +
+            "{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.3.0/SHA256SUMS.txt\",\"size\":200}]}";
+        var evil = ReleaseUpdateService.ParseReleaseJson(evilUrlJson, "1.2.0", now);
+        Assert(evil.PortableZipAsset is null, "Untrusted asset download URL must be rejected.");
+    }
+
+    private static void TestUpdaterSha256Verification()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string file = Path.Combine(dir, "PowerTray-Portable-1.3.0-win-x64.zip");
+            File.WriteAllText(file, "hello power tray");
+            string goodHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file))).ToLowerInvariant();
+            string sums = $"{goodHash.ToUpperInvariant()} *PowerTray-Portable-1.3.0-win-x64.zip\n{new string('a', 64)}  other.zip\n";
+
+            Assert(ReleaseUpdateService.ParseSha256Sums(sums, "PowerTray-Portable-1.3.0-win-x64.zip", out string parsed) && parsed == goodHash,
+                "ParseSha256Sums must match asterisk & uppercase digest.");
+            Assert(!ReleaseUpdateService.ParseSha256Sums(sums, "missing.zip", out _), "ParseSha256Sums must fail for missing filename.");
+            Assert(!ReleaseUpdateService.ParseSha256Sums("abc123  PowerTray-Portable-1.3.0-win-x64.zip", "PowerTray-Portable-1.3.0-win-x64.zip", out _),
+                "ParseSha256Sums must reject short hashes.");
+            Assert(ReleaseUpdateService.VerifyFileSha256(file, goodHash), "VerifyFileSha256 must accept matching digest.");
+            Assert(!ReleaseUpdateService.VerifyFileSha256(file, new string('0', 64)), "VerifyFileSha256 must reject mismatched digest.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestUpdaterZipSlipProtection()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string makeZip(string name, params string[] entries)
+            {
+                string path = Path.Combine(dir, name);
+                using var fs = new FileStream(path, FileMode.Create);
+                using var za = new ZipArchive(fs, ZipArchiveMode.Create);
+                foreach (string entry in entries)
+                {
+                    using var sw = new StreamWriter(za.CreateEntry(entry).Open());
+                    sw.Write("x");
+                }
+                return path;
+            }
+
+            string clean = makeZip("clean.zip", "PowerTray.exe", "sub/helper.dll");
+            using (var z = ZipFile.OpenRead(clean))
+            {
+                Assert(ReleaseUpdateService.ValidateZipEntriesNoSlip(z, Path.Combine(dir, "out1"), out string err), $"Clean zip rejected: {err}");
+            }
+
+            string slip = makeZip("slip.zip", "PowerTray.exe", "../evil.dll");
+            using (var z = ZipFile.OpenRead(slip))
+            {
+                Assert(!ReleaseUpdateService.ValidateZipEntriesNoSlip(z, Path.Combine(dir, "out2"), out _), "Traversal zip entry must be rejected.");
+            }
+
+            string rooted = makeZip("rooted.zip", "PowerTray.exe", "/Windows/evil.dll");
+            using (var z = ZipFile.OpenRead(rooted))
+            {
+                Assert(!ReleaseUpdateService.ValidateZipEntriesNoSlip(z, Path.Combine(dir, "out3"), out _), "Rooted zip entry must be rejected.");
+            }
+
+            string noExe = makeZip("noexe.zip", "other.dll");
+            using (var z = ZipFile.OpenRead(noExe))
+            {
+                Assert(!ReleaseUpdateService.ValidateZipEntriesNoSlip(z, Path.Combine(dir, "out4"), out _), "Archive missing PowerTray.exe must be rejected.");
+            }
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestUpdaterScriptSafety()
+    {
+        string script = ReleaseUpdateService.BuildUpdaterScript(
+            @"C:\Users\O'Brien\AppData\Local\Programs\PowerTray",
+            @"C:\Temp\staged",
+            @"C:\Temp\work",
+            "1.3.0",
+            "O'Brien");
+        Assert(script.Contains(@"O''Brien", StringComparison.Ordinal), "PowerShell single quotes must be escaped.");
+        Assert(script.Contains(@"Local\PowerTray.RequestExit.O''Brien", StringComparison.Ordinal), "Must signal same-user graceful exit event.");
+        Assert(script.Contains("unins000.exe", StringComparison.Ordinal), "Must preserve Inno Setup uninstaller metadata.");
+        Assert(!script.Contains("Stop-Process", StringComparison.OrdinalIgnoreCase), "Updater script must never force-kill PowerTray.");
+    }
+
+    private static void TestUpdaterConfigAndUiInvariants()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var def = new AppConfig();
+            Assert(!def.AutoCheckForUpdates, "AutoCheckForUpdates must default to false (opt-in zero background network).");
+
+            var store = new ConfigStore(Path.Combine(dir, "config.json"));
+            def.AutoCheckForUpdates = true;
+            store.Save(def);
+            var (reloaded, warn) = store.Load();
+            Assert(warn is null && reloaded.AutoCheckForUpdates, "AutoCheckForUpdates must round-trip cleanly.");
+
+            string appDir = Path.Combine(FindRepoRoot(), "src", "PowerTray.App");
+            string flyoutXaml = File.ReadAllText(Path.Combine(appDir, "QuickFlyoutWindow.xaml"));
+            string dashXaml = File.ReadAllText(Path.Combine(appDir, "DashboardWindow.xaml"));
+            string ctrlCs = File.ReadAllText(Path.Combine(appDir, "AppController.cs"));
+            string appCs = File.ReadAllText(Path.Combine(appDir, "App.xaml.cs"));
+
+            Assert(flyoutXaml.Contains("x:Name=\"FlyoutVersionButton\"", StringComparison.Ordinal), "Flyout must expose clickable version badge.");
+            Assert(dashXaml.Contains("x:Name=\"SidebarVersionButton\"", StringComparison.Ordinal) &&
+                   dashXaml.Contains("x:Name=\"SetAutoCheckUpdatesToggle\"", StringComparison.Ordinal) &&
+                   dashXaml.Contains("x:Name=\"BtnCheckUpdates\"", StringComparison.Ordinal) &&
+                   dashXaml.Contains("x:Name=\"BtnApplyUpdate\"", StringComparison.Ordinal),
+                "Dashboard must expose sidebar version badge and Settings updater controls.");
+            Assert(ctrlCs.Contains("_fanCoordinator.IsSupervisionActive || CachedJournal.HasFanSafetyObligation || CachedJournal.HasAnyPendingResource", StringComparison.Ordinal),
+                "ApplyAvailableUpdateAsync must block updates during manual fan supervision or pending restore obligations.");
+            Assert(appCs.Contains("_controller.MaybeAutoCheckForUpdates();", StringComparison.Ordinal),
+                "App must trigger opt-in MaybeAutoCheckForUpdates when opening flyout/Settings.");
+        }
+        finally { Directory.Delete(dir, true); }
     }
 
     private static void AssertThrows<TException>(Action action) where TException : Exception

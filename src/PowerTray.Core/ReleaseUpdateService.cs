@@ -1,0 +1,721 @@
+using System.IO.Compression;
+using System.Net;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+namespace PowerTray.Core;
+
+public enum UpdateCheckStatus
+{
+    NotChecked = 0,
+    Checking = 1,
+    UpToDate = 2,
+    UpdateAvailable = 3,
+    Error = 4,
+}
+
+public sealed record ReleaseAssetInfo(
+    string FileName,
+    string DownloadUrl,
+    long SizeBytes);
+
+public sealed record UpdateCheckResult(
+    UpdateCheckStatus Status,
+    string CurrentVersion,
+    string? LatestVersion,
+    string? ReleaseNotes,
+    string? ReleasePageUrl,
+    ReleaseAssetInfo? PortableZipAsset,
+    ReleaseAssetInfo? ChecksumsAsset,
+    string Message,
+    DateTimeOffset CheckedAtUtc);
+
+/// <summary>
+/// Zero-dependency, allowlisted, SHA-256-verified GitHub Releases updater.
+/// - Never contacts GitHub unless the user clicks "Check for updates" or opts in via Settings.
+/// - Strictly allowlists https://api.github.com/repos/ramamoo3/Power-Tray-for-Windows/...
+///   and https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/... (plus *.githubusercontent.com redirects).
+/// - Hard-aborts on missing/mismatched SHA256SUMS.txt, oversize downloads (>250 MB), or zip-slip entries.
+/// - Note: releases are currently unsigned, so SHA-256 verification protects download integrity
+///   against corruption/wrong-asset swaps, not against a compromised GitHub release account.
+/// </summary>
+public sealed class ReleaseUpdateService : IDisposable
+{
+    public const string RepoOwner = "ramamoo3";
+    public const string RepoName = "Power-Tray-for-Windows";
+    public const string LatestReleaseApiUrl = $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/latest";
+    public const string ReleasesPageUrl = $"https://github.com/{RepoOwner}/{RepoName}/releases";
+    public const long MaxAssetBytes = 250L * 1024 * 1024;
+    public const long MaxMetadataBytes = 2L * 1024 * 1024;
+    public const string ChecksumsFileName = "SHA256SUMS.txt";
+
+    private readonly HttpClient _http;
+    private readonly bool _ownsHttp;
+
+    public ReleaseUpdateService(HttpClient? httpClient = null)
+    {
+        if (httpClient is not null)
+        {
+            _http = httpClient;
+            _ownsHttp = false;
+        }
+        else
+        {
+            var handler = new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+            };
+            _http = new HttpClient(handler)
+            {
+                Timeout = TimeSpan.FromSeconds(45),
+            };
+            _http.DefaultRequestHeaders.UserAgent.ParseAdd($"PowerTrayForWindows/{AppVersionInfo.Current}");
+            _http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+            _ownsHttp = true;
+        }
+    }
+
+    public static bool TryParseSemVer(string? input, out Version version)
+    {
+        version = new Version(0, 0, 0);
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            return false;
+        }
+
+        string trimmed = input.Trim();
+        if (trimmed.StartsWith("v", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed[1..];
+        }
+
+        // Reject prerelease/build suffixes (-rc1, -beta, etc.) and incomplete versions.
+        if (trimmed.Contains('-', StringComparison.Ordinal) || trimmed.Contains('+', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        string[] parts = trimmed.Split('.');
+        if (parts.Length != 3)
+        {
+            return false;
+        }
+
+        if (int.TryParse(parts[0], out int maj) && maj >= 0 &&
+            int.TryParse(parts[1], out int min) && min >= 0 &&
+            int.TryParse(parts[2], out int pat) && pat >= 0)
+        {
+            version = new Version(maj, min, pat);
+            return true;
+        }
+
+        return false;
+    }
+
+    public static bool IsAllowedMetadataUri(Uri uri) =>
+        uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) &&
+        uri.Host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase) &&
+        uri.AbsolutePath.StartsWith($"/repos/{RepoOwner}/{RepoName}/", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsAllowedDownloadUri(Uri uri, bool isRedirect = false)
+    {
+        if (!uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) &&
+            uri.AbsolutePath.StartsWith($"/{RepoOwner}/{RepoName}/releases/download/", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (isRedirect &&
+            (uri.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase) ||
+             uri.Host.Equals("githubusercontent.com", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    public static UpdateCheckResult ParseReleaseJson(string json, string currentVersion, DateTimeOffset? nowUtc = null)
+    {
+        DateTimeOffset ts = nowUtc ?? DateTimeOffset.UtcNow;
+        if (!TryParseSemVer(currentVersion, out Version currentVer))
+        {
+            return new UpdateCheckResult(UpdateCheckStatus.Error, currentVersion, null, null, ReleasesPageUrl, null, null,
+                $"Current version '{currentVersion}' is not a valid SemVer tag.", ts);
+        }
+
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(json);
+            JsonElement root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return new UpdateCheckResult(UpdateCheckStatus.Error, currentVersion, null, null, ReleasesPageUrl, null, null,
+                    "Unexpected release metadata format.", ts);
+            }
+
+            if (root.TryGetProperty("draft", out JsonElement draftEl) && draftEl.ValueKind == JsonValueKind.True)
+            {
+                return new UpdateCheckResult(UpdateCheckStatus.UpToDate, currentVersion, null, null, ReleasesPageUrl, null, null,
+                    "No published release newer than the installed version.", ts);
+            }
+
+            if (root.TryGetProperty("prerelease", out JsonElement preEl) && preEl.ValueKind == JsonValueKind.True)
+            {
+                return new UpdateCheckResult(UpdateCheckStatus.UpToDate, currentVersion, null, null, ReleasesPageUrl, null, null,
+                    "Latest release is a prerelease; staying on current stable build.", ts);
+            }
+
+            string? tag = root.TryGetProperty("tag_name", out JsonElement tagEl) ? tagEl.GetString() : null;
+            if (!TryParseSemVer(tag, out Version latestVer))
+            {
+                return new UpdateCheckResult(UpdateCheckStatus.Error, currentVersion, tag, null, ReleasesPageUrl, null, null,
+                    "Latest GitHub release tag is not a valid stable SemVer version.", ts);
+            }
+
+            string? htmlUrl = root.TryGetProperty("html_url", out JsonElement urlEl) ? urlEl.GetString() : ReleasesPageUrl;
+            string safePageUrl = htmlUrl is not null && htmlUrl.StartsWith($"https://github.com/{RepoOwner}/{RepoName}/", StringComparison.OrdinalIgnoreCase)
+                ? htmlUrl
+                : ReleasesPageUrl;
+            string? body = root.TryGetProperty("body", out JsonElement bodyEl) ? bodyEl.GetString() : null;
+
+            string latestStr = $"{latestVer.Major}.{latestVer.Minor}.{latestVer.Build}";
+            if (latestVer <= currentVer)
+            {
+                return new UpdateCheckResult(UpdateCheckStatus.UpToDate, currentVersion, latestStr, body, safePageUrl, null, null,
+                    $"You are up to date (v{currentVersion}).", ts);
+            }
+
+            string expectedZip = $"PowerTray-Portable-{latestStr}-win-x64.zip";
+            ReleaseAssetInfo? zipAsset = null;
+            ReleaseAssetInfo? sumsAsset = null;
+
+            if (root.TryGetProperty("assets", out JsonElement assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (JsonElement a in assetsEl.EnumerateArray())
+                {
+                    string? name = a.TryGetProperty("name", out JsonElement nEl) ? nEl.GetString() : null;
+                    string? dl = a.TryGetProperty("browser_download_url", out JsonElement dlEl) ? dlEl.GetString() : null;
+                    long size = a.TryGetProperty("size", out JsonElement sEl) && sEl.TryGetInt64(out long sv) ? sv : -1;
+
+                    if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(dl) ||
+                        !Uri.TryCreate(dl, UriKind.Absolute, out Uri? dlUri) ||
+                        !IsAllowedDownloadUri(dlUri, isRedirect: false))
+                    {
+                        continue;
+                    }
+
+                    if (name.Equals(expectedZip, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (size > 0 && size <= MaxAssetBytes)
+                        {
+                            zipAsset = new ReleaseAssetInfo(name, dl, size);
+                        }
+                    }
+                    else if (name.Equals(ChecksumsFileName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (size > 0 && size <= MaxMetadataBytes)
+                        {
+                            sumsAsset = new ReleaseAssetInfo(name, dl, size);
+                        }
+                    }
+                }
+            }
+
+            if (zipAsset is null || sumsAsset is null)
+            {
+                return new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, currentVersion, latestStr, body, safePageUrl, zipAsset, sumsAsset,
+                    $"v{latestStr} is available on GitHub (in-app download requires {expectedZip} and {ChecksumsFileName}).", ts);
+            }
+
+            return new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, currentVersion, latestStr, body, safePageUrl, zipAsset, sumsAsset,
+                $"Update available: v{latestStr} (installed v{currentVersion}).", ts);
+        }
+        catch (Exception ex)
+        {
+            return new UpdateCheckResult(UpdateCheckStatus.Error, currentVersion, null, null, ReleasesPageUrl, null, null,
+                $"Could not parse release metadata: {ex.Message}", ts);
+        }
+    }
+
+    public static bool ParseSha256Sums(string sumsText, string expectedFileName, out string hexHashLower)
+    {
+        hexHashLower = string.Empty;
+        if (string.IsNullOrWhiteSpace(sumsText) || string.IsNullOrWhiteSpace(expectedFileName))
+        {
+            return false;
+        }
+
+        string[] lines = sumsText.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        foreach (string rawLine in lines)
+        {
+            string line = rawLine.Trim();
+            if (line.Length < 66) continue;
+            // Format: "<64-hex>  <filename>" or "<64-hex> *<filename>"
+            int spaceIdx = line.IndexOfAny(new[] { ' ', '\t' });
+            if (spaceIdx != 64) continue;
+
+            string hash = line[..64].ToLowerInvariant();
+            if (!IsHex64(hash)) continue;
+
+            string filePart = line[(spaceIdx + 1)..].Trim().TrimStart('*');
+            if (filePart.Equals(expectedFileName, StringComparison.OrdinalIgnoreCase))
+            {
+                hexHashLower = hash;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsHex64(string value)
+    {
+        if (value.Length != 64) return false;
+        foreach (char c in value)
+        {
+            bool ok = (c is >= '0' and <= '9') || (c is >= 'a' and <= 'f');
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    public static bool VerifyFileSha256(string filePath, string expectedHexLower)
+    {
+        if (!File.Exists(filePath) || !IsHex64(expectedHexLower))
+        {
+            return false;
+        }
+
+        byte[] expectedBytes = Convert.FromHexString(expectedHexLower);
+        using FileStream fs = File.OpenRead(filePath);
+        using var sha = SHA256.Create();
+        byte[] actualBytes = sha.ComputeHash(fs);
+        return CryptographicOperations.FixedTimeEquals(actualBytes, expectedBytes);
+    }
+
+    public static bool ValidateZipEntriesNoSlip(ZipArchive archive, string destinationRoot, out string error)
+    {
+        error = string.Empty;
+        string rootFull = Path.GetFullPath(destinationRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string rootPrefix = rootFull + Path.DirectorySeparatorChar;
+
+        if (archive.Entries.Count == 0 || archive.Entries.Count > 2000)
+        {
+            error = "Update archive entry count is invalid.";
+            return false;
+        }
+
+        bool foundExe = false;
+        foreach (ZipArchiveEntry entry in archive.Entries)
+        {
+            string rawName = entry.FullName;
+            if (string.IsNullOrWhiteSpace(rawName) || rawName.IndexOfAny(new[] { ':', '*', '?', '\0', '\r', '\n' }) >= 0)
+            {
+                error = $"Rejected invalid archive entry name: '{rawName}'.";
+                return false;
+            }
+
+            if (Path.IsPathRooted(rawName))
+            {
+                error = $"Rejected rooted archive entry: '{rawName}'.";
+                return false;
+            }
+
+            string normalized = rawName.Replace('/', Path.DirectorySeparatorChar);
+            string[] segments = normalized.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+            foreach (string seg in segments)
+            {
+                if (seg == ".." || seg == ".")
+                {
+                    error = $"Rejected traversal archive entry: '{rawName}'.";
+                    return false;
+                }
+            }
+
+            if (rawName.EndsWith('/') || rawName.EndsWith('\\'))
+            {
+                continue;
+            }
+
+            string fullTarget = Path.GetFullPath(Path.Combine(rootFull, normalized));
+            if (!fullTarget.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                error = $"Archive entry escapes destination directory: '{rawName}'.";
+                return false;
+            }
+
+            if (string.Equals(normalized, "PowerTray.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                foundExe = true;
+            }
+        }
+
+        if (!foundExe)
+        {
+            error = "Update archive does not contain PowerTray.exe at archive root.";
+            return false;
+        }
+
+        return true;
+    }
+
+    public async Task<UpdateCheckResult> CheckForUpdatesAsync(string currentVersion, CancellationToken ct = default)
+    {
+        var apiUri = new Uri(LatestReleaseApiUrl);
+        if (!IsAllowedMetadataUri(apiUri))
+        {
+            return new UpdateCheckResult(UpdateCheckStatus.Error, currentVersion, null, null, ReleasesPageUrl, null, null,
+                "Blocked non-allowlisted update metadata URL.", DateTimeOffset.UtcNow);
+        }
+
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, apiUri);
+            using HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return new UpdateCheckResult(UpdateCheckStatus.Error, currentVersion, null, null, ReleasesPageUrl, null, null,
+                    $"GitHub update check returned HTTP {(int)resp.StatusCode}.", DateTimeOffset.UtcNow);
+            }
+
+            byte[] bytes = await ReadBoundedBytesAsync(resp.Content, MaxMetadataBytes, ct).ConfigureAwait(false);
+            string json = Encoding.UTF8.GetString(bytes);
+            return ParseReleaseJson(json, currentVersion, DateTimeOffset.UtcNow);
+        }
+        catch (Exception ex)
+        {
+            return new UpdateCheckResult(UpdateCheckStatus.Error, currentVersion, null, null, ReleasesPageUrl, null, null,
+                $"Could not check GitHub for updates: {ex.Message}", DateTimeOffset.UtcNow);
+        }
+    }
+
+    /// <summary>
+    /// Downloads the release ZIP and SHA256SUMS.txt into an isolated temp folder, verifies SHA-256,
+    /// validates zero zip-slip, extracts cleanly, and returns the path to the detached PowerShell swap script.
+    /// </summary>
+    public async Task<(bool Succeeded, string? ScriptPath, string? StagingDir, string Message)> DownloadAndStageUpdateAsync(
+        UpdateCheckResult check,
+        string installDir,
+        IProgress<string>? progress = null,
+        CancellationToken ct = default)
+    {
+        if (check.Status != UpdateCheckStatus.UpdateAvailable ||
+            check.LatestVersion is null ||
+            check.PortableZipAsset is null ||
+            check.ChecksumsAsset is null)
+        {
+            return (false, null, null, "No verified portable update package is available for in-app installation.");
+        }
+
+        string canonInstall = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (!File.Exists(Path.Combine(canonInstall, "PowerTray.exe")))
+        {
+            return (false, null, null, "Cannot determine current PowerTray.exe install folder.");
+        }
+
+        string assetFileName = Path.GetFileName(check.PortableZipAsset.FileName);
+        if (string.IsNullOrWhiteSpace(assetFileName) ||
+            !string.Equals(assetFileName, check.PortableZipAsset.FileName, StringComparison.Ordinal))
+        {
+            return (false, null, null, "Update asset filename is invalid.");
+        }
+
+        string workRoot = Path.Combine(Path.GetTempPath(), $"PowerTray-Update-{check.LatestVersion}-{Guid.NewGuid():N}");
+        string stagingDir = Path.Combine(workRoot, "staged");
+        string zipPath = Path.Combine(workRoot, assetFileName);
+        string sumsPath = Path.Combine(workRoot, ChecksumsFileName);
+
+        try
+        {
+            Directory.CreateDirectory(stagingDir);
+
+            progress?.Report($"Downloading {ChecksumsFileName}…");
+            await DownloadAllowlistedFileAsync(new Uri(check.ChecksumsAsset.DownloadUrl), sumsPath, MaxMetadataBytes, ct).ConfigureAwait(false);
+            string sumsText = await File.ReadAllTextAsync(sumsPath, Encoding.UTF8, ct).ConfigureAwait(false);
+            if (!ParseSha256Sums(sumsText, check.PortableZipAsset.FileName, out string expectedSha))
+            {
+                CleanupQuietly(workRoot);
+                return (false, null, null, $"Could not find a valid SHA-256 entry for {check.PortableZipAsset.FileName} in {ChecksumsFileName}.");
+            }
+
+            progress?.Report($"Downloading v{check.LatestVersion}…");
+            await DownloadAllowlistedFileAsync(new Uri(check.PortableZipAsset.DownloadUrl), zipPath, MaxAssetBytes, ct).ConfigureAwait(false);
+
+            progress?.Report("Verifying SHA-256 checksum…");
+            if (!VerifyFileSha256(zipPath, expectedSha))
+            {
+                CleanupQuietly(workRoot);
+                return (false, null, null, "SHA-256 verification FAILED — update aborted and temporary files deleted.");
+            }
+
+            progress?.Report("Extracting & validating archive…");
+            using (ZipArchive archive = ZipFile.OpenRead(zipPath))
+            {
+                if (!ValidateZipEntriesNoSlip(archive, stagingDir, out string zipErr))
+                {
+                    CleanupQuietly(workRoot);
+                    return (false, null, null, zipErr);
+                }
+
+                string rootPrefix = Path.GetFullPath(stagingDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                foreach (ZipArchiveEntry entry in archive.Entries)
+                {
+                    if (entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
+                    {
+                        continue;
+                    }
+                    string normalized = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
+                    string target = Path.GetFullPath(Path.Combine(stagingDir, normalized));
+                    if (!target.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        CleanupQuietly(workRoot);
+                        return (false, null, null, "Archive extraction safety check failed.");
+                    }
+                    string? parent = Path.GetDirectoryName(target);
+                    if (!string.IsNullOrEmpty(parent))
+                    {
+                        Directory.CreateDirectory(parent);
+                    }
+                    entry.ExtractToFile(target, overwrite: true);
+                }
+            }
+
+            string scriptPath = Path.Combine(workRoot, "Apply-Update.ps1");
+            string script = BuildUpdaterScript(canonInstall, stagingDir, workRoot, check.LatestVersion, Environment.UserName);
+            await File.WriteAllTextAsync(scriptPath, script, new UTF8Encoding(false), ct).ConfigureAwait(false);
+
+            return (true, scriptPath, stagingDir, $"Verified v{check.LatestVersion} (SHA-256 matched). Ready to restart and apply.");
+        }
+        catch (Exception ex)
+        {
+            CleanupQuietly(workRoot);
+            return (false, null, null, $"Update download failed: {ex.Message}");
+        }
+    }
+
+    public static string BuildUpdaterScript(
+        string installDir,
+        string stagingDir,
+        string workRoot,
+        string targetVersion,
+        string userName)
+    {
+        static string EscPs(string s) => s.Replace("'", "''", StringComparison.Ordinal);
+
+        return $@"$ErrorActionPreference = 'Stop'
+$installDir = '{EscPs(installDir)}'
+$stagingDir = '{EscPs(stagingDir)}'
+$workRoot = '{EscPs(workRoot)}'
+$targetVersion = '{EscPs(targetVersion)}'
+$exitEventName = 'Local\PowerTray.RequestExit.{EscPs(userName)}'
+$exePath = Join-Path $installDir 'PowerTray.exe'
+$backupDir = Join-Path (Split-Path -Parent $installDir) ('PowerTray-backup-' + $PID)
+
+function Get-MatchingProcs {{
+    @(Get-Process -Name 'PowerTray' -ErrorAction SilentlyContinue | Where-Object {{
+        try {{ $_.MainModule.FileName.Equals($exePath, [StringComparison]::OrdinalIgnoreCase) }} catch {{ $false }}
+    }})
+}}
+
+try {{
+    $ev = [System.Threading.EventWaitHandle]::OpenExisting($exitEventName)
+    try {{ $null = $ev.Set() }} finally {{ $ev.Dispose() }}
+}} catch {{ }}
+
+$deadline = [DateTime]::UtcNow.AddSeconds(12)
+while ([DateTime]::UtcNow -lt $deadline) {{
+    if ((Get-MatchingProcs).Count -eq 0) {{ break }}
+    Start-Sleep -Milliseconds 250
+}}
+if ((Get-MatchingProcs).Count -gt 0) {{
+    exit 2
+}}
+
+$movedToBackup = @()
+$copiedNew = @()
+try {{
+    $null = [System.IO.Directory]::CreateDirectory($backupDir)
+    # Preserve helper/uninstaller scripts and Inno Setup uninstaller metadata if present.
+    $keepNames = @('Uninstall-PowerTray.ps1', 'PowerTray.InstallHelpers.ps1', 'unins000.exe', 'unins000.dat')
+    $existingItems = @(Get-ChildItem -LiteralPath $installDir -Force)
+    foreach ($item in $existingItems) {{
+        if ($keepNames -contains $item.Name) {{ continue }}
+        $dest = Join-Path $backupDir $item.Name
+        Move-Item -LiteralPath $item.FullName -Destination $dest -Force
+        $movedToBackup += @{{ Name = $item.Name; From = $item.FullName; Backup = $dest }}
+    }}
+
+    $stagedItems = @(Get-ChildItem -LiteralPath $stagingDir -Recurse -File -Force)
+    $ownedRel = New-Object System.Collections.Generic.List[string]
+    foreach ($sf in $stagedItems) {{
+        $rel = $sf.FullName.Substring($stagingDir.Length).TrimStart('\', '/')
+        $dest = Join-Path $installDir $rel
+        $parent = [System.IO.Path]::GetDirectoryName($dest)
+        if (-not (Test-Path -LiteralPath $parent)) {{
+            $null = [System.IO.Directory]::CreateDirectory($parent)
+        }}
+        Copy-Item -LiteralPath $sf.FullName -Destination $dest -Force
+        $copiedNew += $dest
+        $ownedRel.Add($rel.Replace('/', '\'))
+    }}
+
+    foreach ($k in $keepNames) {{
+        if (Test-Path -LiteralPath (Join-Path $installDir $k) -PathType Leaf) {{
+            $ownedRel.Add($k)
+        }}
+    }}
+
+    $manifestPath = Join-Path $installDir 'powertray-install-manifest.json'
+    $manifest = [ordered]@{{
+        schemaVersion  = 1
+        appId          = 'PowerTray'
+        version        = $targetVersion
+        installedAtUtc = (Get-Date).ToUniversalTime().ToString('o')
+        installDir     = $installDir
+        files          = @($ownedRel | Sort-Object -Unique)
+    }}
+    $tmpManifest = ""$manifestPath.$PID.tmp""
+    [System.IO.File]::WriteAllText($tmpManifest, ($manifest | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $tmpManifest -Destination $manifestPath -Force
+
+    $proc = Start-Process -FilePath $exePath -WorkingDirectory $installDir -PassThru
+    Start-Sleep -Seconds 2
+    if (-not (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue)) {{
+        throw 'Updated PowerTray.exe exited immediately after launch.'
+    }}
+
+    Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+    exit 0
+}} catch {{
+    # Automatic rollback on copy or launch failure!
+    foreach ($f in $copiedNew) {{
+        Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+    }}
+    foreach ($m in $movedToBackup) {{
+        if (Test-Path -LiteralPath $m.Backup) {{
+            Move-Item -LiteralPath $m.Backup -Destination $m.From -Force -ErrorAction SilentlyContinue
+        }}
+    }}
+    Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $exePath -PathType Leaf) {{
+        Start-Process -FilePath $exePath -WorkingDirectory $installDir -ErrorAction SilentlyContinue | Out-Null
+    }}
+    exit 1
+}}
+";
+    }
+
+    private async Task DownloadAllowlistedFileAsync(Uri initialUri, string destPath, long maxBytes, CancellationToken ct)
+    {
+        if (!IsAllowedDownloadUri(initialUri, isRedirect: false))
+        {
+            throw new InvalidOperationException($"Blocked non-allowlisted download URL: {initialUri}");
+        }
+
+        Uri current = initialUri;
+        for (int hops = 0; hops < 5; hops++)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, current);
+            using HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if ((int)resp.StatusCode is 301 or 302 or 303 or 307 or 308)
+            {
+                Uri? location = resp.Headers.Location;
+                if (location is null)
+                {
+                    throw new InvalidOperationException("Redirect response missing Location header.");
+                }
+                Uri next = location.IsAbsoluteUri ? location : new Uri(current, location);
+                if (!IsAllowedDownloadUri(next, isRedirect: true))
+                {
+                    throw new InvalidOperationException($"Blocked redirect to untrusted host/scheme: {next}");
+                }
+                current = next;
+                continue;
+            }
+
+            if (!resp.IsSuccessStatusCode)
+            {
+                throw new InvalidOperationException($"Download returned HTTP {(int)resp.StatusCode}.");
+            }
+
+            if (resp.Content.Headers.ContentLength is long cl && cl > maxBytes)
+            {
+                throw new InvalidOperationException($"Download size ({cl} bytes) exceeds limit ({maxBytes} bytes).");
+            }
+
+            await using Stream src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            await using var dst = new FileStream(destPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            byte[] buf = new byte[64 * 1024];
+            long total = 0;
+            while (true)
+            {
+                int read = await src.ReadAsync(buf, ct).ConfigureAwait(false);
+                if (read == 0) break;
+                total += read;
+                if (total > maxBytes)
+                {
+                    throw new InvalidOperationException($"Download exceeded maximum allowed size ({maxBytes} bytes).");
+                }
+                await dst.WriteAsync(buf.AsMemory(0, read), ct).ConfigureAwait(false);
+            }
+            return;
+        }
+
+        throw new InvalidOperationException("Too many redirects while downloading update.");
+    }
+
+    private static async Task<byte[]> ReadBoundedBytesAsync(HttpContent content, long maxBytes, CancellationToken ct)
+    {
+        if (content.Headers.ContentLength is long cl && cl > maxBytes)
+        {
+            throw new InvalidOperationException($"Response size ({cl} bytes) exceeds limit ({maxBytes} bytes).");
+        }
+
+        await using Stream stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        using var ms = new MemoryStream();
+        byte[] buf = new byte[16 * 1024];
+        long total = 0;
+        while (true)
+        {
+            int read = await stream.ReadAsync(buf, ct).ConfigureAwait(false);
+            if (read == 0) break;
+            total += read;
+            if (total > maxBytes)
+            {
+                throw new InvalidOperationException($"Response exceeded limit ({maxBytes} bytes).");
+            }
+            ms.Write(buf, 0, read);
+        }
+        return ms.ToArray();
+    }
+
+    private static void CleanupQuietly(string dir)
+    {
+        try
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+        catch
+        {
+            // Ignore cleanup errors.
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_ownsHttp)
+        {
+            _http.Dispose();
+        }
+    }
+}
