@@ -14,6 +14,6 @@ Captured via `PowerTray.Cli.exe probe --read-only` (zero settings modified):
 | Display | `2560x1600 @ 60 Hz` (supports `60, 75, 100, 120, 240 Hz`) |
 | Razer USB HID | `VID_1532 PID_029F` (read-only; untouched) |
 | Power Scheme | `* Balanced` (`381b4222-f694-41f0-9685-ff5bb260df2e`) |
-| Battery (probe snapshot) | `80%`, `AC Online`, `0.0 W (idle / held at limit)`, `80,527 mWh` full charge capacity |
+| Battery (probe snapshot) | `80%`, `AC Online`, `0.0 W (no net change; near 80% cap)`, `80,527 mWh` full charge capacity |
 | Razer Installed Services | 10 services installed (Chroma SDK, Elevation, Game Manager 3, Update, `RzActionSvc`); 0 matched running names during probe; all left untouched |
 | App GPU Preferences Found | `chrome`, `Antigravity`, `Microsoft Edge` → `LetWindowsDecide` (**recommended: Power saving / Intel UHD**); `AcCoreConsole` → `HighPerformanceDiscrete` |

@@ -55,6 +55,9 @@ jobs:
           dotnet exec tests/PowerTray.Tests/bin/Release/net8.0/PowerTray.Tests.dll
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Test-InstallScripts.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Publish Self-Contained Windows x64 Binaries (.NET 8 LTS)
         shell: pwsh
         run: |

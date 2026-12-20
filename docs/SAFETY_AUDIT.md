@@ -3,7 +3,7 @@
 **Build:** `1.0.0-alpha.7` (`Release`, `TreatWarningsAsErrors=true`, `Nullable=enable`, `AllowUnsafeBlocks=false`)  
 **Date:** 2026-12-20  
 **Total defects identified & fixed across deep line-by-line CTO audits:** **46** (39 core/platform + 6 UI/analytics + 1 Razer ACPI battery sign quirk)  
-**Automated verification:** **70 / 70 tests passing** (including RAPL CPU power & verified min charger draw tests + 2,000 randomized `SafeCore` checks)
+**Automated verification (historical v1.0.0-alpha.7 snapshot):** **70 / 70 tests passing** (see Batch 10 below for current **120 / 120 portable tests + 9 / 9 disposable installer fixture tests** on `feat/v1.2-audit-fixes`).
 
 ---
 
@@ -109,10 +109,18 @@
 - **Hardware Bug Discovered & Fixed (`BatteryRateSignResolver` in `Models.cs` & `Win32BatteryReader.cs`):** Live measurements on the user's `RZ09-0483` plugged into a 60W USB-C PD source proved that Razer's ACPI battery driver reports an **unsigned positive mW rate (`+34–46 W`)** with `IOCTL Charging=True, Discharging=False` while `SystemBatteryState` sets **both** `Charging=1` and `Discharging=1` and physical `RemainingCapacity` drops (`34,742 → 34,635 mWh` over 10s = `−38 W`). Fixed with two-layer verification: always cross-checks `SystemBatteryState.Discharging` AND rolling physical `RemainingCapacity` mWh delta (`>= 3s`) so the Power Flow UI (`▼ −W` red) and `DrainMonitor` always reflect physical energy flow.
 - **Live Battery Percentage Graphs:** Added live `0–100%` Battery Level area charts (with session delta & runtime) on both the Analytics landing page and the Battery page, plus an automatic amber alert when EC Fan Mode is locked to high Manual RPM while temperatures are cool.
 
-## Batch 9 — Standard-User Live RAPL CPU Package Power & Verified Min Charger Draw (`1.0.0-alpha.7`)
+## Batch 9 — Standard-User Live RAPL CPU Package Power (`1.0.0-alpha.7`, superseded wording in v1.2)
 - **Zero-Driver Hardware CPU Power (`Win32CpuPowerReader`):** Reads Windows 11's built-in standard-user `\Energy Meter(RAPL_Package0_PKG / PP0 / PP1)\Power` PDH counters (zero WinRing0, zero kernel drivers, zero admin, zero GPU wake).
-- **Verified Minimum Charger Draw:** When charging or steady on AC, computes `≥ (CPU Package W + Battery Charge W)` as a mathematically honest hardware lower bound without fabricating wall wattage; returns `null` whenever discharging or unplugged.
-- **UI Integration:** Live CPU watts displayed in Tray Flyout (`CPU • X.X W`), Power Flow breakdown (`≥ XX W in`), Dashboard Analytics CPU card, Battery details, and a new live CPU Package Power area graph on the **Power & Modes** page.
+- **Partial Estimate (Clarified in v1.2):** `CPU Package W + Positive Battery Charge W` excludes display, RAM, SSD, fans, dGPU, and conversion losses and uses differently timed sensors; in v1.2 it is removed from primary surfaces and shown only in diagnostics as `"Partial estimate from CPU and battery"` with input ages.
+- **UI Integration:** Live CPU watts displayed in Details/Analytics and on the **Power & Modes** page.
+
+## Batch 10 — v1.2 Audit Fixes (Audit IDs 1–7, Local Branch `feat/v1.2-audit-fixes`)
+- **#1 (Partial fan writes):** `RazerBlade16FanTransaction` (`IRazerHidExchange` seam) verifies Zone 2 (`== rpm`) and Zone 1 (`>= rpm`, honoring documented Blade 16 EC upward adjustment) with typed failure kinds; `SafeExecutor.SetOemFanManualRpm` persists `PendingOemFanManual` before the first HID write and attempts immediate Auto on any failure, exception, or commit failure.
+- **#2 (Failed emergency Auto reset):** `FanControlCoordinator` owns all fan transitions with monotonic `OemThermalWatchdog` (`≥82°C CPU`, `≥78°C GPU`, `≥10s` stale on either sensor), bounded `1, 2, 4, 8, 15s` retry backoff, single in-flight Auto attempt, and deduplicated notifications (once on entry, once on confirmed resolution).
+- **#3 (Restore discarding unresolved OEM changes):** `RecoveryJournal` schema v2 introduces typed reads (`Missing`, `Valid`, `Corrupt`, `UnsupportedSchema`, `IoError` — preserving unreadable files untouched), cross-process mutex (`Local\PowerTray.Journal.<hash>`), flushed atomic writes, validated backups, legacy v1.1 migration (`HasLegacyAmbiguousPending`), per-resource `RestoreAllDetailed()`, and `CrashGuard.Reset()` / CLI exit `0` only on complete reconciliation.
+- **#4, #6, #7 (Installers & uninstallers):** Manifest-based PowerShell install/uninstall (`powertray-install-manifest.json`, `-LiteralPath`, canonical path/overlap/reparse guards, quoted explicit `-InstallDir`, narrow graceful exit event, synchronous CLI exit-code gate preserving binaries/manifest/journal/`-RemoveUserData` on failure); Inno Setup removes `[UninstallDelete] filesandordirs` and blind `[UninstallRun]` and cancels via `InitializeUninstall()` on missing CLI, launch failure, or nonzero exit.
+- **#5 (Exit leaving manual control active):** `AppController.Shutdown` quiesces new manual writes and attempts Auto release independently of `RestoreOnFullExit`; interactive Auto failure keeps the tray alive with Retry / explicit exit-with-recovery-pending / Cancel.
+- **Verification Scope Disclosure:** All Slice A–E tests (`120/120` C# unit/fault-injection + `9/9` PowerShell disposable fixture tests) run against fakes and temporary directories. Live Razer Blade 16 firmware fault injection, Inno Setup VM execution (`ISCC.exe` not installed locally), `.NET 8` CI execution (local SDK is `.NET 6.0.423`), multi-monitor DPI/accessibility matrix, and owner A/B/A cable check remain separate manual/CI verification items.
 
 ### Built Artifact SHA-256 Checksums (`dist/PowerTray-v1.0.7/`)
 - `PowerTray.exe` (apphost): `89D5023B08B7AA1302A4E6E3D9470E40206636B20CBDF16F95398A80C4CF2554`

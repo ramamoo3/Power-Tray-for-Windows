@@ -15,5 +15,7 @@ Software builds, automated tests, and static audits passed — complete these ph
 - [ ] 11. Forced process termination (Task Manager End Task) → relaunch → verify Recovery Journal & Restore.
 - [ ] 12. 2-hour Chrome (60–100 tabs) + Antigravity + Codex session on 100W USB-C after routing browsers/agents to Intel UHD.
 - [ ] 13. Local LLM workload (Ollama / LM Studio) on 330W adapter & return to Portable/Balanced afterward.
-- [ ] 14. Independent temperature & wattage check (optional inline USB-C wattmeter).
-- [ ] 15. Extended daily-use stability before considering optional auto-start.
+- [ ] 14. Independent temperature & wattage check (optional inline USB-C wattmeter) + guided **Compare cables (A/B/A)** session when investigating a `60 W` EC class reading.
+- [ ] 15. Verify safe uninstall/upgrade in a disposable directory (or confirm `PowerTray.Cli.exe restore` returns exit `0` before uninstalling or downgrading).
+- [ ] 16. Note: Manual fan control (`0x029F`) remains opt-in only. Zone 1 setpoint read-back may be raised upward by Blade 16 firmware; setpoints are not tachometer RPM. Complete live thermal recovery verification before unattended manual fan use.
+- [ ] 17. Extended daily-use stability before considering optional auto-start.

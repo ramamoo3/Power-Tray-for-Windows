@@ -161,7 +161,7 @@ Seven clean, resizable macOS System Settings views (`Analytics`, `Thermals & Fan
   - Dedicated VRAM used / total (e.g., `4 MB / 11.7 GB`)
   - **The exact processes holding VRAM on your dGPU** (e.g., `Held by: lghub_system_tray (5 MB)`) — immediately exposing hidden tray apps preventing GPU sleep!
   - The instant the dGPU enters `Sleeping (D3)`, all GPU PDH handles are closed immediately.
-- **Per-App Graphics Preferences + One-Click *"Optimize Everyday Apps (iGPU)"*:** Auto-detects everyday Win32 apps (`Chrome`, `Edge`, `Brave`, `Firefox`, `Spotify`, `VS Code`, `Cursor`, `Antigravity`, `Discord`, `Slack`, `Notion`, `Obsidian`, `Logitech G HUB Tray`) while keeping local AI & 3D apps (`Ollama`, `LM Studio`, `Whisper Windows`, `Blender`, `Fusion 360`, games) untouched. Every HKCU registry change preserves extra Windows flags (e.g., `AutoHDREnable=0;`) and is 100% reversible via **Restore Defaults**.
+- **Per-App Graphics Preferences + One-Click *"Optimize Everyday Apps (iGPU)"*:** Auto-detects everyday Win32 apps (`Chrome`, `Edge`, `Brave`, `Firefox`, `Spotify`, `VS Code`, `Cursor`, `Antigravity`, `Discord`, `Slack`, `Notion`, `Obsidian`, `Logitech G HUB Tray`) while keeping local AI & 3D apps (`Ollama`, `LM Studio`, `Whisper Windows`, `Blender`, `Fusion 360`, games) untouched. Every HKCU registry change preserves extra Windows flags (e.g., `AutoHDREnable=0;`) and is recorded for rollback via **Restore changes…**.
 
 ### 4. Uncapped-Clock Power Control & Smart Display Refresh Switching
 - **Zero Frequency Capping:** Every profile keeps `PROCTHROTTLEMAX = 100%` so your laptop never artificially caps peak CPU speed. Efficiency comes from tuning Windows' native Intel/AMD **Energy Performance Preference (`PERFEPP` & Hybrid P-core `PERFEPP1`)**, **Boost Mode (`PERFBOOSTMODE`)**, **Boost Policy (`PERFBOOSTPOL`)**, and **PCIe ASPM**.
@@ -324,7 +324,7 @@ All five profiles keep **`MaxProcessorPercent = 100%`** (zero CPU frequency capp
 |---|---|
 | `PowerTray.Cli.exe --version` | Print installed version (`1.1.0`). |
 | `PowerTray.Cli.exe probe --read-only [--json]` | Full read-only hardware, GPU, battery, display, and power-plan inventory (modifies nothing). |
-| `PowerTray.Cli.exe status [--json]` | Live governor decision, battery rate, RAPL CPU watts, verified min charger draw, temps, fans, and D0-only RTX/dGPU VRAM & holder processes. |
+| `PowerTray.Cli.exe status [--json]` | Live governor decision, unified power source/battery flow (class vs. flow), RAPL CPU watts, partial CPU+battery estimate (diagnostics only), temps, fans, and D0-only RTX/dGPU VRAM & holder processes. |
 | `PowerTray.Cli.exe capabilities [--json]` | List verified, read-only, opt-in, and safety-disabled capabilities. |
 | `PowerTray.Cli.exe battery [--json]` | Battery charge, signed flow rate, voltage, capacity, and estimated health. |
 | `PowerTray.Cli.exe gpu status [--json]` | Wake-safe dGPU D-state plus live utilization %, VRAM, and active VRAM-holding processes when awake. |
@@ -395,7 +395,21 @@ dotnet publish src/PowerTray.Cli/PowerTray.Cli.csproj -c Release -r win-x64 --se
 - [x] Auto-switch & auto-restore display refresh rate (`CDS_TEST` pre-validated)
 - [x] Wake-safe dGPU D0/D3 monitor + D0-only WDDM/PDH live GPU %, Dedicated VRAM, and active VRAM-holding process detection
 - [x] Expanded per-app GPU store + reversible one-click **Optimize Everyday Apps (iGPU)** button
-- [x] Standard-user Windows RAPL CPU Package / Cores / iGPU wattage + verified minimum charger draw
+- [x] Standard-user Windows RAPL CPU Package / Cores / iGPU wattage + partial CPU+battery diagnostic estimate (not measured wall input)
+- [x] Unified power interpretation (`PowerPresentation`), explicit EC `0x078c` whitelist, and guided read-only A/B/A cable comparison (`Compare cables`)
+- [x] Durable v2 recovery journal with cross-process locking, supervised `FanControlCoordinator` (`1/2/4/8/15s` retry backoff, both-zone `0x0d81` checks, safe exit), and manifest-based restore-gated uninstallers
+
+### Power Source Class vs. Battery Flow vs. PD Contract
+
+- **Firmware EC class (`0x078c`):** A category code reported by Blade 16 firmware (e.g., `0x03` = 60 W class, `0x07` = 100 W class, `0x12` = 330 W class). Unmapped codes report `unknown`. This is **not** a decoded USB-PD contract, cable identifier, or live wattage meter.
+- **Battery net flow:** Signed energy entering (`+W`) or leaving (`−W`) the battery pack. Single-sample positive spikes on `≤65 W` AC show `Direction uncertain` until mWh capacity trend checks direction; `0.0 W` says `At charge limit` only when corroborated near a configured cap, otherwise `No net change`.
+- **Active PD contract & wall input:** Require an external inline USB-C meter. Use **Why this reading? → Compare cables (A/B/A)…** to compare your original cable against a known 5 A (100 W/240 W) cable under matched conditions.
+
+### Scope of Restore, Hidden Watchdog & Safe Downgrade
+
+- **Restore changes…** previews recorded resources and restores only Power Tray's own entries (verifying already-restored items without replay and keeping unavailable/mismatched/corrupt items pending for retry).
+- **Hidden manual fan watchdog:** Supervised even when minimized (`≥82°C CPU`, `≥78°C GPU`, or `≥10s` stale on either sensor). No software can guarantee an Auto write after sudden power loss or forced termination; prewritten journal obligations reconcile on next launch.
+- **Downgrade warning:** Do **not** downgrade to `v1.1.0` while a v2 recovery journal has pending/unresolved obligations. Run `PowerTray.Cli.exe restore` (exit code `0`) first.
 - [x] Audited strictly read-only Razer Blade 16 (`0x029F`) EC thermal/fan/charger reader + universal ACPI fallback
 - [x] Razer 60W USB-C ACPI battery sign-inversion protection (`BatteryRateSignResolver`)
 - [x] Off-UI-thread background worker, 15s idle throttling, `CreateToolhelp32Snapshot`, batched `SparklineChart`, working-set trimming, S0ix sleep/resume HID cleanup, and `750 ms` USB-C debounce

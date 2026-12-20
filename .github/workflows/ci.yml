@@ -30,7 +30,12 @@ jobs:
           $elev = @(Get-ChildItem src -Recurse -Filter *.manifest | Select-String -Pattern 'requireAdministrator|highestAvailable')
           if ($elev.Count -gt 0) { Write-Error "Elevated manifest is prohibited in v1: $elev"; exit 1 }
 
-          foreach ($s in @('scripts/Install-PowerTray.ps1', 'scripts/Uninstall-PowerTray.ps1')) {
+          foreach ($s in @(
+            'scripts/PowerTray.InstallHelpers.ps1',
+            'scripts/Install-PowerTray.ps1',
+            'scripts/Uninstall-PowerTray.ps1',
+            'scripts/Test-InstallScripts.ps1'
+          )) {
             $tokens = $null; $errs = $null
             $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $s).Path, [ref]$tokens, [ref]$errs)
             if ($errs.Count -gt 0) { Write-Error "PowerShell syntax error in ${s}: $errs"; exit 1 }
@@ -39,13 +44,47 @@ jobs:
           Write-Host "Static safety audit PASSED (0 NuGet deps, 0 unsafe blocks, asInvoker standard-user, valid PS scripts)."
 
       - name: Build Release (.NET 8 LTS, Warnings as Errors)
-        run: dotnet build PowerTray.sln -c Release -p:PowerTrayBaseTfm=net8.0
+        shell: pwsh
+        run: |
+          dotnet build PowerTray.sln -c Release -p:PowerTrayBaseTfm=net8.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Run Automated Test Suite (85 tests)
-        run: dotnet exec tests/PowerTray.Tests/bin/Release/net8.0/PowerTray.Tests.dll
+      - name: Run Automated Test Suite
+        shell: pwsh
+        run: |
+          dotnet exec tests/PowerTray.Tests/bin/Release/net8.0/PowerTray.Tests.dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Smoke-test CLI
+      - name: Run Isolated Installer & Uninstaller Fixture Tests
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Test-InstallScripts.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Compile Inno Setup Script Check (no install or publish)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source } else {
+              choco install innosetup -y --no-progress
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            }
+          }
+          $stage = Join-Path $env:RUNNER_TEMP "pt-inno-check"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          New-Item -ItemType Directory -Path (Join-Path $stage "out") -Force | Out-Null
+          Copy-Item "src/PowerTray.App/bin/Release/net8.0-windows/PowerTray.exe" $stage -ErrorAction SilentlyContinue
+          Copy-Item "src/PowerTray.Cli/bin/Release/net8.0-windows/PowerTray.Cli.exe" $stage -ErrorAction SilentlyContinue
+          & $iscc "/DAppVersion=0.0.0-ci" "/DPublishDir=$stage" "/DOutputDir=$(Join-Path $stage 'out')" "installer\PowerTray.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Smoke-test CLI (Read-Only)
         shell: pwsh
         run: |
           & src/PowerTray.Cli/bin/Release/net8.0-windows/PowerTray.Cli.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & src/PowerTray.Cli/bin/Release/net8.0-windows/PowerTray.Cli.exe profiles list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

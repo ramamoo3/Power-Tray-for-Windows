@@ -644,7 +644,7 @@
                                            FontSize="11.5" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,2,0,10"/>
                                 <WrapPanel Orientation="Horizontal">
                                     <Button x:Name="GpuOptimizeEverydayBtn" Style="{StaticResource PbAccentButton}" Content="Optimize Everyday Apps (iGPU)" Margin="0,0,8,4"
-                                            ToolTip="Safely assigns detected browsers, Spotify, code editors, and tray helpers to Power saving (integrated GPU). 100% reversible via Restore Defaults."
+                                            ToolTip="Safely assigns detected browsers, Spotify, code editors, and tray helpers to Power saving (integrated GPU). Reversible via Restore changes."
                                             Click="OnOptimizeEverydayGpuClick"/>
                                     <Button Style="{StaticResource PbButton}" Content="Windows Graphics Settings" Margin="0,0,0,4" Click="OnOpenWinGraphicsClick"/>
                                 </WrapPanel>

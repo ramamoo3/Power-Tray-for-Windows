@@ -241,11 +241,11 @@ public sealed class WindowsPlatformHost : IDisposable
             new CapabilityEntry("app_gpu_prefs", "Per-App GPU Preferences (HKCU)", AccessLevel.Level1WindowsSafe,
                 config.AllowRegistryGpuPreferences && level1 ? CapabilityState.SupportedVerified : CapabilityState.RequiresUserApproval,
                 "Optional reversible HKCU\\DirectX\\UserGpuPreferences editing for Win32 .exe apps; Windows Graphics Settings link always available."),
-            new CapabilityEntry("charger_exact_wattage", "USB-C vs. 330W Charger Auto-Detection (Read-Only EC)", AccessLevel.Level0Monitoring,
+            new CapabilityEntry("charger_ec_class", "EC Charger Category (Read-Only 0x078c)", AccessLevel.Level0Monitoring,
                 hasRazer && config.EnableReadOnlyEcSensors ? CapabilityState.SupportedVerified : CapabilityState.ReadOnly,
                 hasRazer && config.EnableReadOnlyEcSensors
-                    ? "Automatically detects 40–100W USB-C PD vs. 330W barrel charger via audited read-only Razer EC query (0x078c)."
-                    : "Manual charger selection available in Quick Panel; enable Read-Only EC Sensors for automatic detection."),
+                    ? "Reads Razer EC charger table category (0x078c) as a firmware class hint — NOT a decoded USB-PD contract or live measured input."
+                    : "Expected adapter policy hint available in Details; enable read-only EC sensors to inspect 0x078c category."),
             new CapabilityEntry("ec_readonly_sensors", "Razer EC Thermal & Fan Telemetry (Read-Only)", AccessLevel.Level0Monitoring,
                 !hasRazer ? CapabilityState.Unavailable
                     : config.EnableReadOnlyEcSensors ? CapabilityState.SupportedVerified : CapabilityState.DisabledBySafetyPolicy,
