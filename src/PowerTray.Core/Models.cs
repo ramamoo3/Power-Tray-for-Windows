@@ -325,7 +325,12 @@ public sealed record ThermalFanSnapshot(
     Measurement<string> EcPerfMode,
     Measurement<int> EcChargerWatts,
     string? EcChargerKind,
-    string StatusNote)
+    string StatusNote,
+    Measurement<int>? EcFanSetpointRpm = null,
+    Measurement<int>? EcBatteryChargeLimitPercent = null,
+    Measurement<int>? EcKeyboardBrightnessPercent = null,
+    Measurement<bool>? EcLidLogoOn = null,
+    bool IsVerifiedBlade16Hid = false)
 {
     public static ThermalFanSnapshot Empty(string note = "Thermal & fan sensors unavailable.") => new(
         Measurement<int>.Unavailable("Thermal", "°C"),

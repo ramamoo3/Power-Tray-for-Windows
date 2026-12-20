@@ -3,9 +3,10 @@ using PowerTray.Core;
 namespace PowerTray.Safety;
 
 /// <summary>
-/// Explicit static allowlist of operations SafeCore can ever approve in v1.0.
+/// Explicit static allowlist of operations SafeCore can ever approve.
 /// There are NO entries for MSRs, voltages, undervolting, overclocking, BIOS/EC flashing,
-/// Razer HID writes, custom fan curves, kernel drivers, service disabling, or Device Manager GPU disabling.
+/// kernel drivers, service disabling, or Device Manager GPU disabling.
+/// Opt-in Razer Blade 16 (0x029F) HID operations are strictly bounded and default-deny.
 /// </summary>
 public enum SafeOperationId
 {
@@ -19,6 +20,13 @@ public enum SafeOperationId
     RestoreOriginalDisplayRefreshRate,
     SetUserGpuPreferenceHkcu,
     RestoreUserGpuPreferenceHkcu,
+    SetOemFanAuto,
+    SetOemFanManualRpm,
+    SetOemPerfPreset,
+    SetOemBatteryChargeLimit,
+    SetOemKeyboardBrightness,
+    SetOemLidLogoPower,
+    RestoreOemHardwareControls,
 }
 
 public sealed record SafeCoreDecision(
@@ -37,7 +45,9 @@ public sealed record SafeCoreContext(
     bool AutoSwitchRefreshRate,
     bool IsExplicitUserAction,
     bool IsEmergencyRestore,
-    PowerSourceKind PowerSource);
+    PowerSourceKind PowerSource,
+    bool AllowAuditedOemHidControls = false,
+    bool VerifiedRazerBlade16Hid = false);
 
 /// <summary>
 /// Independent default-deny validation gate between the governor/UI and every Windows backend.
@@ -63,9 +73,18 @@ public sealed class SafeCore
         int? requestedRefreshHz = null,
         IReadOnlyList<DisplayModeInfo>? supportedModes = null,
         string? gpuPrefExePath = null,
-        GpuPreferenceMode? gpuPrefMode = null)
+        GpuPreferenceMode? gpuPrefMode = null,
+        int? requestedFanRpm = null,
+        RazerSafePerfPreset? requestedOemPerfPreset = null,
+        int? requestedBatteryLimitPercent = null,
+        int? requestedKeyboardBrightnessPercent = null,
+        int? currentCpuTempC = null,
+        int? currentGpuTempC = null)
     {
-        SafeCoreDecision decision = EvaluateInternal(operation, ctx, policy, requestedRefreshHz, supportedModes, gpuPrefExePath, gpuPrefMode);
+        SafeCoreDecision decision = EvaluateInternal(
+            operation, ctx, policy, requestedRefreshHz, supportedModes, gpuPrefExePath, gpuPrefMode,
+            requestedFanRpm, requestedOemPerfPreset, requestedBatteryLimitPercent,
+            requestedKeyboardBrightnessPercent, currentCpuTempC, currentGpuTempC);
         RecordAudit(decision);
         return decision;
     }
@@ -77,7 +96,13 @@ public sealed class SafeCore
         int? requestedRefreshHz,
         IReadOnlyList<DisplayModeInfo>? supportedModes,
         string? gpuPrefExePath,
-        GpuPreferenceMode? gpuPrefMode)
+        GpuPreferenceMode? gpuPrefMode,
+        int? requestedFanRpm,
+        RazerSafePerfPreset? requestedOemPerfPreset,
+        int? requestedBatteryLimitPercent,
+        int? requestedKeyboardBrightnessPercent,
+        int? currentCpuTempC,
+        int? currentGpuTempC)
     {
         // Always allow read-only telemetry.
         if (operation == SafeOperationId.ReadTelemetry)
@@ -89,7 +114,8 @@ public sealed class SafeCore
         if (ctx.IsEmergencyRestore && operation is
             SafeOperationId.RestoreOriginalPowerScheme or
             SafeOperationId.RestoreOriginalDisplayRefreshRate or
-            SafeOperationId.RestoreUserGpuPreferenceHkcu)
+            SafeOperationId.RestoreUserGpuPreferenceHkcu or
+            SafeOperationId.RestoreOemHardwareControls)
         {
             return new(true, operation, "Emergency restore to original user settings is permitted.", "Recovery-Allow");
         }
@@ -140,6 +166,15 @@ public sealed class SafeCore
             SafeOperationId.SetUserGpuPreferenceHkcu => ValidateGpuPref(operation, ctx, gpuPrefExePath, gpuPrefMode),
             SafeOperationId.RestoreUserGpuPreferenceHkcu =>
                 new(true, operation, "Restoring original HKCU GPU preference.", "Recovery-Allow"),
+
+            SafeOperationId.SetOemFanAuto => ValidateOemGate(operation, ctx, "Returning fans to OEM Auto curve."),
+            SafeOperationId.SetOemFanManualRpm => ValidateOemFanManualRpm(operation, ctx, requestedFanRpm, currentCpuTempC, currentGpuTempC),
+            SafeOperationId.SetOemPerfPreset => ValidateOemPerfPreset(operation, ctx, requestedOemPerfPreset),
+            SafeOperationId.SetOemBatteryChargeLimit => ValidateOemBatteryLimit(operation, ctx, requestedBatteryLimitPercent),
+            SafeOperationId.SetOemKeyboardBrightness => ValidateOemKeyboardBrightness(operation, ctx, requestedKeyboardBrightnessPercent),
+            SafeOperationId.SetOemLidLogoPower => ValidateOemGate(operation, ctx, "Setting lid logo power state."),
+            SafeOperationId.RestoreOemHardwareControls =>
+                new(true, operation, "Restoring original OEM hardware controls.", "Recovery-Allow"),
 
             _ => new(false, operation, "Operation is not on the SafeCore allowlist.", "Default-Deny"),
         };
@@ -258,6 +293,156 @@ public sealed class SafeCore
         }
 
         return new(true, op, $"Approved reversible HKCU GPU preference ({mode}) for {Path.GetFileName(exePath)}.", "Level1-GpuPref");
+    }
+
+    private static SafeCoreDecision ValidateOemGate(SafeOperationId op, SafeCoreContext ctx, string allowMessage)
+    {
+        if (!ctx.AllowAuditedOemHidControls)
+        {
+            return new(false, op,
+                "Audited Razer Blade HID controls are disabled by default. Enable them explicitly in Settings.",
+                "OemOptIn-Deny");
+        }
+
+        if (!ctx.VerifiedRazerBlade16Hid)
+        {
+            return new(false, op,
+                "Verified Razer Blade 16 (2023, PID 0x029F) HID control interface was not detected.",
+                "OemHardware-Deny");
+        }
+
+        return new(true, op, allowMessage, "OemHid-Allow");
+    }
+
+    private static SafeCoreDecision ValidateOemFanManualRpm(
+        SafeOperationId op,
+        SafeCoreContext ctx,
+        int? requestedFanRpm,
+        int? currentCpuTempC,
+        int? currentGpuTempC)
+    {
+        SafeCoreDecision gate = ValidateOemGate(op, ctx, "Validated manual fan RPM request.");
+        if (!gate.Approved)
+        {
+            return gate;
+        }
+
+        if (ctx.HasActivePowerConflict)
+        {
+            return new(false, op,
+                "Conflicting OEM/power controller detected. Relinquishing manual fan writes instead of fighting it.",
+                "Conflict-Deny");
+        }
+
+        if (!ctx.TelemetryFresh)
+        {
+            return new(false, op,
+                "Manual fan speed requires fresh live temperature telemetry so the thermal watchdog can protect the laptop.",
+                "StaleTelemetry-Deny");
+        }
+
+        if (requestedFanRpm is null ||
+            requestedFanRpm.Value < RazerEcProtocol.Blade16MinManualRpm ||
+            requestedFanRpm.Value > RazerEcProtocol.Blade16MaxManualRpm ||
+            requestedFanRpm.Value % RazerEcProtocol.Blade16RpmStep != 0)
+        {
+            return new(false, op,
+                $"Manual fan RPM must be {RazerEcProtocol.Blade16MinManualRpm}–{RazerEcProtocol.Blade16MaxManualRpm} RPM in {RazerEcProtocol.Blade16RpmStep} RPM steps (only Auto can stop fans).",
+                "Range-Deny");
+        }
+
+        if (currentCpuTempC is >= OemThermalWatchdog.CpuAutoRevertThresholdC)
+        {
+            return new(false, op,
+                $"Manual fan blocked because CPU temperature is {currentCpuTempC}°C (≥ {OemThermalWatchdog.CpuAutoRevertThresholdC}°C watchdog limit). Keep fans on Auto.",
+                "ThermalSafety-Deny");
+        }
+
+        if (currentGpuTempC is >= OemThermalWatchdog.GpuAutoRevertThresholdC)
+        {
+            return new(false, op,
+                $"Manual fan blocked because GPU temperature is {currentGpuTempC}°C (≥ {OemThermalWatchdog.GpuAutoRevertThresholdC}°C watchdog limit). Keep fans on Auto.",
+                "ThermalSafety-Deny");
+        }
+
+        return new(true, op, $"Approved bounded manual fan target {requestedFanRpm.Value:N0} RPM (watchdog active).", "OemHid-Allow");
+    }
+
+    private static SafeCoreDecision ValidateOemPerfPreset(
+        SafeOperationId op,
+        SafeCoreContext ctx,
+        RazerSafePerfPreset? preset)
+    {
+        SafeCoreDecision gate = ValidateOemGate(op, ctx, "Validated OEM performance preset.");
+        if (!gate.Approved)
+        {
+            return gate;
+        }
+
+        if (ctx.HasActivePowerConflict)
+        {
+            return new(false, op,
+                "Conflicting power/OEM controller detected. Relinquishing OEM preset write.",
+                "Conflict-Deny");
+        }
+
+        if (preset is null || !Enum.IsDefined(preset.Value))
+        {
+            return new(false, op, "OEM preset is not on the safe allowlist (Silent, Balanced, Performance).", "Range-Deny");
+        }
+
+        if (preset.Value == RazerSafePerfPreset.Performance && ctx.PowerSource != PowerSourceKind.OemFullPower)
+        {
+            return new(false, op,
+                $"OEM Performance preset requires a confirmed full-power adapter (current source: {ctx.PowerSource}).",
+                "PowerSource-Deny");
+        }
+
+        return new(true, op, $"Approved safe OEM preset '{preset.Value}' (with Auto fan curve).", "OemHid-Allow");
+    }
+
+    private static SafeCoreDecision ValidateOemBatteryLimit(
+        SafeOperationId op,
+        SafeCoreContext ctx,
+        int? percent)
+    {
+        SafeCoreDecision gate = ValidateOemGate(op, ctx, "Validated Battery Care charge limit.");
+        if (!gate.Approved)
+        {
+            return gate;
+        }
+
+        if (percent is null or < RazerEcProtocol.BatteryCareMinPercent or > RazerEcProtocol.BatteryCareMaxPercent)
+        {
+            return new(false, op,
+                $"Battery charge limit must be between {RazerEcProtocol.BatteryCareMinPercent}% and {RazerEcProtocol.BatteryCareMaxPercent}%.",
+                "Range-Deny");
+        }
+
+        return new(true, op,
+            percent.Value == 100
+                ? "Approved disabling Battery Care charge limit (100%)."
+                : $"Approved Battery Care charge limit {percent.Value}%.",
+            "OemHid-Allow");
+    }
+
+    private static SafeCoreDecision ValidateOemKeyboardBrightness(
+        SafeOperationId op,
+        SafeCoreContext ctx,
+        int? percent)
+    {
+        SafeCoreDecision gate = ValidateOemGate(op, ctx, "Validated keyboard backlight brightness.");
+        if (!gate.Approved)
+        {
+            return gate;
+        }
+
+        if (percent is null or < 0 or > 100)
+        {
+            return new(false, op, "Keyboard brightness must be between 0% and 100%.", "Range-Deny");
+        }
+
+        return new(true, op, $"Approved keyboard backlight brightness {percent.Value}%.", "OemHid-Allow");
     }
 
     private static bool IsSafeLocalExePath(string? exePath)

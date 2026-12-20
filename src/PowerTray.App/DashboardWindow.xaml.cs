@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using PowerTray.Core;
 using Brush = System.Windows.Media.Brush;
 using Button = System.Windows.Controls.Button;
@@ -16,8 +17,10 @@ public partial class DashboardWindow : Window
     private bool _updatingUi;
     private int _activeTabIndex;
     private bool _chartThemesApplied;
+    private bool _isDraggingDashFanSlider;
+    private bool _isDraggingBatCareSlider;
+    private bool _isDraggingSetKbdSlider;
 
-    // Memoization keys so static / unchanged pages & visual trees are never rebuilt every 3 seconds.
     private (bool Level1, ProfileId Active)? _lastProfilesKey;
     private string? _lastGpuAdaptersKey;
     private (bool CanEdit, long InvVersion)? _lastGpuAppsKey;
@@ -45,7 +48,6 @@ public partial class DashboardWindow : Window
     {
         ApplyChartThemes();
         _chartThemesApplied = true;
-        // Force theme-colored dynamically built panels to re-render cleanly when user changes Windows Light/Dark.
         _lastProfilesKey = null;
         _lastGpuAdaptersKey = null;
         _lastGpuAppsKey = null;
@@ -89,7 +91,6 @@ public partial class DashboardWindow : Window
         PageDiagnostics.Visibility = idx == 5 ? Visibility.Visible : Visibility.Collapsed;
         PageSettings.Visibility = idx == 6 ? Visibility.Visible : Visibility.Collapsed;
 
-        // Immediately hydrate the newly shown tab since hidden tabs skip per-tick work.
         if (IsLoaded)
         {
             RefreshView();
@@ -128,14 +129,13 @@ public partial class DashboardWindow : Window
                 FeedbackBanner.Visibility = Visibility.Collapsed;
             }
 
-            // Refresh ONLY the currently visible page (zero hidden-tab chart repaints, zero hidden list churn).
             switch (_activeTabIndex)
             {
                 case 0:
                     RefreshOverviewPage(inv, snap, dec, level1);
                     break;
                 case 1:
-                    RefreshThermalsPage(snap);
+                    RefreshThermalsPage(cfg, snap, level1);
                     break;
                 case 2:
                     RefreshPowerPage(cfg, snap, dec, level1);
@@ -144,13 +144,13 @@ public partial class DashboardWindow : Window
                     RefreshGpuPage(cfg, inv, snap, level1);
                     break;
                 case 4:
-                    RefreshBatteryPage(snap);
+                    RefreshBatteryPage(cfg, snap, level1);
                     break;
                 case 5:
                     RefreshDiagnosticsPage(cfg, inv);
                     break;
                 case 6:
-                    RefreshSettingsPage(cfg);
+                    RefreshSettingsPage(cfg, snap, level1);
                     break;
             }
         }
@@ -249,7 +249,6 @@ public partial class DashboardWindow : Window
             ? $"Avg {FormatSignedW(avgW.Value)} • Min {FormatSignedW(minW.Value)} • Max {FormatSignedW(maxW.Value)}"
             : "Collecting live samples...";
 
-        // CPU Card
         OvCpuVal.Text = snap.CpuUtilizationPercent.IsAvailable ? $"{snap.CpuUtilizationPercent.Value:F0}%" : "--%";
         OvCpuGhz.Text = snap.CpuFrequency.EffectiveGhz.IsAvailable
             ? $"{snap.CpuFrequency.EffectiveGhz.Value:F2} GHz" + (cpuPkgW.HasValue ? $" • {cpuPkgW.Value:F1} W" : "")
@@ -269,7 +268,6 @@ public partial class DashboardWindow : Window
                 : $"{inv.CpuTopology.LogicalProcessors} logical threads";
         }
 
-        // Memory Card
         OvRamVal.Text = snap.Memory.LoadPercent.IsAvailable ? $"{snap.Memory.LoadPercent.Value}%" : "--%";
         OvRamGb.Text = snap.Memory.UsedGb.IsAvailable && snap.Memory.TotalGb.IsAvailable
             ? $"{snap.Memory.UsedGb.Value:F1} / {snap.Memory.TotalGb.Value:F1} GB"
@@ -278,14 +276,12 @@ public partial class DashboardWindow : Window
             ? $"Available {snap.Memory.AvailableGb.Value:F1} GB"
             : "Physical RAM";
 
-        // Update ONLY the 4 charts on Page 0
         var samples = _controller.History.GetSamples();
         DashPowerChart.SetData(samples.Select(s => s.SignedBatteryWatts).ToList());
         DashBatPctChart.SetData(samples.Select(s => s.BatteryPercent).ToList());
         DashCpuChart.SetData(samples.Select(s => s.CpuPercent).ToList());
         DashRamChart.SetData(samples.Select(s => s.RamPercent).ToList());
 
-        // Battery Percentage Card
         var (batStart, batNow, batDelta) = _controller.History.GetBatteryPercentSummary();
         OvBatBigPct.Text = bat.ChargePercent.IsAvailable ? $"{bat.ChargePercent.Value}%" : "--%";
         if (bat.ChargePercent.IsAvailable)
@@ -309,11 +305,10 @@ public partial class DashboardWindow : Window
                 ? "Session charge level (0–100%)"
                 : "Battery percentage trend";
 
-        // Read-Only Thermals & Fans Summary
         if (th.CpuTempC.IsAvailable && th.GpuTempC.IsAvailable)
         {
             OvThermalVal.Text = $"{th.CpuTempC.Value}°C / {th.GpuTempC.Value}°C";
-            OvThermalSub.Text = "CPU-side / GPU (Razer EC read-only)";
+            OvThermalSub.Text = "CPU-side / GPU (Razer EC)";
         }
         else if (th.CpuTempC.IsAvailable)
         {
@@ -341,7 +336,6 @@ public partial class DashboardWindow : Window
             OvFanSub.Text = "EC fan tachometer unavailable";
         }
 
-        // Discrete GPU Residency Card (with D0-only live % + VRAM + holder processes)
         GpuAdapterInfo? dgpu = snap.Gpus.FirstOrDefault(g => g.IsDiscrete);
         if (dgpu is null)
         {
@@ -391,7 +385,6 @@ public partial class DashboardWindow : Window
         }
         UpdateGpuResidencyBar();
 
-        // Display & Plan Card
         OvDispVal.Text = snap.PrimaryDisplay is not null ? $"{snap.PrimaryDisplay.RefreshHz} Hz" : "-- Hz";
         OvDispSub.Text = snap.PrimaryDisplay is not null
             ? $"{snap.PrimaryDisplay.Width}×{snap.PrimaryDisplay.Height} • Verified live"
@@ -399,14 +392,13 @@ public partial class DashboardWindow : Window
         string activePlanName = inv.ActivePowerSettings?.SchemeName ?? "Balanced";
         OvPlanSub.Text = $"Windows Plan: {activePlanName} • Mode: {(level1 ? dec.TargetProfile.ToString() : "Monitoring")}";
 
-        // Governor Decision
         OvHeadline.Text = dec.Headline;
         OvReasons.Text = string.Join("\n", dec.Reasons.Select(r => "• " + r));
         OvWarnings.Text = string.Join("\n", dec.Warnings.Select(w => "⚠ " + w));
         OvWarnings.Visibility = dec.Warnings.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void RefreshThermalsPage(TelemetrySnapshot snap)
+    private void RefreshThermalsPage(AppConfig cfg, TelemetrySnapshot snap, bool level1)
     {
         Brush amber = (Brush)FindResource("PbWarningBrush");
         Brush secondary = (Brush)FindResource("PbTextSecondary");
@@ -447,9 +439,56 @@ public partial class DashboardWindow : Window
         else
         {
             ThFanHeadline.Text = "-- RPM";
-            ThFanDetail.Text = "Fan tachometer sensors unavailable (enable Read-Only EC Sensors in Settings on Blade 16).";
+            ThFanDetail.Text = "Fan tachometer sensors unavailable (enable EC Sensors in Settings on Blade 16).";
         }
         ThFanPeak.Text = peakFanRpm.HasValue ? $"Session peak: {peakFanRpm.Value:N0} RPM" : "Collecting samples...";
+
+        // Fan Control Card Visibility
+        bool verified029F = _controller.IsVerifiedBlade16Hid;
+        bool oemReady = verified029F && cfg.AllowAuditedOemHidControls && level1;
+        DashFanControlCard.Visibility = verified029F && cfg.AllowAuditedOemHidControls ? Visibility.Visible : Visibility.Collapsed;
+        DashFanOptInNote.Visibility = verified029F && !cfg.AllowAuditedOemHidControls ? Visibility.Visible : Visibility.Collapsed;
+        DashFanNonRazerNote.Visibility = !verified029F ? Visibility.Visible : Visibility.Collapsed;
+
+        if (DashFanControlCard.Visibility == Visibility.Visible)
+        {
+            bool isManual = th.EcFanMode.IsAvailable &&
+                string.Equals(th.EcFanMode.Value, "Manual", StringComparison.OrdinalIgnoreCase);
+            int? targetRpm = _controller.ActiveManualFanRpm
+                ?? (th.EcFanSetpointRpm is { IsAvailable: true } ? th.EcFanSetpointRpm.Value : null);
+
+            foreach (Button b in new[] { DashBtnFanAuto, DashBtnFanQuiet, DashBtnFanMid, DashBtnFanCool, DashBtnFanMax })
+            {
+                b.IsEnabled = oemReady;
+            }
+            DashFanSlider.IsEnabled = oemReady;
+
+            StyleChip(DashBtnFanAuto, !isManual);
+            StyleChip(DashBtnFanQuiet, isManual && targetRpm == 2200);
+            StyleChip(DashBtnFanMid, isManual && targetRpm == 3000);
+            StyleChip(DashBtnFanCool, isManual && targetRpm == 4000);
+            StyleChip(DashBtnFanMax, isManual && targetRpm == 5000);
+
+            if (!_isDraggingDashFanSlider)
+            {
+                DashFanSlider.Value = Math.Clamp(targetRpm ?? 2400, 2000, 5000);
+                DashFanSliderValueText.Text = isManual && targetRpm.HasValue
+                    ? $"{targetRpm.Value:N0} RPM"
+                    : "Auto (OEM)";
+            }
+
+            string? perf = th.EcPerfMode.IsAvailable ? th.EcPerfMode.Value : null;
+            bool onFullPower = snap.DetectedPowerSource == PowerSourceKind.OemFullPower;
+            DashBtnPresetSilent.IsEnabled = oemReady;
+            DashBtnPresetBalanced.IsEnabled = oemReady;
+            DashBtnPresetPerformance.IsEnabled = oemReady && onFullPower;
+            StyleChip(DashBtnPresetSilent, string.Equals(perf, "Silent", StringComparison.OrdinalIgnoreCase) && !isManual);
+            StyleChip(DashBtnPresetBalanced, string.Equals(perf, "Balanced", StringComparison.OrdinalIgnoreCase) && !isManual);
+            StyleChip(DashBtnPresetPerformance, string.Equals(perf, "Performance", StringComparison.OrdinalIgnoreCase) && !isManual);
+            DashBtnPresetPerformance.ToolTip = onFullPower
+                ? "Apply OEM Performance preset (with Auto fan curve)"
+                : "Requires full-power OEM AC adapter";
+        }
 
         bool manualHighWhileCool =
             th.EcFanMode.IsAvailable &&
@@ -459,17 +498,19 @@ public partial class DashboardWindow : Window
 
         if (manualHighWhileCool)
         {
-            ThReadOnlyNote.Text = $"Notice: Your laptop's EC Fan Mode is currently locked to Manual ({(th.Fan1Rpm.IsAvailable ? th.Fan1Rpm.Value.ToString("N0") : "--")} RPM) even though temps are cool ({th.CpuTempC.Value} °C CPU). Switching Fan Speed to Auto in Razer Synapse allows the fans to drop quietly to ~1,800–2,000 RPM (or 0 RPM) automatically.";
+            ThReadOnlyNote.Text = cfg.AllowAuditedOemHidControls && level1
+                ? $"Notice: EC Fan Mode is currently Manual ({(th.Fan1Rpm.IsAvailable ? th.Fan1Rpm.Value.ToString("N0") : "--")} RPM) while CPU is cool ({th.CpuTempC.Value} °C). Click 'Auto (OEM)' above to let the fans drop quietly."
+                : $"Notice: EC Fan Mode is locked to Manual ({(th.Fan1Rpm.IsAvailable ? th.Fan1Rpm.Value.ToString("N0") : "--")} RPM) while temps are cool ({th.CpuTempC.Value} °C CPU). Enable opt-in Fan Controls in Settings or switch to Auto in Razer Synapse.";
             ThReadOnlyNote.Foreground = amber;
         }
         else if (th.EcChargerWatts.IsAvailable)
         {
-            ThReadOnlyNote.Text = $"Power Tray reads temperatures, fan tachometers, and firmware charger rating ({th.EcChargerKind} {th.EcChargerWatts.Value} W) strictly read-only. Your laptop's built-in OEM automatic thermal controller stays in 100% control of fan speeds and hardware protection.";
+            ThReadOnlyNote.Text = $"Monitoring {th.EcChargerKind} {th.EcChargerWatts.Value} W charger. Hardware thermal protection and emergency shutdown always remain under OEM firmware control.";
             ThReadOnlyNote.Foreground = secondary;
         }
         else
         {
-            ThReadOnlyNote.Text = "Power Tray reads temperatures and fan speeds strictly read-only. Your laptop's built-in OEM automatic thermal controller stays in 100% control of fan speeds and hardware protection.";
+            ThReadOnlyNote.Text = "Power Tray reads temperatures and fan speeds via standard-user APIs. Hardware thermal protection and emergency shutdown always stay under OEM firmware control.";
             ThReadOnlyNote.Foreground = secondary;
         }
     }
@@ -485,7 +526,7 @@ public partial class DashboardWindow : Window
             ? $"Avg {avgCpuW.Value:F1} W • Peak {peakCpuW.Value:F1} W"
             : "Collecting live RAPL samples...";
         PwCpuBreakdown.Text = cpuPkgW.HasValue && cpuPwr.CoresWatts.IsAvailable
-            ? $"CPU Cores: {cpuPwr.CoresWatts.Value:F1} W • Intel UHD iGPU: {(cpuPwr.IntegratedGpuWatts.IsAvailable ? cpuPwr.IntegratedGpuWatts.Value.ToString("F1") + " W" : "--")} • Source: Windows Energy Meter"
+            ? $"CPU Cores: {cpuPwr.CoresWatts.Value:F1} W • iGPU: {(cpuPwr.IntegratedGpuWatts.IsAvailable ? cpuPwr.IntegratedGpuWatts.Value.ToString("F1") + " W" : "--")} • Source: Windows Energy Meter"
             : "Windows RAPL Energy Meter (hardware-measured, zero kernel drivers)";
 
         DashCpuWattsChart.SetData(_controller.History.GetSamples().Select(s => s.CpuPackageWatts).ToList());
@@ -517,7 +558,6 @@ public partial class DashboardWindow : Window
     {
         GpuAllowRegToggle.IsChecked = cfg.AllowRegistryGpuPreferences;
 
-        // Use live snapshot GPU states if present, falling back to inventory.
         IReadOnlyList<GpuAdapterInfo> gpus = snap.Gpus.Count > 0 ? snap.Gpus : inv.Gpus;
         string adapterKey = string.Join("|", gpus.Select(g =>
             $"{g.Name}:{g.PowerState}:{g.HasAttachedDisplay}:{g.AttachedDisplays.Count}:{g.UtilizationPercent:F0}:{g.DedicatedVramUsedMb:F0}:{string.Join(",", g.ActiveVramProcesses ?? Array.Empty<string>())}"));
@@ -537,7 +577,7 @@ public partial class DashboardWindow : Window
         }
     }
 
-    private void RefreshBatteryPage(TelemetrySnapshot snap)
+    private void RefreshBatteryPage(AppConfig cfg, TelemetrySnapshot snap, bool level1)
     {
         Brush green = (Brush)FindResource("PbSuccessBrush");
         Brush red = (Brush)FindResource("PbErrorBrush");
@@ -554,6 +594,42 @@ public partial class DashboardWindow : Window
         var samples = _controller.History.GetSamples();
         BatPctChart.SetData(samples.Select(s => s.BatteryPercent).ToList());
         BatPowerChart.SetData(samples.Select(s => s.SignedBatteryWatts).ToList());
+
+        bool verified029F = _controller.IsVerifiedBlade16Hid;
+        bool oemReady = verified029F && cfg.AllowAuditedOemHidControls && level1;
+        BatCareCard.Visibility = verified029F ? Visibility.Visible : Visibility.Collapsed;
+        if (verified029F)
+        {
+            int? cap = snap.Thermal.EcBatteryChargeLimitPercent is { IsAvailable: true }
+                ? snap.Thermal.EcBatteryChargeLimitPercent.Value
+                : null;
+            BatCareStatusText.Text = cap.HasValue
+                ? (cap.Value == 100 ? "Limit: Off (100%)" : $"Limit: {cap.Value}%")
+                : "EC: Reading...";
+            BatCareHintText.Text = oemReady
+                ? "Caps charging at the firmware level (50–99%) to slow battery wear while plugged in. 100% disables the limit."
+                : "Read-only preview. Enable opt-in Razer Blade 16 HID controls (and Power Control) in Settings to adjust the charge cap.";
+
+            foreach (var (btn, val) in new[]
+            {
+                (BtnBatCare60, 60),
+                (BtnBatCare70, 70),
+                (BtnBatCare80, 80),
+                (BtnBatCare90, 90),
+                (BtnBatCare100, 100),
+            })
+            {
+                btn.IsEnabled = oemReady;
+                StyleChip(btn, cap == val);
+            }
+
+            BatCareSlider.IsEnabled = oemReady;
+            if (!_isDraggingBatCareSlider && cap.HasValue)
+            {
+                BatCareSlider.Value = cap.Value;
+                BatCareSliderValText.Text = cap.Value == 100 ? "100% (Off)" : $"{cap.Value}%";
+            }
+        }
 
         BuildBatteryDetailsPanel(bat, snap.CpuPower, snap.Thermal);
     }
@@ -574,7 +650,6 @@ public partial class DashboardWindow : Window
             _lastConflictsVersion = invVer;
         }
 
-        // Read cached journal in memory — ZERO synchronous disk I/O on the UI thread!
         var journal = _controller.CachedJournal;
         JournalSummaryText.Text =
             $"Original Windows power plan: {journal.OriginalActiveSchemeName ?? "None (untouched)"}\n" +
@@ -582,13 +657,44 @@ public partial class DashboardWindow : Window
         AuditLogText.Text = string.Join("\n", _controller.Host.SafeCore.GetRecentAuditEntries(20));
     }
 
-    private void RefreshSettingsPage(AppConfig cfg)
+    private void RefreshSettingsPage(AppConfig cfg, TelemetrySnapshot snap, bool level1)
     {
+        SetUseWinAccentToggle.IsChecked = cfg.UseWindowsAccentColor;
         SetEcSensorsToggle.IsChecked = cfg.EnableReadOnlyEcSensors;
         SetNotifyToggle.IsChecked = cfg.NotifyOnChange;
         SetRestoreOnExitToggle.IsChecked = cfg.RestoreOnFullExit;
         SetStartupToggle.IsChecked = cfg.StartWithWindows;
         SetPersistLogsToggle.IsChecked = cfg.PersistDiagnosticLogs;
+
+        bool verified029F = _controller.IsVerifiedBlade16Hid;
+        SetOemHidToggle.IsChecked = cfg.AllowAuditedOemHidControls;
+        SetOemHidToggle.IsEnabled = verified029F;
+        SetOemHardwareStatusText.Text = verified029F
+            ? (cfg.AllowAuditedOemHidControls
+                ? (level1
+                    ? "Verified Razer Blade 16 (PID 0x029F) connected — controls active."
+                    : "Verified Razer Blade 16 (PID 0x029F) connected — turn on Power Control to apply writes.")
+                : "Verified Razer Blade 16 (PID 0x029F) detected — currently read-only.")
+            : "No verified Razer Blade 16 (2023, PID 0x029F) HID control interface detected on this laptop.";
+
+        bool showLighting = verified029F && cfg.AllowAuditedOemHidControls;
+        SetOemLightingPanel.Visibility = showLighting ? Visibility.Visible : Visibility.Collapsed;
+        if (showLighting)
+        {
+            bool oemReady = level1;
+            int? kbdPct = snap.Thermal.EcKeyboardBrightnessPercent is { IsAvailable: true }
+                ? snap.Thermal.EcKeyboardBrightnessPercent.Value
+                : null;
+            SetKbdSlider.IsEnabled = oemReady;
+            if (!_isDraggingSetKbdSlider && kbdPct.HasValue)
+            {
+                SetKbdSlider.Value = kbdPct.Value;
+                SetKbdValText.Text = $"{kbdPct.Value}%";
+            }
+
+            SetLidLogoToggle.IsEnabled = oemReady;
+            SetLidLogoToggle.IsChecked = snap.Thermal.EcLidLogoOn is { IsAvailable: true, Value: true };
+        }
 
         var crash = _controller.CachedCrashGuard;
         FingerprintStatusText.Text =
@@ -679,14 +785,14 @@ public partial class DashboardWindow : Window
         ProfilesListPanel.Children.Clear();
         foreach (ProfilePolicy p in ProfileCatalog.DefaultPolicies.Values)
         {
-            var card = new Border { Style = (Style)FindResource("PbCard"), Margin = new Thickness(0, 0, 0, 8), Padding = new Thickness(14, 10, 14, 10) };
+            var card = new Border { Style = (Style)FindResource("PbCard"), Margin = new Thickness(0, 0, 0, 9), Padding = new Thickness(15, 11, 15, 11) };
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             var stack = new StackPanel { Margin = new Thickness(0, 0, 16, 0) };
             stack.Children.Add(new TextBlock { Text = p.DisplayName, FontSize = 13, FontWeight = FontWeights.SemiBold });
-            stack.Children.Add(new TextBlock { Text = p.Summary, FontSize = 11.5, Foreground = (Brush)FindResource("PbTextSecondary"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 2) });
+            stack.Children.Add(new TextBlock { Text = p.Summary, FontSize = 11.5, Foreground = (Brush)FindResource("PbTextSecondary"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 3) });
             stack.Children.Add(new TextBlock { Text = $"EPP {p.EppPercent} • Boost: {p.BoostMode} ({p.BoostPolicyPercent}) • PCIe ASPM: {p.PcieAspm}", FontSize = 10.5, Foreground = (Brush)FindResource("PbTextMuted") });
 
             bool isActive = level1 && p.Id == active;
@@ -697,7 +803,7 @@ public partial class DashboardWindow : Window
                 VerticalAlignment = VerticalAlignment.Center,
                 IsEnabled = level1,
                 Tag = p.Id,
-                MinWidth = 76,
+                MinWidth = 78,
             };
             btn.Click += (_, _) => _controller.SelectProfile(p.Id);
             Grid.SetColumn(btn, 1);
@@ -764,7 +870,7 @@ public partial class DashboardWindow : Window
         {
             var grid = new Grid { Margin = new Thickness(0, 0, 0, 8) };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(182) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(188) });
 
             string title = entry.DisplayName;
             if (nameCounts.GetValueOrDefault(entry.DisplayName) > 1)
@@ -842,7 +948,7 @@ public partial class DashboardWindow : Window
         CapabilitiesPanel.Children.Clear();
         foreach (CapabilityEntry c in caps)
         {
-            var sp = new StackPanel { Margin = new Thickness(0, 0, 0, 7) };
+            var sp = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
             sp.Children.Add(new TextBlock { Text = $"{c.Name}  —  {c.State}", FontSize = 12, FontWeight = FontWeights.SemiBold });
             sp.Children.Add(new TextBlock { Text = c.Reason, FontSize = 11, Foreground = (Brush)FindResource("PbTextSecondary"), TextWrapping = TextWrapping.Wrap });
             CapabilitiesPanel.Children.Add(sp);
@@ -859,7 +965,7 @@ public partial class DashboardWindow : Window
         }
         foreach (ConflictEntry c in conflicts)
         {
-            var sp = new StackPanel { Margin = new Thickness(0, 0, 0, 5) };
+            var sp = new StackPanel { Margin = new Thickness(0, 0, 0, 6) };
             sp.Children.Add(new TextBlock { Text = $"{c.Name} ({c.Kind})", FontSize = 11.5, FontWeight = FontWeights.Medium });
             sp.Children.Add(new TextBlock { Text = c.Impact, FontSize = 10.5, Foreground = (Brush)FindResource("PbTextMuted"), TextWrapping = TextWrapping.Wrap });
             ConflictsPanel.Children.Add(sp);
@@ -868,14 +974,19 @@ public partial class DashboardWindow : Window
 
     private void AddKvRow(StackPanel parent, string label, string value)
     {
-        var g = new Grid { Margin = new Thickness(0, 0, 0, 6) };
-        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(200) });
+        var g = new Grid { Margin = new Thickness(0, 0, 0, 7) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(206) });
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         g.Children.Add(new TextBlock { Text = label, FontSize = 12, Foreground = (Brush)FindResource("PbTextMuted") });
         var v = new TextBlock { Text = value, FontSize = 12, TextWrapping = TextWrapping.Wrap };
         Grid.SetColumn(v, 1);
         g.Children.Add(v);
         parent.Children.Add(g);
+    }
+
+    private void StyleChip(Button btn, bool isActive)
+    {
+        btn.Style = (Style)FindResource(isActive ? "PbChipButtonActive" : "PbChipButton");
     }
 
     private static bool HasOpenComboBox(Panel panel)
@@ -912,6 +1023,7 @@ public partial class DashboardWindow : Window
     }
 
     private void OnRefreshClick(object sender, RoutedEventArgs e) => _controller.RefreshFullInventory();
+    private void OnOpenSettingsFromBannerClick(object sender, RoutedEventArgs e) => SelectTab(6);
 
     private void OnLevel1ToggleClick(object sender, RoutedEventArgs e)
     {
@@ -940,10 +1052,22 @@ public partial class DashboardWindow : Window
         _controller.SetAllowRegistryGpuPrefs(GpuAllowRegToggle.IsChecked == true);
     }
 
+    private void OnUseWinAccentClick(object sender, RoutedEventArgs e)
+    {
+        if (_updatingUi) return;
+        _controller.SetUseWindowsAccentColor(SetUseWinAccentToggle.IsChecked == true);
+    }
+
     private void OnEcSensorsToggleClick(object sender, RoutedEventArgs e)
     {
         if (_updatingUi) return;
         _controller.SetEnableReadOnlyEcSensors(SetEcSensorsToggle.IsChecked == true);
+    }
+
+    private void OnOemHidToggleClick(object sender, RoutedEventArgs e)
+    {
+        if (_updatingUi) return;
+        _controller.SetAllowAuditedOemHidControls(SetOemHidToggle.IsChecked == true);
     }
 
     private void OnNotifyToggleClick(object sender, RoutedEventArgs e)
@@ -968,6 +1092,112 @@ public partial class DashboardWindow : Window
     {
         if (_updatingUi) return;
         _controller.SetPersistDiagnosticLogs(SetPersistLogsToggle.IsChecked == true);
+    }
+
+    private void OnDashFanPresetClick(object sender, RoutedEventArgs e)
+    {
+        if (_updatingUi || sender is not Button btn) return;
+        string? tag = btn.Tag?.ToString();
+        if (string.Equals(tag, "auto", StringComparison.OrdinalIgnoreCase))
+        {
+            _controller.SetOemFanAuto();
+        }
+        else if (int.TryParse(tag, out int rpm))
+        {
+            _controller.SetOemFanManualRpm(rpm);
+        }
+    }
+
+    private void OnDashFanSliderValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_updatingUi || DashFanSliderValueText is null) return;
+        int rpm = (int)(Math.Round(e.NewValue / 100.0) * 100);
+        DashFanSliderValueText.Text = $"{rpm:N0} RPM";
+    }
+
+    private void OnDashFanDragStarted(object sender, DragStartedEventArgs e) => _isDraggingDashFanSlider = true;
+    private void OnDashFanDragCompleted(object sender, DragCompletedEventArgs e) { _isDraggingDashFanSlider = false; CommitDashFanSlider(); }
+    private void OnDashFanMouseUp(object sender, MouseButtonEventArgs e) { if (!_isDraggingDashFanSlider && !_updatingUi) CommitDashFanSlider(); }
+    private void OnDashFanKeyUp(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End or Key.PageUp or Key.PageDown)
+        {
+            CommitDashFanSlider();
+        }
+    }
+    private void CommitDashFanSlider()
+    {
+        int rpm = Math.Clamp((int)(Math.Round(DashFanSlider.Value / 100.0) * 100), RazerEcProtocol.Blade16MinManualRpm, RazerEcProtocol.Blade16MaxManualRpm);
+        _controller.SetOemFanManualRpm(rpm);
+    }
+
+    private void OnDashOemPresetClick(object sender, RoutedEventArgs e)
+    {
+        if (_updatingUi || sender is not Button btn) return;
+        if (Enum.TryParse(btn.Tag?.ToString(), out RazerSafePerfPreset preset))
+        {
+            _controller.SetOemPerfPreset(preset);
+        }
+    }
+
+    private void OnBatCarePresetClick(object sender, RoutedEventArgs e)
+    {
+        if (_updatingUi || sender is not Button btn) return;
+        if (int.TryParse(btn.Tag?.ToString(), out int pct))
+        {
+            _controller.SetOemBatteryChargeLimit(pct);
+        }
+    }
+
+    private void OnBatCareSliderValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_updatingUi || BatCareSliderValText is null) return;
+        int pct = (int)Math.Round(e.NewValue);
+        BatCareSliderValText.Text = pct == 100 ? "100% (Off)" : $"{pct}%";
+    }
+
+    private void OnBatCareDragStarted(object sender, DragStartedEventArgs e) => _isDraggingBatCareSlider = true;
+    private void OnBatCareDragCompleted(object sender, DragCompletedEventArgs e) { _isDraggingBatCareSlider = false; CommitBatCareSlider(); }
+    private void OnBatCareMouseUp(object sender, MouseButtonEventArgs e) { if (!_isDraggingBatCareSlider && !_updatingUi) CommitBatCareSlider(); }
+    private void OnBatCareKeyUp(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End or Key.PageUp or Key.PageDown)
+        {
+            CommitBatCareSlider();
+        }
+    }
+    private void CommitBatCareSlider()
+    {
+        int pct = Math.Clamp((int)Math.Round(BatCareSlider.Value), RazerEcProtocol.BatteryCareMinPercent, RazerEcProtocol.BatteryCareMaxPercent);
+        _controller.SetOemBatteryChargeLimit(pct);
+    }
+
+    private void OnSetKbdSliderValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_updatingUi || SetKbdValText is null) return;
+        SetKbdValText.Text = $"{(int)Math.Round(e.NewValue)}%";
+    }
+
+    private void OnSetKbdDragStarted(object sender, DragStartedEventArgs e) => _isDraggingSetKbdSlider = true;
+    private void OnSetKbdDragCompleted(object sender, DragCompletedEventArgs e) { _isDraggingSetKbdSlider = false; CommitSetKbdSlider(); }
+    private void OnSetKbdMouseUp(object sender, MouseButtonEventArgs e) { if (!_isDraggingSetKbdSlider && !_updatingUi) CommitSetKbdSlider(); }
+    private void OnSetKbdKeyUp(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End or Key.PageUp or Key.PageDown)
+        {
+            CommitSetKbdSlider();
+        }
+    }
+    private void CommitSetKbdSlider()
+    {
+        int pct = Math.Clamp((int)Math.Round(SetKbdSlider.Value), 0, 100);
+        _controller.SetOemKeyboardBrightness(pct);
+    }
+
+    private void OnSetLidLogoClick(object sender, RoutedEventArgs e)
+    {
+        if (_updatingUi) return;
+        _controller.SetOemLidLogoPower(SetLidLogoToggle.IsChecked == true);
     }
 
     private void OnOpenWinGraphicsClick(object sender, RoutedEventArgs e) => _controller.OpenWindowsGraphicsSettings();

@@ -3,61 +3,91 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              ShutdownMode="OnExplicitShutdown">
     <Application.Resources>
-        <!-- Placeholder brushes populated live by ThemeManager from Windows Settings + Accent Color -->
-        <SolidColorBrush x:Key="PbWindowBg" Color="#E4202020"/>
-        <SolidColorBrush x:Key="PbSolidBg" Color="#202020"/>
-        <SolidColorBrush x:Key="PbCardBg" Color="#14FFFFFF"/>
-        <SolidColorBrush x:Key="PbCardHoverBg" Color="#1EFFFFFF"/>
-        <SolidColorBrush x:Key="PbControlBg" Color="#12FFFFFF"/>
-        <SolidColorBrush x:Key="PbControlHoverBg" Color="#20FFFFFF"/>
-        <SolidColorBrush x:Key="PbBorderBrush" Color="#22FFFFFF"/>
-        <SolidColorBrush x:Key="PbDividerBrush" Color="#1AFFFFFF"/>
-        <SolidColorBrush x:Key="PbTextPrimary" Color="#FFFFFF"/>
-        <SolidColorBrush x:Key="PbTextSecondary" Color="#C8C8C8"/>
-        <SolidColorBrush x:Key="PbTextMuted" Color="#9A9A9A"/>
-        <SolidColorBrush x:Key="PbAccentBrush" Color="#0078D4"/>
-        <SolidColorBrush x:Key="PbAccentHoverBrush" Color="#1A86D9"/>
-        <SolidColorBrush x:Key="PbAccentPressedBrush" Color="#3394DE"/>
+        <!-- Apple macOS Sequoia semantic brushes populated live by ThemeManager -->
+        <SolidColorBrush x:Key="PbWindowBg" Color="#1E1E20"/>
+        <SolidColorBrush x:Key="PbSolidBg" Color="#1E1E20"/>
+        <SolidColorBrush x:Key="PbSidebarBg" Color="#262629"/>
+        <SolidColorBrush x:Key="PbCardBg" Color="#2C2C2F"/>
+        <SolidColorBrush x:Key="PbCardHoverBg" Color="#36363A"/>
+        <SolidColorBrush x:Key="PbControlBg" Color="#232326"/>
+        <SolidColorBrush x:Key="PbControlSurfaceBg" Color="#3A3A3D"/>
+        <SolidColorBrush x:Key="PbControlHoverBg" Color="#46464A"/>
+        <SolidColorBrush x:Key="PbSegmentActiveBg" Color="#4A4A4F"/>
+        <SolidColorBrush x:Key="PbBorderBrush" Color="#1FFFFFFF"/>
+        <SolidColorBrush x:Key="PbDividerBrush" Color="#14FFFFFF"/>
+        <SolidColorBrush x:Key="PbTextPrimary" Color="#F5F5F7"/>
+        <SolidColorBrush x:Key="PbTextSecondary" Color="#AEAEB2"/>
+        <SolidColorBrush x:Key="PbTextMuted" Color="#7C7C82"/>
+        <SolidColorBrush x:Key="PbToggleOffBg" Color="#3A3A3E"/>
+        <SolidColorBrush x:Key="PbToggleKnobBrush" Color="#FFFFFF"/>
+        <SolidColorBrush x:Key="PbAccentBrush" Color="#0A84FF"/>
+        <SolidColorBrush x:Key="PbAccentHoverBrush" Color="#3399FF"/>
+        <SolidColorBrush x:Key="PbAccentPressedBrush" Color="#55ABFF"/>
         <SolidColorBrush x:Key="PbAccentTextBrush" Color="#FFFFFF"/>
-        <SolidColorBrush x:Key="PbAccentSubtleBg" Color="#2A0078D4"/>
-        <SolidColorBrush x:Key="PbAccentFillBrush" Color="#2E0078D4"/>
-        <SolidColorBrush x:Key="PbWarningBrush" Color="#FCC832"/>
-        <SolidColorBrush x:Key="PbWarningSubtleBg" Color="#36301C"/>
-        <SolidColorBrush x:Key="PbErrorBrush" Color="#FF6B6B"/>
-        <SolidColorBrush x:Key="PbErrorFillBrush" Color="#2EFF6B6B"/>
-        <SolidColorBrush x:Key="PbSuccessBrush" Color="#4CD166"/>
-        <SolidColorBrush x:Key="PbSuccessFillBrush" Color="#2C4CD166"/>
-        <SolidColorBrush x:Key="PbRamBrush" Color="#A58AFF"/>
-        <SolidColorBrush x:Key="PbRamFillBrush" Color="#2AA58AFF"/>
-        <SolidColorBrush x:Key="PbThermalBrush" Color="#F59E0B"/>
-        <SolidColorBrush x:Key="PbThermalFillBrush" Color="#2CF59E0B"/>
-        <SolidColorBrush x:Key="PbFanBrush" Color="#38BDF8"/>
-        <SolidColorBrush x:Key="PbFanFillBrush" Color="#2A38BDF8"/>
-        <SolidColorBrush x:Key="PbChartBg" Color="#1E1E1E"/>
-        <SolidColorBrush x:Key="PbChartGrid" Color="#1AFFFFFF"/>
-        <SolidColorBrush x:Key="PbComboPopupBg" Color="#2C2C2C"/>
+        <SolidColorBrush x:Key="PbAccentSubtleBg" Color="#380A84FF"/>
+        <SolidColorBrush x:Key="PbAccentFillBrush" Color="#320A84FF"/>
+        <SolidColorBrush x:Key="PbWarningBrush" Color="#FF9F0A"/>
+        <SolidColorBrush x:Key="PbWarningSubtleBg" Color="#3A301E"/>
+        <SolidColorBrush x:Key="PbErrorBrush" Color="#FF453A"/>
+        <SolidColorBrush x:Key="PbErrorFillBrush" Color="#32FF453A"/>
+        <SolidColorBrush x:Key="PbSuccessBrush" Color="#30D158"/>
+        <SolidColorBrush x:Key="PbSuccessFillBrush" Color="#3230D158"/>
+        <SolidColorBrush x:Key="PbRamBrush" Color="#BF5AF2"/>
+        <SolidColorBrush x:Key="PbRamFillBrush" Color="#30BF5AF2"/>
+        <SolidColorBrush x:Key="PbThermalBrush" Color="#FF9F0A"/>
+        <SolidColorBrush x:Key="PbThermalFillBrush" Color="#30FF9F0A"/>
+        <SolidColorBrush x:Key="PbFanBrush" Color="#64D2FF"/>
+        <SolidColorBrush x:Key="PbFanFillBrush" Color="#3064D2FF"/>
+        <SolidColorBrush x:Key="PbIndigoBrush" Color="#5E5CE6"/>
+        <SolidColorBrush x:Key="PbTealBrush" Color="#40C8E0"/>
+        <SolidColorBrush x:Key="PbGrayBadgeBrush" Color="#636366"/>
+        <SolidColorBrush x:Key="PbChartBg" Color="#222225"/>
+        <SolidColorBrush x:Key="PbChartGrid" Color="#14FFFFFF"/>
+        <SolidColorBrush x:Key="PbComboPopupBg" Color="#2E2E32"/>
 
+        <FontFamily x:Key="PbDisplayFont">Segoe UI Variable Display, Segoe UI</FontFamily>
         <FontFamily x:Key="PbFont">Segoe UI Variable Text, Segoe UI</FontFamily>
+        <FontFamily x:Key="PbMonoFont">Cascadia Mono, Consolas</FontFamily>
         <FontFamily x:Key="PbIconFont">Segoe Fluent Icons, Segoe MDL2 Assets</FontFamily>
 
-        <!-- Native Windows 11 Settings Card -->
+        <!-- macOS Sequoia Grouped Inset Card -->
         <Style x:Key="PbCard" TargetType="Border">
             <Setter Property="Background" Value="{DynamicResource PbCardBg}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource PbBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="6"/>
-            <Setter Property="Padding" Value="12"/>
+            <Setter Property="CornerRadius" Value="14"/>
+            <Setter Property="Padding" Value="14"/>
         </Style>
 
-        <!-- Subtle secondary button -->
-        <Style x:Key="PbButton" TargetType="Button">
-            <Setter Property="FontFamily" Value="{StaticResource PbFont}"/>
-            <Setter Property="FontSize" Value="12"/>
-            <Setter Property="Foreground" Value="{DynamicResource PbTextPrimary}"/>
+        <!-- Interactive Control Center Tile -->
+        <Style x:Key="PbInteractiveCard" TargetType="Border" BasedOn="{StaticResource PbCard}">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource PbCardHoverBg}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- Recessed Segmented Control Track -->
+        <Style x:Key="PbSegmentTrack" TargetType="Border">
             <Setter Property="Background" Value="{DynamicResource PbControlBg}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource PbBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="12,6"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Padding" Value="3"/>
+        </Style>
+
+        <!-- macOS Rounded Secondary Button -->
+        <Style x:Key="PbButton" TargetType="Button">
+            <Setter Property="FontFamily" Value="{StaticResource PbFont}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="Medium"/>
+            <Setter Property="Foreground" Value="{DynamicResource PbTextPrimary}"/>
+            <Setter Property="Background" Value="{DynamicResource PbControlSurfaceBg}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource PbBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="13,6"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -66,7 +96,7 @@
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="4"
+                                CornerRadius="8"
                                 Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
@@ -78,7 +108,7 @@
                                 <Setter TargetName="Bd" Property="Opacity" Value="0.82"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="Bd" Property="Opacity" Value="0.42"/>
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.4"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -86,7 +116,7 @@
             </Setter>
         </Style>
 
-        <!-- Accent primary button -->
+        <!-- macOS Primary Accent Button -->
         <Style x:Key="PbAccentButton" TargetType="Button" BasedOn="{StaticResource PbButton}">
             <Setter Property="Background" Value="{DynamicResource PbAccentBrush}"/>
             <Setter Property="Foreground" Value="{DynamicResource PbAccentTextBrush}"/>
@@ -96,7 +126,7 @@
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="Bd"
                                 Background="{TemplateBinding Background}"
-                                CornerRadius="4"
+                                CornerRadius="8"
                                 Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
@@ -108,7 +138,7 @@
                                 <Setter TargetName="Bd" Property="Background" Value="{DynamicResource PbAccentPressedBrush}"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
-                                <Setter TargetName="Bd" Property="Opacity" Value="0.42"/>
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.4"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -116,20 +146,140 @@
             </Setter>
         </Style>
 
-        <!-- Ghost icon button -->
-        <Style x:Key="PbIconButton" TargetType="Button">
-            <Setter Property="FontFamily" Value="{StaticResource PbIconFont}"/>
-            <Setter Property="FontSize" Value="13"/>
+        <!-- Segmented Control Pill Button (Inactive / Active) -->
+        <Style x:Key="PbSegmentButton" TargetType="Button">
+            <Setter Property="FontFamily" Value="{StaticResource PbFont}"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="FontWeight" Value="Medium"/>
             <Setter Property="Foreground" Value="{DynamicResource PbTextSecondary}"/>
             <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Width" Value="30"/>
-            <Setter Property="Height" Value="30"/>
+            <Setter Property="Padding" Value="6,6"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="4">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="7"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource PbControlHoverBg}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource PbTextPrimary}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.38"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PbSegmentButtonActive" TargetType="Button" BasedOn="{StaticResource PbSegmentButton}">
+            <Setter Property="Background" Value="{DynamicResource PbSegmentActiveBg}"/>
+            <Setter Property="Foreground" Value="{DynamicResource PbTextPrimary}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{DynamicResource PbBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="7"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Compact Pill Chip Button (Hz / Fan Presets / Battery Care) -->
+        <Style x:Key="PbChipButton" TargetType="Button">
+            <Setter Property="FontFamily" Value="{StaticResource PbFont}"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="FontWeight" Value="Medium"/>
+            <Setter Property="Foreground" Value="{DynamicResource PbTextSecondary}"/>
+            <Setter Property="Background" Value="{DynamicResource PbControlBg}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource PbBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="9,4"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="10"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource PbControlHoverBg}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource PbTextPrimary}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.38"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PbChipButtonActive" TargetType="Button" BasedOn="{StaticResource PbChipButton}">
+            <Setter Property="Background" Value="{DynamicResource PbAccentBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource PbAccentTextBrush}"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="10"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource PbAccentHoverBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Circular Ghost Icon Button -->
+        <Style x:Key="PbIconButton" TargetType="Button">
+            <Setter Property="FontFamily" Value="{StaticResource PbIconFont}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="{DynamicResource PbTextSecondary}"/>
+            <Setter Property="Background" Value="{DynamicResource PbControlBg}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Width" Value="28"/>
+            <Setter Property="Height" Value="28"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="14">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
@@ -143,7 +293,7 @@
             </Setter>
         </Style>
 
-        <!-- Native Windows 11 ToggleSwitch CheckBox -->
+        <!-- Authentic macOS / iOS Capsule Toggle Switch (38x22) -->
         <Style x:Key="PbToggleSwitch" TargetType="CheckBox">
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
@@ -151,25 +301,21 @@
                     <ControlTemplate TargetType="CheckBox">
                         <Grid Background="Transparent">
                             <Border x:Name="Track"
-                                    Width="40" Height="20"
-                                    CornerRadius="10"
-                                    Background="Transparent"
-                                    BorderBrush="{DynamicResource PbTextSecondary}"
-                                    BorderThickness="1">
+                                    Width="38" Height="22"
+                                    CornerRadius="11"
+                                    Background="{DynamicResource PbToggleOffBg}">
                                 <Ellipse x:Name="Knob"
-                                         Width="12" Height="12"
-                                         Fill="{DynamicResource PbTextSecondary}"
+                                         Width="18" Height="18"
+                                         Fill="{DynamicResource PbToggleKnobBrush}"
                                          HorizontalAlignment="Left"
-                                         Margin="3,0,0,0"/>
+                                         Margin="2,0,0,0"/>
                             </Border>
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="Track" Property="Background" Value="{DynamicResource PbAccentBrush}"/>
-                                <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource PbAccentBrush}"/>
-                                <Setter TargetName="Knob" Property="Fill" Value="{DynamicResource PbAccentTextBrush}"/>
                                 <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
-                                <Setter TargetName="Knob" Property="Margin" Value="0,0,3,0"/>
+                                <Setter TargetName="Knob" Property="Margin" Value="0,0,2,0"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter TargetName="Track" Property="Opacity" Value="0.4"/>
@@ -180,12 +326,62 @@
             </Setter>
         </Style>
 
-        <!-- Windows 11 Fluent ComboBox -->
+        <!-- Sleek macOS Capsule Slider (for Fan RPM / Backlight / Battery Care) -->
+        <Style x:Key="PbMacSlider" TargetType="Slider">
+            <Setter Property="Height" Value="22"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="IsMoveToPointEnabled" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Slider">
+                        <Grid VerticalAlignment="Center">
+                            <Border Height="5" CornerRadius="2.5" Background="{DynamicResource PbToggleOffBg}" VerticalAlignment="Center"/>
+                            <Track x:Name="PART_Track">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="{x:Static Slider.DecreaseLarge}" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="5" CornerRadius="2.5" Background="{DynamicResource PbAccentBrush}" VerticalAlignment="Center"/>
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.DecreaseRepeatButton>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="{x:Static Slider.IncreaseLarge}" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="18" Background="Transparent"/>
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.IncreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Width="16" Height="16">
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Ellipse Fill="#FFFFFF" Stroke="{DynamicResource PbBorderBrush}" StrokeThickness="1"/>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.38"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- macOS Pop-Up Button ComboBox -->
         <Style x:Key="PbComboBox" TargetType="ComboBox">
             <Setter Property="FontFamily" Value="{StaticResource PbFont}"/>
             <Setter Property="FontSize" Value="12"/>
             <Setter Property="Foreground" Value="{DynamicResource PbTextPrimary}"/>
-            <Setter Property="Background" Value="{DynamicResource PbControlBg}"/>
+            <Setter Property="Background" Value="{DynamicResource PbControlSurfaceBg}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource PbBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Padding" Value="10,5,8,5"/>
@@ -200,10 +396,10 @@
                                 <ToggleButton.Template>
                                     <ControlTemplate TargetType="ToggleButton">
                                         <Border x:Name="Bd"
-                                                Background="{DynamicResource PbControlBg}"
+                                                Background="{DynamicResource PbControlSurfaceBg}"
                                                 BorderBrush="{DynamicResource PbBorderBrush}"
                                                 BorderThickness="1"
-                                                CornerRadius="4">
+                                                CornerRadius="8">
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*"/>
@@ -212,7 +408,7 @@
                                                 <TextBlock Grid.Column="1"
                                                            FontFamily="{StaticResource PbIconFont}"
                                                            Text="&#xE70D;"
-                                                           FontSize="10"
+                                                           FontSize="9.5"
                                                            Foreground="{DynamicResource PbTextSecondary}"
                                                            HorizontalAlignment="Center"
                                                            VerticalAlignment="Center"/>
@@ -223,14 +419,14 @@
                                                 <Setter TargetName="Bd" Property="Background" Value="{DynamicResource PbControlHoverBg}"/>
                                             </Trigger>
                                             <Trigger Property="IsEnabled" Value="False">
-                                                <Setter TargetName="Bd" Property="Opacity" Value="0.45"/>
+                                                <Setter TargetName="Bd" Property="Opacity" Value="0.42"/>
                                             </Trigger>
                                         </ControlTemplate.Triggers>
                                     </ControlTemplate>
                                 </ToggleButton.Template>
                             </ToggleButton>
                             <ContentPresenter IsHitTestVisible="False"
-                                              Margin="10,5,28,5"
+                                              Margin="11,5,28,5"
                                               VerticalAlignment="Center"
                                               HorizontalAlignment="Left"
                                               Content="{TemplateBinding SelectionBoxItem}"
@@ -242,13 +438,13 @@
                                    Focusable="False"
                                    PopupAnimation="Fade">
                                 <Border MinWidth="{TemplateBinding ActualWidth}"
-                                        MaxHeight="240"
-                                        Margin="0,2,0,0"
+                                        MaxHeight="250"
+                                        Margin="0,4,0,0"
                                         Background="{DynamicResource PbComboPopupBg}"
                                         BorderBrush="{DynamicResource PbBorderBrush}"
                                         BorderThickness="1"
-                                        CornerRadius="6"
-                                        Padding="3">
+                                        CornerRadius="10"
+                                        Padding="4">
                                     <ScrollViewer>
                                         <ItemsPresenter/>
                                     </ScrollViewer>
@@ -268,12 +464,13 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ComboBoxItem">
-                        <Border x:Name="Bd" Background="Transparent" CornerRadius="4" Padding="{TemplateBinding Padding}">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}">
                             <ContentPresenter/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsHighlighted" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource PbControlHoverBg}"/>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource PbAccentBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource PbAccentTextBrush}"/>
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="{DynamicResource PbAccentSubtleBg}"/>
@@ -284,39 +481,30 @@
             </Setter>
         </Style>
 
-        <!-- Sidebar Navigation RadioButton -->
+        <!-- macOS System Settings Sidebar Navigation Row (Full Accent Highlight, Zero Left Stripe) -->
         <Style x:Key="PbNavItem" TargetType="RadioButton">
             <Setter Property="FontFamily" Value="{StaticResource PbFont}"/>
-            <Setter Property="FontSize" Value="13"/>
-            <Setter Property="Foreground" Value="{DynamicResource PbTextSecondary}"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="FontWeight" Value="Medium"/>
+            <Setter Property="Foreground" Value="{DynamicResource PbTextPrimary}"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Margin" Value="0,1"/>
-            <Setter Property="Padding" Value="10,8"/>
+            <Setter Property="Margin" Value="0,1.5"/>
+            <Setter Property="Padding" Value="8,6"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="4" Padding="{TemplateBinding Padding}">
-                            <Grid>
-                                <Rectangle x:Name="Indicator"
-                                           Width="3" Height="16"
-                                           RadiusX="1.5" RadiusY="1.5"
-                                           HorizontalAlignment="Left"
-                                           Margin="-10,0,0,0"
-                                           Fill="{DynamicResource PbAccentBrush}"
-                                           Visibility="Collapsed"/>
-                                <ContentPresenter VerticalAlignment="Center"/>
-                            </Grid>
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="{DynamicResource PbControlHoverBg}"/>
-                                <Setter Property="Foreground" Value="{DynamicResource PbTextPrimary}"/>
                             </Trigger>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource PbCardHoverBg}"/>
-                                <Setter TargetName="Indicator" Property="Visibility" Value="Visible"/>
-                                <Setter Property="Foreground" Value="{DynamicResource PbTextPrimary}"/>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource PbAccentBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource PbAccentTextBrush}"/>
                                 <Setter Property="FontWeight" Value="SemiBold"/>
                             </Trigger>
                         </ControlTemplate.Triggers>

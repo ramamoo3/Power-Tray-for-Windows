@@ -16,6 +16,7 @@ public sealed class SafeExecutor
     private readonly IDisplayBackend _display;
     private readonly IGpuPreferenceStore _gpuPrefs;
     private readonly ISystemInfoReader _sysInfo;
+    private readonly IRazerOemControlBackend? _razerOem;
     private readonly object _txLock = new();
 
     public SafeExecutor(
@@ -24,7 +25,8 @@ public sealed class SafeExecutor
         IPowerBackend power,
         IDisplayBackend display,
         IGpuPreferenceStore gpuPrefs,
-        ISystemInfoReader sysInfo)
+        ISystemInfoReader sysInfo,
+        IRazerOemControlBackend? razerOem = null)
     {
         _safeCore = safeCore;
         _journal = journal;
@@ -32,6 +34,7 @@ public sealed class SafeExecutor
         _display = display;
         _gpuPrefs = gpuPrefs;
         _sysInfo = sysInfo;
+        _razerOem = razerOem;
     }
 
     public OperationResult ApplyProfile(
@@ -523,6 +526,319 @@ public sealed class SafeExecutor
         return OperationResult.Ok(nameof(SafeOperationId.SetUserGpuPreferenceHkcu), summary, verified: true);
     }
 
+    public OperationResult SetOemFanAuto(SafeCoreContext ctx, RazerSafePerfPreset? perfPreset = null)
+    {
+        lock (_txLock)
+        {
+            SafeCoreContext liveCtx = ctx with { JournalWritable = ctx.JournalWritable && _journal.CanWrite() };
+            SafeCoreDecision decision = _safeCore.Validate(SafeOperationId.SetOemFanAuto, liveCtx);
+            if (!decision.Approved)
+            {
+                return OperationResult.Rejected(nameof(SafeOperationId.SetOemFanAuto), decision.Reason);
+            }
+
+            if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
+            {
+                return OperationResult.Failed(nameof(SafeOperationId.SetOemFanAuto), "Verified Razer Blade 16 (0x029F) HID backend is unavailable.");
+            }
+
+            RecoveryJournalData journalData = _journal.Load();
+            RazerSafePerfPreset targetPreset = perfPreset
+                ?? (RazerEcProtocol.TryMapSafePerfPreset(journalData.OriginalOemPerfMode, out RazerSafePerfPreset orig)
+                    ? orig
+                    : RazerSafePerfPreset.Balanced);
+
+            if (!_razerOem.TrySetFanAuto(targetPreset, out string err))
+            {
+                return OperationResult.Failed(nameof(SafeOperationId.SetOemFanAuto), err);
+            }
+
+            journalData.PowerTrayModifiedOemFan = false;
+            journalData.HasPendingTransaction = false;
+            journalData.PendingDescription = null;
+            _journal.TrySave(journalData, out _);
+
+            return OperationResult.Ok(nameof(SafeOperationId.SetOemFanAuto), $"Fans returned to OEM Auto ({targetPreset}).");
+        }
+    }
+
+    public OperationResult SetOemFanManualRpm(int rpm, SafeCoreContext ctx, int? currentCpuTempC, int? currentGpuTempC)
+    {
+        lock (_txLock)
+        {
+            SafeCoreContext liveCtx = ctx with { JournalWritable = ctx.JournalWritable && _journal.CanWrite() };
+            SafeCoreDecision decision = _safeCore.Validate(
+                SafeOperationId.SetOemFanManualRpm,
+                liveCtx,
+                requestedFanRpm: rpm,
+                currentCpuTempC: currentCpuTempC,
+                currentGpuTempC: currentGpuTempC);
+            if (!decision.Approved)
+            {
+                return OperationResult.Rejected(nameof(SafeOperationId.SetOemFanManualRpm), decision.Reason);
+            }
+
+            if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
+            {
+                return OperationResult.Failed(nameof(SafeOperationId.SetOemFanManualRpm), "Verified Razer Blade 16 (0x029F) HID backend is unavailable.");
+            }
+
+            RecoveryJournalData journalData = _journal.Load();
+            if (!journalData.PowerTrayModifiedOemFan && _razerOem.TryReadPerfAndFanMode(out string? origPerf, out _))
+            {
+                journalData.OriginalOemPerfMode ??= origPerf;
+            }
+
+            journalData.HasPendingTransaction = true;
+            journalData.PendingDescription = $"Set bounded manual fan speed to {rpm:N0} RPM.";
+            if (!_journal.TrySave(journalData, out string saveErr))
+            {
+                return OperationResult.Failed(nameof(SafeOperationId.SetOemFanManualRpm), $"Could not persist recovery journal: {saveErr}");
+            }
+
+            if (!_razerOem.TrySetFanManualRpm(rpm, out string err))
+            {
+                journalData.HasPendingTransaction = false;
+                journalData.PendingDescription = null;
+                _journal.TrySave(journalData, out _);
+                return OperationResult.Failed(nameof(SafeOperationId.SetOemFanManualRpm), err);
+            }
+
+            journalData.PowerTrayModifiedOemFan = true;
+            journalData.HasPendingTransaction = false;
+            journalData.PendingDescription = null;
+            _journal.TrySave(journalData, out _);
+
+            return OperationResult.Ok(nameof(SafeOperationId.SetOemFanManualRpm), $"Manual fan speed set to {rpm:N0} RPM and verified (thermal watchdog active).");
+        }
+    }
+
+    public OperationResult SetOemPerfPreset(RazerSafePerfPreset preset, SafeCoreContext ctx)
+    {
+        lock (_txLock)
+        {
+            SafeCoreContext liveCtx = ctx with { JournalWritable = ctx.JournalWritable && _journal.CanWrite() };
+            SafeCoreDecision decision = _safeCore.Validate(
+                SafeOperationId.SetOemPerfPreset,
+                liveCtx,
+                requestedOemPerfPreset: preset);
+            if (!decision.Approved)
+            {
+                return OperationResult.Rejected(nameof(SafeOperationId.SetOemPerfPreset), decision.Reason);
+            }
+
+            if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
+            {
+                return OperationResult.Failed(nameof(SafeOperationId.SetOemPerfPreset), "Verified Razer Blade 16 (0x029F) HID backend is unavailable.");
+            }
+
+            RecoveryJournalData journalData = _journal.Load();
+            if (!journalData.PowerTrayModifiedOemFan && _razerOem.TryReadPerfAndFanMode(out string? origPerf, out _))
+            {
+                journalData.OriginalOemPerfMode ??= origPerf;
+            }
+
+            journalData.HasPendingTransaction = true;
+            journalData.PendingDescription = $"Apply OEM chassis preset {preset} (Auto fan).";
+            if (!_journal.TrySave(journalData, out string saveErr))
+            {
+                return OperationResult.Failed(nameof(SafeOperationId.SetOemPerfPreset), $"Could not persist recovery journal: {saveErr}");
+            }
+
+            if (!_razerOem.TrySetFanAuto(preset, out string err))
+            {
+                journalData.HasPendingTransaction = false;
+                journalData.PendingDescription = null;
+                _journal.TrySave(journalData, out _);
+                return OperationResult.Failed(nameof(SafeOperationId.SetOemPerfPreset), err);
+            }
+
+            journalData.PowerTrayModifiedOemFan = true;
+            journalData.HasPendingTransaction = false;
+            journalData.PendingDescription = null;
+            _journal.TrySave(journalData, out _);
+
+            return OperationResult.Ok(nameof(SafeOperationId.SetOemPerfPreset), $"OEM preset set to {preset} (Auto fan curve active) and verified.");
+        }
+    }
+
+    public OperationResult SetOemBatteryChargeLimit(int percent, SafeCoreContext ctx)
+    {
+        lock (_txLock)
+        {
+            SafeCoreContext liveCtx = ctx with { JournalWritable = ctx.JournalWritable && _journal.CanWrite() };
+            SafeCoreDecision decision = _safeCore.Validate(
+                SafeOperationId.SetOemBatteryChargeLimit,
+                liveCtx,
+                requestedBatteryLimitPercent: percent);
+            if (!decision.Approved)
+            {
+                return OperationResult.Rejected(nameof(SafeOperationId.SetOemBatteryChargeLimit), decision.Reason);
+            }
+
+            if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
+            {
+                return OperationResult.Failed(nameof(SafeOperationId.SetOemBatteryChargeLimit), "Verified Razer Blade 16 (0x029F) HID backend is unavailable.");
+            }
+
+            RecoveryJournalData journalData = _journal.Load();
+            if (!journalData.PowerTrayModifiedBatteryLimit && _razerOem.TryReadBatteryChargeLimit(out int priorPct))
+            {
+                journalData.OriginalBatteryChargeLimitPercent ??= priorPct;
+            }
+
+            journalData.HasPendingTransaction = true;
+            journalData.PendingDescription = $"Set Battery Care charge limit to {percent}%.";
+            if (!_journal.TrySave(journalData, out string saveErr))
+            {
+                return OperationResult.Failed(nameof(SafeOperationId.SetOemBatteryChargeLimit), $"Could not persist recovery journal: {saveErr}");
+            }
+
+            if (!_razerOem.TrySetBatteryChargeLimit(percent, out string err))
+            {
+                journalData.HasPendingTransaction = false;
+                journalData.PendingDescription = null;
+                _journal.TrySave(journalData, out _);
+                return OperationResult.Failed(nameof(SafeOperationId.SetOemBatteryChargeLimit), err);
+            }
+
+            journalData.PowerTrayModifiedBatteryLimit = true;
+            journalData.HasPendingTransaction = false;
+            journalData.PendingDescription = null;
+            _journal.TrySave(journalData, out _);
+
+            string label = percent == 100 ? "Battery Care limit turned off (100%)." : $"Battery Care charge limit set to {percent}% and verified.";
+            return OperationResult.Ok(nameof(SafeOperationId.SetOemBatteryChargeLimit), label);
+        }
+    }
+
+    public OperationResult SetOemKeyboardBrightness(int percent, SafeCoreContext ctx)
+    {
+        lock (_txLock)
+        {
+            SafeCoreContext liveCtx = ctx with { JournalWritable = ctx.JournalWritable && _journal.CanWrite() };
+            SafeCoreDecision decision = _safeCore.Validate(
+                SafeOperationId.SetOemKeyboardBrightness,
+                liveCtx,
+                requestedKeyboardBrightnessPercent: percent);
+            if (!decision.Approved)
+            {
+                return OperationResult.Rejected(nameof(SafeOperationId.SetOemKeyboardBrightness), decision.Reason);
+            }
+
+            if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
+            {
+                return OperationResult.Failed(nameof(SafeOperationId.SetOemKeyboardBrightness), "Verified Razer Blade 16 (0x029F) HID backend is unavailable.");
+            }
+
+            RecoveryJournalData journalData = _journal.Load();
+            if (!journalData.PowerTrayModifiedKeyboardBrightness && _razerOem.TryReadKeyboardBrightness(out int priorPct))
+            {
+                journalData.OriginalKeyboardBrightnessPercent ??= priorPct;
+            }
+
+            journalData.HasPendingTransaction = true;
+            journalData.PendingDescription = $"Set keyboard backlight brightness to {percent}%.";
+            if (!_journal.TrySave(journalData, out string saveErr))
+            {
+                return OperationResult.Failed(nameof(SafeOperationId.SetOemKeyboardBrightness), $"Could not persist recovery journal: {saveErr}");
+            }
+
+            if (!_razerOem.TrySetKeyboardBrightness(percent, out string err))
+            {
+                journalData.HasPendingTransaction = false;
+                journalData.PendingDescription = null;
+                _journal.TrySave(journalData, out _);
+                return OperationResult.Failed(nameof(SafeOperationId.SetOemKeyboardBrightness), err);
+            }
+
+            journalData.PowerTrayModifiedKeyboardBrightness = true;
+            journalData.HasPendingTransaction = false;
+            journalData.PendingDescription = null;
+            _journal.TrySave(journalData, out _);
+
+            return OperationResult.Ok(nameof(SafeOperationId.SetOemKeyboardBrightness), $"Keyboard backlight set to {percent}% and verified.");
+        }
+    }
+
+    public OperationResult SetOemLidLogoPower(bool enabled, SafeCoreContext ctx)
+    {
+        lock (_txLock)
+        {
+            SafeCoreContext liveCtx = ctx with { JournalWritable = ctx.JournalWritable && _journal.CanWrite() };
+            SafeCoreDecision decision = _safeCore.Validate(SafeOperationId.SetOemLidLogoPower, liveCtx);
+            if (!decision.Approved)
+            {
+                return OperationResult.Rejected(nameof(SafeOperationId.SetOemLidLogoPower), decision.Reason);
+            }
+
+            if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
+            {
+                return OperationResult.Failed(nameof(SafeOperationId.SetOemLidLogoPower), "Verified Razer Blade 16 (0x029F) HID backend is unavailable.");
+            }
+
+            RecoveryJournalData journalData = _journal.Load();
+            if (!journalData.PowerTrayModifiedLidLogo && _razerOem.TryReadLidLogoPower(out bool priorOn))
+            {
+                journalData.OriginalLidLogoOn ??= priorOn;
+            }
+
+            journalData.HasPendingTransaction = true;
+            journalData.PendingDescription = $"Set lid logo lighting {(enabled ? "on" : "off")}.";
+            if (!_journal.TrySave(journalData, out string saveErr))
+            {
+                return OperationResult.Failed(nameof(SafeOperationId.SetOemLidLogoPower), $"Could not persist recovery journal: {saveErr}");
+            }
+
+            if (!_razerOem.TrySetLidLogoPower(enabled, out string err))
+            {
+                journalData.HasPendingTransaction = false;
+                journalData.PendingDescription = null;
+                _journal.TrySave(journalData, out _);
+                return OperationResult.Failed(nameof(SafeOperationId.SetOemLidLogoPower), err);
+            }
+
+            journalData.PowerTrayModifiedLidLogo = true;
+            journalData.HasPendingTransaction = false;
+            journalData.PendingDescription = null;
+            _journal.TrySave(journalData, out _);
+
+            return OperationResult.Ok(nameof(SafeOperationId.SetOemLidLogoPower), $"Lid logo turned {(enabled ? "on" : "off")} and verified.");
+        }
+    }
+
+    /// <summary>
+    /// Emergency safety fallback used by the thermal watchdog, sleep/resume hooks, and opt-out paths.
+    /// Always bypasses the opt-in gate via IsEmergencyRestore to force Balanced + OEM Auto immediately.
+    /// </summary>
+    public OperationResult EmergencyRevertFanToAuto(string triggerReason)
+    {
+        lock (_txLock)
+        {
+            var emergencyCtx = new SafeCoreContext(
+                AccessLevel.Level0Monitoring, true, true, false, true, false, false, true, true, PowerSourceKind.Unknown);
+            _safeCore.Validate(SafeOperationId.RestoreOemHardwareControls, emergencyCtx);
+
+            if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
+            {
+                return OperationResult.Failed(nameof(SafeOperationId.RestoreOemHardwareControls), "Verified Razer Blade 16 HID backend unavailable for emergency Auto revert.");
+            }
+
+            if (!_razerOem.TrySetFanAuto(RazerSafePerfPreset.Balanced, out string err))
+            {
+                return OperationResult.Failed(nameof(SafeOperationId.RestoreOemHardwareControls), $"Emergency fan Auto revert failed: {err}");
+            }
+
+            RecoveryJournalData journalData = _journal.Load();
+            journalData.PowerTrayModifiedOemFan = false;
+            journalData.HasPendingTransaction = false;
+            journalData.PendingDescription = null;
+            _journal.TrySave(journalData, out _);
+
+            return OperationResult.Ok(nameof(SafeOperationId.RestoreOemHardwareControls), triggerReason);
+        }
+    }
+
     public IReadOnlyList<OperationResult> RestoreAll()
     {
         lock (_txLock)
@@ -592,6 +908,67 @@ public sealed class SafeExecutor
                 results.Add(ok
                     ? OperationResult.Ok("RestoreGpuPreference", $"Restored original GPU preference for {Path.GetFileName(kv.Key)}.")
                     : OperationResult.Failed("RestoreGpuPreference", $"Could not restore GPU preference for {Path.GetFileName(kv.Key)}: {err}"));
+            }
+
+            if (_razerOem is { IsVerifiedBlade16Available: true })
+            {
+                if (data.PowerTrayModifiedOemFan)
+                {
+                    _safeCore.Validate(SafeOperationId.RestoreOemHardwareControls, restoreCtx);
+                    RazerSafePerfPreset restorePreset = RazerEcProtocol.TryMapSafePerfPreset(data.OriginalOemPerfMode, out RazerSafePerfPreset orig)
+                        ? orig
+                        : RazerSafePerfPreset.Balanced;
+                    bool ok = _razerOem.TrySetFanAuto(restorePreset, out string err);
+                    if (ok)
+                    {
+                        data.PowerTrayModifiedOemFan = false;
+                    }
+                    results.Add(ok
+                        ? OperationResult.Ok("RestoreOemFan", $"Restored fans to OEM Auto ({restorePreset}).")
+                        : OperationResult.Failed("RestoreOemFan", $"Could not restore OEM fan Auto: {err}"));
+                }
+
+                if (data.PowerTrayModifiedBatteryLimit && data.OriginalBatteryChargeLimitPercent.HasValue)
+                {
+                    _safeCore.Validate(SafeOperationId.RestoreOemHardwareControls, restoreCtx);
+                    int origLimit = data.OriginalBatteryChargeLimitPercent.Value;
+                    bool ok = _razerOem.TrySetBatteryChargeLimit(origLimit, out string err);
+                    if (ok)
+                    {
+                        data.PowerTrayModifiedBatteryLimit = false;
+                    }
+                    results.Add(ok
+                        ? OperationResult.Ok("RestoreBatteryCare", $"Restored original Battery Care limit ({origLimit}%).")
+                        : OperationResult.Failed("RestoreBatteryCare", $"Could not restore Battery Care limit: {err}"));
+                }
+
+                if (data.PowerTrayModifiedKeyboardBrightness && data.OriginalKeyboardBrightnessPercent.HasValue)
+                {
+                    _safeCore.Validate(SafeOperationId.RestoreOemHardwareControls, restoreCtx);
+                    int origBri = data.OriginalKeyboardBrightnessPercent.Value;
+                    bool ok = _razerOem.TrySetKeyboardBrightness(origBri, out string err);
+                    if (ok)
+                    {
+                        data.PowerTrayModifiedKeyboardBrightness = false;
+                    }
+                    results.Add(ok
+                        ? OperationResult.Ok("RestoreKeyboardBrightness", $"Restored keyboard backlight brightness to {origBri}%.")
+                        : OperationResult.Failed("RestoreKeyboardBrightness", $"Could not restore keyboard brightness: {err}"));
+                }
+
+                if (data.PowerTrayModifiedLidLogo && data.OriginalLidLogoOn.HasValue)
+                {
+                    _safeCore.Validate(SafeOperationId.RestoreOemHardwareControls, restoreCtx);
+                    bool origLogo = data.OriginalLidLogoOn.Value;
+                    bool ok = _razerOem.TrySetLidLogoPower(origLogo, out string err);
+                    if (ok)
+                    {
+                        data.PowerTrayModifiedLidLogo = false;
+                    }
+                    results.Add(ok
+                        ? OperationResult.Ok("RestoreLidLogo", $"Restored lid logo lighting ({(origLogo ? "on" : "off")}).")
+                        : OperationResult.Failed("RestoreLidLogo", $"Could not restore lid logo lighting: {err}"));
+                }
             }
 
             if (results.All(r => r.Succeeded))

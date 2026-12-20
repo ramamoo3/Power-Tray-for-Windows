@@ -12,11 +12,14 @@ Bundled proprietary libraries: NONE.
 Architectural, protocol-research, and UX attributions (clean-room implementation;
 no GPL code copied):
 - G-Helper (seerge/g-helper): compact system-tray flyout UX inspiration.
-- Microsoft PowerToys & Twinkle Tray: native Windows 11 visual design philosophy.
+- Apple macOS Sequoia Human Interface Guidelines: visual hierarchy and semantic palette inspiration.
 - sqmagellan/razer-ctl (MIT License, Copyright (c) 2024 Tarek Dakhran,
-  Copyright (c) 2026 sqmagellan): documented read-only Razer Blade 16 (2023,
-  PID 0x029F) HID GET packet layout, CRC XOR checksum range, and response byte
-  formats (0x0084, 0x0d82, 0x0d85, 0x0d88, 0x078c) independently implemented in C#.
+  Copyright (c) 2026 sqmagellan): documented Razer Blade 16 (2023, PID 0x029F)
+  HID packet layout, CRC XOR checksum range, read-only GET formats (0x0084, 0x0d81,
+  0x0d82, 0x0d85, 0x0d88, 0x078c, 0x0792, 0x0383, 0x0380), and audited opt-in
+  SET semantics (0x0d02, 0x0d01 bounded 2000-5000 RPM, 0x0712 Battery Care with
+  50ms false-off double-read filter, 0x0303 keyboard brightness, 0x0300 lid logo)
+  independently implemented in C#.
 - CPUnity/CPUnity-R-Helper: hardware capability research reference.
 - Microsoft Win32 Power Management, Battery Class, Display Configuration, SetupAPI,
   Configuration Manager, WDDM D3DKMT, PDH Energy Meter/GPU Counters, and Desktop

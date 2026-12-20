@@ -11,9 +11,9 @@
 - Zero raw MSR, register, voltage, overclocking, or undervolting operations.
 - Zero CPU or GPU frequency capping (`PROCTHROTTLEMAX = 100%` on all profiles).
 - Zero BIOS or embedded-controller firmware modifications or writes.
-- Zero Razer/OEM HID write commands in v1.0 (only 5 audited read-only `0x8x` GET queries on verified hardware).
+- Zero Razer/OEM HID writes by default. Opt-in controls (`AllowAuditedOemHidControls`, OFF by default) are restricted strictly to 5 compile-time-allowlisted standard-user opcodes (`0x0d02`, `0x0d01`, `0x0712`, `0x0303`, `0x0300`) on verified Razer Blade 16 (`VID_1532 PID_029F`) only — excluding `0x0004` Driver mode, `0x0d07` boost/overclock, and `0x070f` PMC bitfield.
 - Zero forced Device Manager GPU disabling and zero NVML/D3D GPU contexts (`RenderMode.SoftwareOnly`).
-- Zero custom fan curves or fan-speed overrides (cooling stays 100% under your laptop's OEM automatic controller).
+- Zero manual `0 RPM` fan shutoff and zero unguarded fan overrides: manual fan speed (only when explicitly opted in on `0x029F`) is bounded to `2,000–5,000 RPM` and guarded by `OemThermalWatchdog`, which automatically reverts fans to OEM `Auto` at `≥ 82 °C` CPU, `≥ 78 °C` GPU, missing/disabled temp telemetry (`≥ 10 s`), Sleep/Resume, Restore, or clean exit.
 - Zero background network calls, zero cloud accounts, and zero usage telemetry uploads.
 - Zero modification or deletion of your original Windows power schemes or OEM services.
 - Default-deny `SafeCore` gate validates every write before execution; `RecoveryJournal` records rollback state atomically; `CrashGuard` drops to Level 0 after 3 unclean exits.

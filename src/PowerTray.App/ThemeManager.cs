@@ -7,93 +7,121 @@ using Color = System.Windows.Media.Color;
 namespace PowerTray.App;
 
 /// <summary>
-/// Synchronizes WPF resources live with Windows Settings Light/Dark mode
-/// and the user's Windows Accent Color. Zero hardcoded neon/custom palettes.
+/// Apple macOS Sequoia HIG semantic theme engine (Light &amp; Dark).
+/// Defaults to Apple System Blue (#0A84FF / #007AFF) with an optional Settings toggle
+/// to sync accent highlights with Windows Settings Accent Color.
+/// Uses crisp opaque layered surfaces so WPF SoftwareOnly NEVER wakes a sleeping discrete GPU.
 /// </summary>
 internal static class ThemeManager
 {
     public static WindowsThemeInfo Current { get; private set; } = Win32ThemeDetector.ReadCurrentTheme();
+    public static Color ActiveAccent { get; private set; } = Color.FromRgb(10, 132, 255);
 
     public static System.Drawing.Color AccentDrawingColor =>
-        System.Drawing.Color.FromArgb(Current.AccentR, Current.AccentG, Current.AccentB);
+        System.Drawing.Color.FromArgb(ActiveAccent.R, ActiveAccent.G, ActiveAccent.B);
 
-    public static void ApplySystemTheme(System.Windows.Application app)
+    public static void ApplySystemTheme(System.Windows.Application app, bool useWindowsAccent = false)
     {
         Current = Win32ThemeDetector.ReadCurrentTheme();
         bool dark = Current.IsDarkMode;
         ResourceDictionary res = app.Resources;
 
-        Color accent = Color.FromRgb(Current.AccentR, Current.AccentG, Current.AccentB);
+        Color accent = useWindowsAccent
+            ? Color.FromRgb(Current.AccentR, Current.AccentG, Current.AccentB)
+            : (dark ? Color.FromRgb(10, 132, 255) : Color.FromRgb(0, 122, 255));
+        ActiveAccent = accent;
+
         Color accentHover = dark ? Lighten(accent, 0.14) : Darken(accent, 0.10);
-        Color accentPressed = dark ? Lighten(accent, 0.24) : Darken(accent, 0.20);
+        Color accentPressed = dark ? Lighten(accent, 0.24) : Darken(accent, 0.18);
         Color accentFg = GetReadableForeground(accent);
 
         if (dark)
         {
-            // Clean opaque Windows 11 Fluent surfaces (avoids black-box artifacts under WPF SoftwareOnly).
-            SetBrush(res, "PbWindowBg", Color.FromRgb(32, 32, 32));
-            SetBrush(res, "PbSolidBg", Color.FromRgb(32, 32, 32));
-            SetBrush(res, "PbCardBg", Color.FromRgb(43, 43, 43));
-            SetBrush(res, "PbCardHoverBg", Color.FromRgb(52, 52, 52));
-            SetBrush(res, "PbControlBg", Color.FromRgb(45, 45, 45));
-            SetBrush(res, "PbControlHoverBg", Color.FromRgb(56, 56, 56));
-            SetBrush(res, "PbBorderBrush", Color.FromRgb(64, 64, 64));
-            SetBrush(res, "PbDividerBrush", Color.FromRgb(54, 54, 54));
-            SetBrush(res, "PbTextPrimary", Color.FromRgb(255, 255, 255));
-            SetBrush(res, "PbTextSecondary", Color.FromRgb(200, 200, 200));
-            SetBrush(res, "PbTextMuted", Color.FromRgb(154, 154, 154));
-            SetBrush(res, "PbWarningBrush", Color.FromRgb(252, 200, 50));
-            SetBrush(res, "PbWarningSubtleBg", Color.FromRgb(54, 48, 28));
-            SetBrush(res, "PbErrorBrush", Color.FromRgb(255, 107, 107));
-            SetBrush(res, "PbErrorFillBrush", Color.FromArgb(46, 255, 107, 107));
-            SetBrush(res, "PbSuccessBrush", Color.FromRgb(76, 209, 102));
-            SetBrush(res, "PbSuccessFillBrush", Color.FromArgb(44, 76, 209, 102));
-            SetBrush(res, "PbRamBrush", Color.FromRgb(165, 138, 255));
-            SetBrush(res, "PbRamFillBrush", Color.FromArgb(42, 165, 138, 255));
-            SetBrush(res, "PbThermalBrush", Color.FromRgb(245, 158, 11));
-            SetBrush(res, "PbThermalFillBrush", Color.FromArgb(44, 245, 158, 11));
-            SetBrush(res, "PbFanBrush", Color.FromRgb(56, 189, 248));
-            SetBrush(res, "PbFanFillBrush", Color.FromArgb(42, 56, 189, 248));
-            SetBrush(res, "PbChartBg", Color.FromRgb(30, 30, 30));
-            SetBrush(res, "PbChartGrid", Color.FromArgb(26, 255, 255, 255));
-            SetBrush(res, "PbComboPopupBg", Color.FromRgb(44, 44, 44));
+            // macOS Sequoia Dark elevated opaque surface hierarchy (SoftwareOnly GPU-wake safe).
+            SetBrush(res, "PbWindowBg", Color.FromRgb(0x1E, 0x1E, 0x20));
+            SetBrush(res, "PbSolidBg", Color.FromRgb(0x1E, 0x1E, 0x20));
+            SetBrush(res, "PbSidebarBg", Color.FromRgb(0x26, 0x26, 0x29));
+            SetBrush(res, "PbCardBg", Color.FromRgb(0x2C, 0x2C, 0x2F));
+            SetBrush(res, "PbCardHoverBg", Color.FromRgb(0x36, 0x36, 0x3A));
+            SetBrush(res, "PbControlBg", Color.FromRgb(0x23, 0x23, 0x26));
+            SetBrush(res, "PbControlSurfaceBg", Color.FromRgb(0x3A, 0x3A, 0x3D));
+            SetBrush(res, "PbControlHoverBg", Color.FromRgb(0x46, 0x46, 0x4A));
+            SetBrush(res, "PbSegmentActiveBg", Color.FromRgb(0x4A, 0x4A, 0x4F));
+            SetBrush(res, "PbBorderBrush", Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF));
+            SetBrush(res, "PbDividerBrush", Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF));
+            SetBrush(res, "PbTextPrimary", Color.FromRgb(0xF5, 0xF5, 0xF7));
+            SetBrush(res, "PbTextSecondary", Color.FromRgb(0xAE, 0xAE, 0xB2));
+            SetBrush(res, "PbTextMuted", Color.FromRgb(0x7C, 0x7C, 0x82));
+            SetBrush(res, "PbToggleOffBg", Color.FromRgb(0x3A, 0x3A, 0x3E));
+            SetBrush(res, "PbToggleKnobBrush", Color.FromRgb(0xFF, 0xFF, 0xFF));
+
+            // Apple semantic system colors (Dark)
+            SetBrush(res, "PbSuccessBrush", Color.FromRgb(0x30, 0xD1, 0x58));
+            SetBrush(res, "PbSuccessFillBrush", Color.FromArgb(0x32, 0x30, 0xD1, 0x58));
+            SetBrush(res, "PbWarningBrush", Color.FromRgb(0xFF, 0x9F, 0x0A));
+            SetBrush(res, "PbWarningSubtleBg", Color.FromRgb(0x3A, 0x30, 0x1E));
+            SetBrush(res, "PbErrorBrush", Color.FromRgb(0xFF, 0x45, 0x3A));
+            SetBrush(res, "PbErrorFillBrush", Color.FromArgb(0x32, 0xFF, 0x45, 0x3A));
+            SetBrush(res, "PbRamBrush", Color.FromRgb(0xBF, 0x5A, 0xF2));
+            SetBrush(res, "PbRamFillBrush", Color.FromArgb(0x30, 0xBF, 0x5A, 0xF2));
+            SetBrush(res, "PbThermalBrush", Color.FromRgb(0xFF, 0x9F, 0x0A));
+            SetBrush(res, "PbThermalFillBrush", Color.FromArgb(0x30, 0xFF, 0x9F, 0x0A));
+            SetBrush(res, "PbFanBrush", Color.FromRgb(0x64, 0xD2, 0xFF));
+            SetBrush(res, "PbFanFillBrush", Color.FromArgb(0x30, 0x64, 0xD2, 0xFF));
+            SetBrush(res, "PbIndigoBrush", Color.FromRgb(0x5E, 0x5C, 0xE6));
+            SetBrush(res, "PbTealBrush", Color.FromRgb(0x40, 0xC8, 0xE0));
+            SetBrush(res, "PbGrayBadgeBrush", Color.FromRgb(0x63, 0x63, 0x66));
+            SetBrush(res, "PbChartBg", Color.FromRgb(0x22, 0x22, 0x25));
+            SetBrush(res, "PbChartGrid", Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF));
+            SetBrush(res, "PbComboPopupBg", Color.FromRgb(0x2E, 0x2E, 0x32));
         }
         else
         {
-            SetBrush(res, "PbWindowBg", Color.FromRgb(243, 243, 243));
-            SetBrush(res, "PbSolidBg", Color.FromRgb(243, 243, 243));
-            SetBrush(res, "PbCardBg", Color.FromRgb(251, 251, 251));
-            SetBrush(res, "PbCardHoverBg", Color.FromRgb(255, 255, 255));
-            SetBrush(res, "PbControlBg", Color.FromRgb(255, 255, 255));
-            SetBrush(res, "PbControlHoverBg", Color.FromRgb(240, 240, 240));
-            SetBrush(res, "PbBorderBrush", Color.FromRgb(224, 224, 224));
-            SetBrush(res, "PbDividerBrush", Color.FromRgb(230, 230, 230));
-            SetBrush(res, "PbTextPrimary", Color.FromRgb(26, 26, 26));
-            SetBrush(res, "PbTextSecondary", Color.FromRgb(92, 92, 92));
-            SetBrush(res, "PbTextMuted", Color.FromRgb(125, 125, 125));
-            SetBrush(res, "PbWarningBrush", Color.FromRgb(178, 102, 0));
-            SetBrush(res, "PbWarningSubtleBg", Color.FromRgb(255, 244, 206));
-            SetBrush(res, "PbErrorBrush", Color.FromRgb(196, 43, 28));
-            SetBrush(res, "PbErrorFillBrush", Color.FromArgb(36, 196, 43, 28));
-            SetBrush(res, "PbSuccessBrush", Color.FromRgb(16, 124, 16));
-            SetBrush(res, "PbSuccessFillBrush", Color.FromArgb(36, 16, 124, 16));
-            SetBrush(res, "PbRamBrush", Color.FromRgb(116, 77, 169));
-            SetBrush(res, "PbRamFillBrush", Color.FromArgb(36, 116, 77, 169));
-            SetBrush(res, "PbThermalBrush", Color.FromRgb(199, 107, 0));
-            SetBrush(res, "PbThermalFillBrush", Color.FromArgb(36, 199, 107, 0));
-            SetBrush(res, "PbFanBrush", Color.FromRgb(0, 120, 168));
-            SetBrush(res, "PbFanFillBrush", Color.FromArgb(36, 0, 120, 168));
-            SetBrush(res, "PbChartBg", Color.FromRgb(246, 246, 246));
-            SetBrush(res, "PbChartGrid", Color.FromArgb(24, 0, 0, 0));
-            SetBrush(res, "PbComboPopupBg", Color.FromRgb(252, 252, 252));
+            // macOS Sequoia Light grouped inset palette
+            SetBrush(res, "PbWindowBg", Color.FromRgb(0xF5, 0xF5, 0xF7));
+            SetBrush(res, "PbSolidBg", Color.FromRgb(0xF5, 0xF5, 0xF7));
+            SetBrush(res, "PbSidebarBg", Color.FromRgb(0xEC, 0xEC, 0xEF));
+            SetBrush(res, "PbCardBg", Color.FromRgb(0xFF, 0xFF, 0xFF));
+            SetBrush(res, "PbCardHoverBg", Color.FromRgb(0xF8, 0xF8, 0xFA));
+            SetBrush(res, "PbControlBg", Color.FromRgb(0xE8, 0xE8, 0xED));
+            SetBrush(res, "PbControlSurfaceBg", Color.FromRgb(0xFF, 0xFF, 0xFF));
+            SetBrush(res, "PbControlHoverBg", Color.FromRgb(0xEF, 0xEF, 0xF4));
+            SetBrush(res, "PbSegmentActiveBg", Color.FromRgb(0xFF, 0xFF, 0xFF));
+            SetBrush(res, "PbBorderBrush", Color.FromArgb(0x1A, 0x00, 0x00, 0x00));
+            SetBrush(res, "PbDividerBrush", Color.FromArgb(0x12, 0x00, 0x00, 0x00));
+            SetBrush(res, "PbTextPrimary", Color.FromRgb(0x1D, 0x1D, 0x1F));
+            SetBrush(res, "PbTextSecondary", Color.FromRgb(0x6E, 0x6E, 0x73));
+            SetBrush(res, "PbTextMuted", Color.FromRgb(0x86, 0x86, 0x8B));
+            SetBrush(res, "PbToggleOffBg", Color.FromRgb(0xD1, 0xD1, 0xD6));
+            SetBrush(res, "PbToggleKnobBrush", Color.FromRgb(0xFF, 0xFF, 0xFF));
+
+            // Apple semantic system colors (Light)
+            SetBrush(res, "PbSuccessBrush", Color.FromRgb(0x34, 0xC7, 0x59));
+            SetBrush(res, "PbSuccessFillBrush", Color.FromArgb(0x28, 0x34, 0xC7, 0x59));
+            SetBrush(res, "PbWarningBrush", Color.FromRgb(0xFF, 0x95, 0x00));
+            SetBrush(res, "PbWarningSubtleBg", Color.FromRgb(0xFF, 0xF4, 0xDC));
+            SetBrush(res, "PbErrorBrush", Color.FromRgb(0xFF, 0x3B, 0x30));
+            SetBrush(res, "PbErrorFillBrush", Color.FromArgb(0x26, 0xFF, 0x3B, 0x30));
+            SetBrush(res, "PbRamBrush", Color.FromRgb(0xAF, 0x52, 0xDE));
+            SetBrush(res, "PbRamFillBrush", Color.FromArgb(0x28, 0xAF, 0x52, 0xDE));
+            SetBrush(res, "PbThermalBrush", Color.FromRgb(0xFF, 0x95, 0x00));
+            SetBrush(res, "PbThermalFillBrush", Color.FromArgb(0x28, 0xFF, 0x95, 0x00));
+            SetBrush(res, "PbFanBrush", Color.FromRgb(0x32, 0xAD, 0xE6));
+            SetBrush(res, "PbFanFillBrush", Color.FromArgb(0x28, 0x32, 0xAD, 0xE6));
+            SetBrush(res, "PbIndigoBrush", Color.FromRgb(0x58, 0x56, 0xD6));
+            SetBrush(res, "PbTealBrush", Color.FromRgb(0x00, 0xA3, 0xC4));
+            SetBrush(res, "PbGrayBadgeBrush", Color.FromRgb(0x8E, 0x8E, 0x93));
+            SetBrush(res, "PbChartBg", Color.FromRgb(0xF8, 0xF8, 0xFA));
+            SetBrush(res, "PbChartGrid", Color.FromArgb(0x12, 0x00, 0x00, 0x00));
+            SetBrush(res, "PbComboPopupBg", Color.FromRgb(0xFF, 0xFF, 0xFF));
         }
 
         SetBrush(res, "PbAccentBrush", accent);
         SetBrush(res, "PbAccentHoverBrush", accentHover);
         SetBrush(res, "PbAccentPressedBrush", accentPressed);
         SetBrush(res, "PbAccentTextBrush", accentFg);
-        SetBrush(res, "PbAccentSubtleBg", Color.FromArgb(dark ? (byte)42 : (byte)28, accent.R, accent.G, accent.B));
-        SetBrush(res, "PbAccentFillBrush", Color.FromArgb(dark ? (byte)46 : (byte)36, accent.R, accent.G, accent.B));
+        SetBrush(res, "PbAccentSubtleBg", Color.FromArgb(dark ? (byte)0x38 : (byte)0x20, accent.R, accent.G, accent.B));
+        SetBrush(res, "PbAccentFillBrush", Color.FromArgb(dark ? (byte)0x32 : (byte)0x26, accent.R, accent.G, accent.B));
     }
 
     public static void ApplyWindowChrome(Window window, bool isFlyout)
@@ -103,8 +131,8 @@ internal static class ThemeManager
             IntPtr hwnd = new WindowInteropHelper(window).Handle;
             if (hwnd != IntPtr.Zero)
             {
-                // Keep backdrop solid (DWMSBT_NONE) so SoftwareOnly WPF never renders black backdrop artifacts,
-                // while applying native Windows 11 dark titlebar and rounded window corners.
+                // Keep backdrop solid (DWMSBT_NONE) so SoftwareOnly WPF never renders black backdrop artifacts
+                // or wakes a sleeping discrete GPU, while keeping native dark titlebar and rounded corners.
                 Win32ThemeDetector.ApplyNativeWindowChrome(
                     hwnd,
                     Current.IsDarkMode,
@@ -138,6 +166,6 @@ internal static class ThemeManager
     private static Color GetReadableForeground(Color bg)
     {
         double luminance = (0.299 * bg.R + 0.587 * bg.G + 0.114 * bg.B) / 255.0;
-        return luminance > 0.58 ? Color.FromRgb(18, 18, 18) : Color.FromRgb(255, 255, 255);
+        return luminance > 0.62 ? Color.FromRgb(18, 18, 20) : Color.FromRgb(255, 255, 255);
     }
 }

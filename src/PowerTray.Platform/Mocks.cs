@@ -71,6 +71,144 @@ public sealed class MockThermalFanReader : IThermalFanReader
     public void Dispose() { }
 }
 
+public sealed class MockRazerOemControlBackend : IRazerOemControlBackend
+{
+    public bool IsVerifiedBlade16Available { get; set; } = true;
+    public bool FailNextWrite { get; set; }
+    public int WriteCount { get; private set; }
+    public string CurrentFanMode { get; set; } = "Auto";
+    public int? CurrentManualRpm { get; set; }
+    public RazerSafePerfPreset CurrentPerfPreset { get; set; } = RazerSafePerfPreset.Balanced;
+    public int BatteryChargeLimitPercent { get; set; } = 100;
+    public int KeyboardBrightnessPercent { get; set; } = 80;
+    public bool LidLogoOn { get; set; } = true;
+
+    public bool TrySetFanAuto(RazerSafePerfPreset perfPreset, out string error)
+    {
+        if (FailNextWrite)
+        {
+            error = "Simulated OEM fan auto write failure.";
+            return false;
+        }
+
+        WriteCount++;
+        CurrentPerfPreset = perfPreset;
+        CurrentFanMode = "Auto";
+        CurrentManualRpm = null;
+        error = string.Empty;
+        return true;
+    }
+
+    public bool TrySetFanManualRpm(int rpm, out string error)
+    {
+        if (FailNextWrite)
+        {
+            error = "Simulated OEM fan manual write failure.";
+            return false;
+        }
+
+        if (rpm is < RazerEcProtocol.Blade16MinManualRpm or > RazerEcProtocol.Blade16MaxManualRpm ||
+            rpm % RazerEcProtocol.Blade16RpmStep != 0)
+        {
+            error = $"Invalid manual RPM {rpm}.";
+            return false;
+        }
+
+        WriteCount++;
+        CurrentPerfPreset = RazerSafePerfPreset.Balanced;
+        CurrentFanMode = "Manual";
+        CurrentManualRpm = rpm;
+        error = string.Empty;
+        return true;
+    }
+
+    public bool TrySetBatteryChargeLimit(int percent, out string error)
+    {
+        if (FailNextWrite)
+        {
+            error = "Simulated battery care write failure.";
+            return false;
+        }
+
+        if (percent is < RazerEcProtocol.BatteryCareMinPercent or > RazerEcProtocol.BatteryCareMaxPercent)
+        {
+            error = $"Invalid battery charge limit {percent}%.";
+            return false;
+        }
+
+        WriteCount++;
+        BatteryChargeLimitPercent = percent;
+        error = string.Empty;
+        return true;
+    }
+
+    public bool TrySetKeyboardBrightness(int percent, out string error)
+    {
+        if (FailNextWrite)
+        {
+            error = "Simulated keyboard brightness write failure.";
+            return false;
+        }
+
+        if (percent is < 0 or > 100)
+        {
+            error = $"Invalid keyboard brightness {percent}%.";
+            return false;
+        }
+
+        WriteCount++;
+        KeyboardBrightnessPercent = percent;
+        error = string.Empty;
+        return true;
+    }
+
+    public bool TrySetLidLogoPower(bool enabled, out string error)
+    {
+        if (FailNextWrite)
+        {
+            error = "Simulated lid logo write failure.";
+            return false;
+        }
+
+        WriteCount++;
+        LidLogoOn = enabled;
+        error = string.Empty;
+        return true;
+    }
+
+    public bool TryReadBatteryChargeLimit(out int percent)
+    {
+        percent = BatteryChargeLimitPercent;
+        return IsVerifiedBlade16Available;
+    }
+
+    public bool TryReadKeyboardBrightness(out int percent)
+    {
+        percent = KeyboardBrightnessPercent;
+        return IsVerifiedBlade16Available;
+    }
+
+    public bool TryReadLidLogoPower(out bool enabled)
+    {
+        enabled = LidLogoOn;
+        return IsVerifiedBlade16Available;
+    }
+
+    public bool TryReadPerfAndFanMode(out string? perfMode, out string? fanMode)
+    {
+        if (!IsVerifiedBlade16Available)
+        {
+            perfMode = null;
+            fanMode = null;
+            return false;
+        }
+
+        perfMode = CurrentPerfPreset.ToString();
+        fanMode = CurrentFanMode;
+        return true;
+    }
+}
+
 public sealed class MockPowerBackend : IPowerBackend
 {
     public Guid OriginalSchemeGuid { get; } = WindowsPowerGuids.BalancedScheme;

@@ -2,7 +2,8 @@ namespace PowerTray.Core;
 
 /// <summary>
 /// Strictly allowlisted READ-ONLY Razer Blade EC HID query opcodes.
-/// Every command has bit 0x80 set (GET mirror). ZERO write/SET commands exist in Power Tray.
+/// Every command has bit 0x80 set (GET mirror). Audited opt-in write commands live separately
+/// in <see cref="RazerAuditedWriteCommand"/> and are gated by SafeCore.
 ///
 /// Protocol constants and 0x029F (Razer Blade 16 2023) response layouts audited against
 /// sqmagellan/razer-ctl (MIT License, Copyright (c) 2024 Tarek Dakhran, 2026 sqmagellan).
@@ -11,6 +12,9 @@ public enum RazerReadOnlyCommand : ushort
 {
     /// <summary>0x0084 — Side-effect-free device mode read used solely to confirm the control HID interface.</summary>
     GetDeviceModeProbe = 0x0084,
+
+    /// <summary>0x0d81 — Read manual fan RPM setpoint in 100 RPM steps (zone 1/2; read zone 2 on 0x029F).</summary>
+    GetFanSetpoint = 0x0d81,
 
     /// <summary>0x0d82 — Read active OEM performance preset and Auto/Manual fan mode (zone 1/2).</summary>
     GetPerfAndFanMode = 0x0d82,
@@ -23,6 +27,49 @@ public enum RazerReadOnlyCommand : ushort
 
     /// <summary>0x078c — Read EC-reported charger type and rated wattage table code.</summary>
     GetPowerSource = 0x078c,
+
+    /// <summary>0x0792 — Read Battery Health Optimizer (charge limit) byte.</summary>
+    GetBatteryCareLimit = 0x0792,
+
+    /// <summary>0x0383 — Read keyboard backlight brightness (0..255) in Normal mode.</summary>
+    GetKeyboardBrightness = 0x0383,
+
+    /// <summary>0x0380 — Read lid logo power state (0 = off, 1 = on).</summary>
+    GetLidLogoPower = 0x0380,
+}
+
+/// <summary>
+/// Strictly allowlisted opt-in Razer Blade 16 (2023, PID 0x029F) SET opcodes.
+/// Explicitly EXCLUDES device mode (0x0004), CPU/GPU boost/overclock (0x0d07),
+/// power mode control bitfield (0x070f), BIOS/EC flash, voltages, and unknown opcodes.
+/// </summary>
+public enum RazerAuditedWriteCommand : ushort
+{
+    /// <summary>0x0d02 — Set safe OEM perf preset (Silent/Balanced/Performance) and fan mode (Auto/Manual).</summary>
+    SetPerfAndFanMode = 0x0d02,
+
+    /// <summary>0x0d01 — Set bounded manual fan RPM (2000..5000 RPM, 100 RPM steps, never 0).</summary>
+    SetFanManualRpm = 0x0d01,
+
+    /// <summary>0x0712 — Set Battery Care hardware charge limit (50..99% or 0x50 off/100%).</summary>
+    SetBatteryCareLimit = 0x0712,
+
+    /// <summary>0x0303 — Set keyboard backlight brightness (0..255) in Normal mode (preserves Fn keys).</summary>
+    SetKeyboardBrightness = 0x0303,
+
+    /// <summary>0x0300 — Set lid logo power (0 = off, 1 = on).</summary>
+    SetLidLogoPower = 0x0300,
+}
+
+/// <summary>
+/// Safe non-overclocking OEM performance presets permitted on verified Razer Blade 16 (0x029F).
+/// Explicitly excludes Custom (4) and Hyperboost (7).
+/// </summary>
+public enum RazerSafePerfPreset : byte
+{
+    Balanced = 0,
+    Performance = 2,
+    Silent = 5,
 }
 
 public enum RazerResponseStatus : byte
@@ -52,6 +99,17 @@ public static class RazerEcProtocol
     public const int MaxArgsSize = 80;
     public const byte DefaultTransactionId = 0x1F;
 
+    /// <summary>Hardware-measured Blade 16 (2023, 0x029F) manual fan RPM envelope.</summary>
+    public const int Blade16MinManualRpm = 2000;
+    public const int Blade16MaxManualRpm = 5000;
+    public const int Blade16RpmStep = 100;
+
+    /// <summary>Hardware-verified Blade 16 (2023, 0x029F) Battery Care (BHO) threshold bounds.</summary>
+    public const int BatteryCareMinPercent = 50;
+    public const int BatteryCareMaxPercent = 100;
+    public const byte BatteryCareWireDisabled = 0x50;
+    public const byte BatteryCareWireEnabledFlag = 0x80;
+
     /// <summary>
     /// Verifies that a command is strictly on the compiled read-only GET allowlist (bit 0x80 set).
     /// </summary>
@@ -65,10 +123,33 @@ public static class RazerEcProtocol
 
         return command is
             RazerReadOnlyCommand.GetDeviceModeProbe or
+            RazerReadOnlyCommand.GetFanSetpoint or
             RazerReadOnlyCommand.GetPerfAndFanMode or
             RazerReadOnlyCommand.GetEcTemperatures or
             RazerReadOnlyCommand.GetFanActualRpm or
-            RazerReadOnlyCommand.GetPowerSource;
+            RazerReadOnlyCommand.GetPowerSource or
+            RazerReadOnlyCommand.GetBatteryCareLimit or
+            RazerReadOnlyCommand.GetKeyboardBrightness or
+            RazerReadOnlyCommand.GetLidLogoPower;
+    }
+
+    /// <summary>
+    /// Verifies that a write command is strictly on the compiled opt-in audited SET allowlist (bit 0x80 clear).
+    /// </summary>
+    public static bool IsAllowedAuditedWriteCommand(RazerAuditedWriteCommand command)
+    {
+        ushort raw = (ushort)command;
+        if ((raw & 0x0080) != 0)
+        {
+            return false;
+        }
+
+        return command is
+            RazerAuditedWriteCommand.SetPerfAndFanMode or
+            RazerAuditedWriteCommand.SetFanManualRpm or
+            RazerAuditedWriteCommand.SetBatteryCareLimit or
+            RazerAuditedWriteCommand.SetKeyboardBrightness or
+            RazerAuditedWriteCommand.SetLidLogoPower;
     }
 
     /// <summary>
@@ -82,6 +163,80 @@ public static class RazerEcProtocol
             throw new InvalidOperationException($"Refused non-allowlisted Razer HID command 0x{(ushort)command:X4}.");
         }
 
+        return BuildPacketReport((ushort)command, args);
+    }
+
+    /// <summary>
+    /// Builds a 91-byte Windows HID Feature Report for an allowlisted opt-in write command,
+    /// enforcing strict per-command argument invariants before any bytes leave memory.
+    /// </summary>
+    public static byte[] BuildAuditedWriteReport(RazerAuditedWriteCommand command, ReadOnlySpan<byte> args)
+    {
+        if (!IsAllowedAuditedWriteCommand(command))
+        {
+            throw new InvalidOperationException($"Refused non-allowlisted Razer HID write command 0x{(ushort)command:X4}.");
+        }
+
+        switch (command)
+        {
+            case RazerAuditedWriteCommand.SetPerfAndFanMode:
+                if (args.Length != 4 ||
+                    args[0] != 0x01 ||
+                    args[1] is not (1 or 2) ||
+                    args[2] is not (0 or 2 or 5) ||
+                    args[3] is not (0 or 1))
+                {
+                    throw new ArgumentException("Invalid args for 0x0d02 SetPerfAndFanMode (expected [1, zone 1|2, perf 0|2|5, fan 0|1]).", nameof(args));
+                }
+                break;
+
+            case RazerAuditedWriteCommand.SetFanManualRpm:
+                if (args.Length != 3 ||
+                    args[0] != 0x00 ||
+                    args[1] is not (1 or 2) ||
+                    args[2] < (Blade16MinManualRpm / Blade16RpmStep) ||
+                    args[2] > (Blade16MaxManualRpm / Blade16RpmStep))
+                {
+                    throw new ArgumentOutOfRangeException(
+                        nameof(args),
+                        $"Invalid args for 0x0d01 SetFanManualRpm (zone 1|2, RPM {Blade16MinManualRpm}..{Blade16MaxManualRpm} in {Blade16RpmStep} RPM steps).");
+                }
+                break;
+
+            case RazerAuditedWriteCommand.SetBatteryCareLimit:
+                if (args.Length != 1)
+                {
+                    throw new ArgumentException("Invalid args length for 0x0712 SetBatteryCareLimit (expected 1 byte).", nameof(args));
+                }
+                byte b = args[0];
+                bool validDisabled = b == BatteryCareWireDisabled;
+                bool validEnabled = (b & BatteryCareWireEnabledFlag) != 0 && (b & 0x7F) is >= BatteryCareMinPercent and <= 99;
+                if (!validDisabled && !validEnabled)
+                {
+                    throw new ArgumentOutOfRangeException(nameof(args), $"Invalid Battery Care wire byte 0x{b:X2}.");
+                }
+                break;
+
+            case RazerAuditedWriteCommand.SetKeyboardBrightness:
+                if (args.Length != 3 || args[0] != 0x01 || args[1] != 0x05)
+                {
+                    throw new ArgumentException("Invalid args for 0x0303 SetKeyboardBrightness (expected [1, 5, 0..255]).", nameof(args));
+                }
+                break;
+
+            case RazerAuditedWriteCommand.SetLidLogoPower:
+                if (args.Length != 3 || args[0] != 0x01 || args[1] != 0x04 || args[2] > 1)
+                {
+                    throw new ArgumentException("Invalid args for 0x0300 SetLidLogoPower (expected [1, 4, 0|1]).", nameof(args));
+                }
+                break;
+        }
+
+        return BuildPacketReport((ushort)command, args);
+    }
+
+    private static byte[] BuildPacketReport(ushort command, ReadOnlySpan<byte> args)
+    {
         if (args.Length > MaxArgsSize)
         {
             throw new ArgumentOutOfRangeException(nameof(args), $"Args length {args.Length} exceeds {MaxArgsSize}.");
@@ -95,8 +250,8 @@ public static class RazerEcProtocol
         report[4] = 0x00;                          // remaining_packets LE high
         report[5] = 0x00;                          // protocol_type = 0x00
         report[6] = (byte)args.Length;             // data_size
-        report[7] = (byte)((ushort)command >> 8);  // command_class
-        report[8] = (byte)((ushort)command & 0xFF);// command_id
+        report[7] = (byte)(command >> 8);          // command_class
+        report[8] = (byte)(command & 0xFF);        // command_id
 
         args.CopyTo(report.AsSpan(9, args.Length));
         report[89] = ComputePacketCrc(report.AsSpan(1, PacketWireSize));
@@ -323,5 +478,144 @@ public static class RazerEcProtocol
         };
 
         return (kind, watts);
+    }
+
+    /// <summary>
+    /// Encodes a Battery Care charge limit percentage (50..100; 100 = disabled / 0x50).
+    /// </summary>
+    public static byte EncodeBatteryCareByte(int percent)
+    {
+        if (percent is < BatteryCareMinPercent or > BatteryCareMaxPercent)
+        {
+            throw new ArgumentOutOfRangeException(nameof(percent), percent, $"Battery care limit must be {BatteryCareMinPercent}..{BatteryCareMaxPercent}%.");
+        }
+
+        return percent == BatteryCareMaxPercent
+            ? BatteryCareWireDisabled
+            : (byte)(BatteryCareWireEnabledFlag | percent);
+    }
+
+    /// <summary>
+    /// Decodes a 0x0792 Battery Care wire byte into 50..100% (bit 7 clear or 0xE4 decodes as 100%).
+    /// </summary>
+    public static bool TryParseBatteryCareByte(byte wireByte, out int percent)
+    {
+        percent = BatteryCareMaxPercent;
+        if ((wireByte & BatteryCareWireEnabledFlag) == 0)
+        {
+            percent = BatteryCareMaxPercent;
+            return true;
+        }
+
+        int value = wireByte & 0x7F;
+        if (value >= BatteryCareMaxPercent)
+        {
+            percent = BatteryCareMaxPercent;
+            return true;
+        }
+
+        if (value < BatteryCareMinPercent)
+        {
+            return false;
+        }
+
+        percent = value;
+        return true;
+    }
+
+    /// <summary>
+    /// Parses 0x0d81 manual fan setpoint reply (`args[1] == expectedZone`, `args[2] * 100` RPM).
+    /// </summary>
+    public static bool TryParseFanSetpointRpm(ReadOnlySpan<byte> args, byte expectedZone, out int rpm)
+    {
+        rpm = 0;
+        if (args.Length < 3 || args[1] != expectedZone)
+        {
+            return false;
+        }
+
+        int parsed = args[2] * Blade16RpmStep;
+        if (parsed < 0 || parsed > 6800)
+        {
+            return false;
+        }
+
+        rpm = parsed;
+        return true;
+    }
+
+    /// <summary>
+    /// Encodes keyboard backlight brightness percent (0..100) to EC wire byte (0..255).
+    /// </summary>
+    public static byte EncodeKeyboardBrightnessByte(int percent)
+    {
+        if (percent is < 0 or > 100)
+        {
+            throw new ArgumentOutOfRangeException(nameof(percent), percent, "Keyboard brightness must be 0..100%.");
+        }
+
+        return (byte)Math.Round(percent * 255.0 / 100.0);
+    }
+
+    /// <summary>
+    /// Parses 0x0383 keyboard backlight reply (`args[1] == 5`, `args[2]` in 0..255).
+    /// </summary>
+    public static bool TryParseKeyboardBrightnessPercent(ReadOnlySpan<byte> args, out int percent)
+    {
+        percent = 0;
+        if (args.Length < 3 || args[1] != 5)
+        {
+            return false;
+        }
+
+        percent = (int)Math.Clamp(Math.Round(args[2] * 100.0 / 255.0), 0, 100);
+        return true;
+    }
+
+    /// <summary>
+    /// Parses 0x0380 lid logo power reply (`args[1] == 4`, `args[2]` is 0 = off or 1 = on).
+    /// </summary>
+    public static bool TryParseLidLogoPower(ReadOnlySpan<byte> args, out bool isOn)
+    {
+        isOn = false;
+        if (args.Length < 3 || args[1] != 4 || args[2] > 1)
+        {
+            return false;
+        }
+
+        isOn = args[2] == 1;
+        return true;
+    }
+
+    /// <summary>
+    /// Maps an OEM preset label from 0x0d82 into a safe non-overclocking preset enum value.
+    /// </summary>
+    public static bool TryMapSafePerfPreset(string? label, out RazerSafePerfPreset preset)
+    {
+        preset = RazerSafePerfPreset.Balanced;
+        if (string.IsNullOrWhiteSpace(label))
+        {
+            return false;
+        }
+
+        if (label.Equals("Silent", StringComparison.OrdinalIgnoreCase))
+        {
+            preset = RazerSafePerfPreset.Silent;
+            return true;
+        }
+
+        if (label.Equals("Balanced", StringComparison.OrdinalIgnoreCase))
+        {
+            preset = RazerSafePerfPreset.Balanced;
+            return true;
+        }
+
+        if (label.Equals("Performance", StringComparison.OrdinalIgnoreCase))
+        {
+            preset = RazerSafePerfPreset.Performance;
+            return true;
+        }
+
+        return false;
     }
 }

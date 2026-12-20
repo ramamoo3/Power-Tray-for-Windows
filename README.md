@@ -6,7 +6,7 @@
 
   <p>
     <a href="https://github.com/ramamoo3/Power-Tray-for-Windows/releases"><img src="https://img.shields.io/github/v/release/ramamoo3/Power-Tray-for-Windows?style=flat-square&color=44D62C" alt="Latest Release" /></a>
-    <a href="https://github.com/ramamoo3/Power-Tray-for-Windows/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ramamoo3/Power-Tray-for-Windows/ci.yml?style=flat-square&label=CI%20%26%2085%20Tests" alt="CI Status" /></a>
+    <a href="https://github.com/ramamoo3/Power-Tray-for-Windows/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ramamoo3/Power-Tray-for-Windows/ci.yml?style=flat-square&label=CI%20%26%2093%20Tests" alt="CI Status" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue?style=flat-square" alt="Apache 2.0 License" /></a>
     <img src="https://img.shields.io/badge/Windows-11%20x64-0078D4?style=flat-square" alt="Windows 11 x64" />
     <img src="https://img.shields.io/badge/NuGet%20Dependencies-0-success?style=flat-square" alt="Zero Dependencies" />
@@ -27,15 +27,15 @@ High-performance Windows laptops (gaming laptops and mobile workstations with HX
 
 **Power Tray for Windows** bridges the gap between workstation hardware and cool, quiet everyday portability — **without ever touching voltages, overclocking, undervolting, BIOS/EC firmware, or installing risky kernel drivers**.
 
-- **Native Windows 11 Look & Feel:** Follows your live Windows Light/Dark theme and Windows Accent Color automatically (inspired by PowerToys, Twinkle Tray, and G-Helper).
-- **Zero Hardware Risk:** Runs strictly as a standard user (`asInvoker`), creates its own reversible `"Power Tray"` Windows power scheme (leaving your original `Balanced` plan untouched), and validates every single action through an independent default-deny `SafeCore` gate.
+- **Apple macOS Sequoia HIG Design Language:** Minimal, elevated layered Light & Dark design (Control Center-style tray popover + System Settings sidebar with tinted icon badges, segmented pill selectors, capsule switches, and clean Apple Activity Monitor graphs) with an optional toggle to sync Windows Accent Color.
+- **Zero Hardware Risk:** Runs strictly as a standard user (`asInvoker`), creates its own reversible `"Power Tray"` Windows power scheme (leaving your original `Balanced` plan untouched), keeps opt-in OEM HID controls **OFF by default**, and validates every single action through an independent default-deny `SafeCore` gate.
 - **Zero Cloud, Zero Telemetry, Zero Third-Party Packages:** `0` external NuGet dependencies, `AllowUnsafeBlocks = false`, `TreatWarningsAsErrors = true`, and zero outbound network calls.
 
 ---
 
 ## Table of Contents
 
-- [Key Features Built in v1.0.0](#key-features-built-in-v100)
+- [Key Features Built (v1.1.0)](#key-features-built-v110)
 - [Hardware Safety & Privilege Model](#hardware-safety--privilege-model)
 - [System Architecture](#system-architecture)
 - [Installation Guide](#installation-guide)
@@ -51,16 +51,16 @@ High-performance Windows laptops (gaming laptops and mobile workstations with HX
 
 ---
 
-## Key Features Built in v1.0.0
+## Key Features Built (v1.1.0)
 
-### 1. Compact System-Tray Quick Flyout (G-Helper-Style)
-- Left-click the lightning-bolt tray icon from anywhere to view live power flow, CPU, RAM, discrete GPU status, display refresh rate, temperatures, and fan RPMs.
-- Switch between **Eco**, **Portable**, **Balanced**, **Compute**, and **Performance** modes, toggle **Adaptive Mode**, pick your charger type (`Auto`, `100W USB-C PD`, `<100W USB-C`, `OEM Full-Power AC`), or switch display refresh rates in one click.
-- **Dynamic Right-Click Tray Menu:** Shows a live status header (`AC/USB-C • Battery % • ±W • CPU W`), custom Light/Dark accent checkmarks on the active mode, Adaptive Mode toggle, Power Control pause/resume toggle, and instant **Restore OEM Settings**.
+### 1. macOS Control Center-Style System-Tray Popover
+- Left-click the lightning-bolt tray icon from anywhere to open a compact **macOS Control Center** popover (`438 px`, auto-scrolling on any DPI) with live Power Flow, Battery %, CPU, Memory, Discrete GPU status, Display Hz quick-toggle pills, Thermals, Cooling Fans, and expandable Fan/Battery Care/Backlight drawer.
+- Switch between **Eco**, **Portable**, **Balanced**, **Compute**, and **Perf** inside a recessed macOS segmented control bar, toggle **Adaptive**, **Power Control**, and **Auto-Hz**, pick your charger type (`Auto (EC Detect)`, `100W USB-C PD`, `<100W USB-C`, `OEM Full-Power AC`), or jump straight into Analytics, GPU & Apps, or Restore.
+- **Dynamic Right-Click Tray Menu:** Styled in macOS Sequoia Light/Dark popover style with rounded Apple Blue highlights, live status header (`AC/USB-C • Battery % • ±W • CPU W`), Adaptive Mode toggle, Power Control pause/resume toggle, and instant **Restore OEM Settings**.
 - **Single-Instance Bring-to-Front:** Re-launching Power Tray from the Start Menu brings up the existing Quick Panel silently instead of spawning duplicate instances or modal popups.
 
-### 2. Full Task-Manager-Style Live Analytics Dashboard
-Seven clean, resizable native Windows 11 views (`Analytics`, `Thermals & Fans`, `Power & Modes`, `GPU & Apps`, `Battery`, `Diagnostics`, `Settings`):
+### 2. macOS System Settings-Style Analytics Dashboard
+Seven clean, resizable macOS System Settings views (`Analytics`, `Thermals & Fans`, `Power & Modes`, `GPU & Apps`, `Battery`, `Diagnostics`, `Settings`) with a tinted rounded-square icon sidebar and crisp Apple Activity Monitor-style graphs:
 - **Live Signed Power Flow Chart:** Green (`▲ +W`) when positively charging, red (`▼ -W`) when discharging, neutral (`● 0.0 W`) when full or held at a charge cap — rendered via custom zero-GPU `DrawingContext` batched geometries (`SparklineChart`).
 - **Live Battery Percentage Trend (`0–100%`):** Tracks session battery delta (`Start% → Now%`) alongside estimated remaining runtime and battery health estimates.
 - **Hardware-Measured CPU Package Wattage (Standard User, Zero WinRing0):** Reads Windows 11's native `\Energy Meter(RAPL_Package0_PKG / PP0 / PP1)\Power` PDH counters to show live **CPU Package, CPU Cores, and iGPU watts**, plus a mathematically verified lower bound for charger input (`≥ CPU + Battery Charge W`).
@@ -80,9 +80,15 @@ Seven clean, resizable native Windows 11 views (`Analytics`, `Thermals & Fans`, 
 - **AC vs. DC Policy Separation:** High-power profiles (`Compute`, `Performance`) **never** write aggressive settings into the Battery (DC) slot (DC always retains `Eco`), and `Balanced` on AC keeps `Portable` in the DC slot so unplugging stays cool immediately.
 - **Auto-Switch & Auto-Restore Refresh Rate:** Opt-in display switching (`EnumDisplaySettingsEx` + `CDS_TEST` pre-validation) drops to `60 Hz` in `Eco`/`Portable` and **automatically restores your preferred high refresh rate (e.g. `240 Hz`)** when switching back to `Balanced`, `Compute`, or `Performance`.
 
-### 5. Read-Only Thermals, Fan Tachometers & ACPI Battery Sign Protection
-- **Razer Blade 16 (2023, `RZ09-0483`, PID `0x029F`) Read-Only EC Telemetry:** Uses a compile-time + runtime allowlist restricted exclusively to 5 audited HID `GET` (`0x8x`) opcodes (`0x0084`, `0x0d82`, `0x0d85`, `0x0d88`, `0x078c`) with zero EC write opcodes in the entire binary. Reads EC CPU/GPU temps (zero GPU wake), dual fan RPMs, OEM Auto/Manual fan mode (alerting you if fans are stuck at high manual RPM while cool), and negotiated USB-C vs. main OEM charger wattage.
-- **Universal ACPI Fallback:** On all other Windows 11 laptops, falls back cleanly to documented Windows PDH ACPI Thermal Zones (`\Thermal Zone Information(*)\High Precision Temperature`).
+### 5. Thermals, Fan Control Research & Opt-In Razer Blade 16 (`0x029F`) Controls
+- **Why Fan Control Differs by Laptop:** Windows has **no universal driverless API** for laptop fan speeds. Generic tools (`FanControl`, `NBFC`) require kernel drivers such as WinRing0 or PawnIO, which Power Tray **refuses to ship**. Vendor-native interfaces (like Razer USB HID Feature Reports) work safely as a standard user with zero drivers.
+- **Opt-In Audited Razer Blade 16 (`0x029F`) Controls (OFF by default):** When explicitly enabled in **Settings → OEM Hardware Controls** on verified PID `0x029F` hardware:
+  - **Bounded Fan Speed (`0x0d02` + `0x0d01` + `0x0d81` Zone 2 verify):** `Auto (OEM)` (only Auto can spin down to `0 RPM`) plus bounded manual `2,000–5,000 RPM` in `100 RPM` steps (matching measured `0x029F` floor/ceiling; rejects `< 2,000` or `> 5,000` before wire). Uses `Balanced + Manual` (not `Custom`, which floors at `3,800 RPM`).
+  - **Mandatory Thermal Watchdog (`OemThermalWatchdog`):** Automatically forces fans back to OEM `Auto` whenever `CPU ≥ 82 °C`, `GPU ≥ 78 °C`, EC temperature telemetry is unavailable for `≥ 10s`, EC sensors are disabled, on Sleep/Resume, on Restore, or on clean exit (`RestoreOnFullExit`). Even when minimized to tray, manual mode runs a lightweight `0x0d85` temp check so the watchdog has zero blind spots.
+  - **Battery Care Charge Limit (`0x0712` / `0x0792`):** Firmware charge cap `50–99%` (recommended `80%`) or `100%` (Off), with `50 ms` false-off double-read filter and single-write confirmation polling.
+  - **Keyboard Backlight (`0x0303` / `0x0383`) & Lid Logo (`0x0300` / `0x0380`):** Normal-mode brightness (`0–100%`, keeping native Fn keys intact) and exterior lid logo toggle.
+  - **Safe OEM Chassis Presets (`0x0d02` + Auto fans):** `Silent`, `Balanced`, and `Performance` (AC full-power only; excludes `Custom`, `Hyperboost`, and `Overclock`).
+- **Universal Read-Only Fallback:** On all other Windows 11 laptops, falls back cleanly to documented Windows PDH ACPI Thermal Zones (`\Thermal Zone Information(*)\High Precision Temperature`) and keeps cooling 100% under OEM firmware control.
 - **ACPI Battery Sign-Inversion Protection (`BatteryRateSignResolver`):** Catches firmware quirks (such as Razer Blade 16 on 60W USB-C reporting positive unsigned `mW` while draining) by combining `IsOnAcPower`, `SystemBatteryState.Discharging`, and a rolling 30-second physical `RemainingCapacity (mWh)` trend (`±2 mWh` over `≥ 3s`).
 
 ### 6. Ultra-Low Background Footprint & Sleep/Resume Resilience
@@ -96,12 +102,13 @@ Seven clean, resizable native Windows 11 views (`Analytics`, `Thermals & Fans`, 
 
 Power Tray enforces a strict, compile-time and runtime access hierarchy:
 
-| Access Tier | Status in v1.0.0 | Scope |
+| Access Tier | Status in v1.1.0 | Scope |
 |---|---|---|
 | **Level 0 — Read-Only Monitoring** | **Default on first launch** | Hardware discovery, battery, RAPL CPU power, wake-safe dGPU state/VRAM, read-only EC/ACPI sensors, conflict detection, redacted diagnostics. **Writes zero Windows settings.** |
 | **Level 1 — Windows Safe Control** | **Explicit user opt-in** | Separate duplicated `"Power Tray"` Windows power scheme (`PERFEPP`/`PERFEPP1`/`PERFBOOSTMODE`/`PERFBOOSTPOL`/`PCIE_ASPM`) or Balanced+Overlay, `CDS_TEST`-validated refresh rate, opt-in HKCU per-app GPU preferences. |
-| **Level 2 — Audited OEM Controls** | **Disabled & Blocked** | Reserved boundary for future independently audited OEM controls (e.g., OEM charge limits). Rejected by `SafeCore` in v1.0.0. |
-| **Level 3 — Direct Hardware / Risky Ops** | **Permanently Non-Existent** | **NEVER implemented:** raw MSRs, voltage control, undervolting, overclocking, BIOS/EC flashing, WinRing0/kernel drivers, Device Manager GPU disabling, custom fan curves, thermal protection disabling. |
+| **Opt-In Audited OEM HID (`0x029F`)** | **OFF by default (`AllowAuditedOemHidControls`)** | Verified Razer Blade 16 (`0x029F`) standard-user USB HID only: bounded manual fan (`2,000–5,000 RPM` + `≥82°C/78°C` watchdog auto-revert), Battery Care (`50–100%`), keyboard backlight, lid logo, and safe OEM presets (`Silent`/`Balanced`/`Performance [AC]`). Zero kernel drivers. |
+| **Level 2 Enum (`Level2OemReservedDisabled`)** | **Disabled & Clamped** | Config-level enum remains clamped to Level 0; unverified hardware writes are impossible. |
+| **Level 3 — Direct Hardware / Risky Ops** | **Permanently Non-Existent** | **NEVER implemented:** raw MSRs, voltage control, undervolting, overclocking, BIOS/EC flashing, `0x0004` Driver mode, `0x0d07` boost/OC, WinRing0/PawnIO kernel drivers, Device Manager GPU disabling, manual `0 RPM` fan stop, thermal protection disabling. |
 
 ### Defense-in-Depth Safeguards
 1. **`SafeCore` Default-Deny Validation Gate:** Sits between the UI/Governor and every Windows backend. Blocks writes if Access Level ≠ Level 1, hardware/BIOS fingerprint changed, `RecoveryJournal` is unwritable, telemetry is stale, a conflicting active power controller (`ThrottleStop`, `Intel XTU UI`, `G-Helper`, `razer-ctl`) is running, or a high-power profile is requested on battery/limited USB-C.
@@ -120,7 +127,7 @@ flowchart TD
     CTRL["Application Control<br/>AppController (Single Background Worker • 750ms Debounce • S0ix)"]
     GOV["Policy & Governor Layer<br/>PowerTray.Governor (AdaptiveGovernor • DrainMonitor • Hysteresis)"]
     SAFE["Safety & Transactional Layer<br/>PowerTray.Safety (SafeCore Default-Deny • SafeExecutor • RecoveryJournal • CrashGuard)"]
-    PLAT["Platform Abstractions<br/>PowerTray.Platform (Interfaces + In-Memory Mocks for 85 Unit Tests)"]
+    PLAT["Platform Abstractions<br/>PowerTray.Platform (Interfaces + In-Memory Mocks for 93 Unit Tests)"]
     WIN["Windows User-Mode Backends (PowerTray.Windows)<br/>powrprof • ChangeDisplaySettingsEx • BatteryIOCTL • PDH RAPL/GPU<br/>CM_POWER_DATA + D3DKMT • CreateToolhelp32Snapshot • Read-Only 0x029F HID"]
 
     UI --> CTRL
@@ -142,7 +149,7 @@ flowchart TD
 | [`src/PowerTray.Windows`](src/PowerTray.Windows) | Documented standard-user Win32 P/Invoke backends (`powrprof.dll`, `user32.dll`, `setupapi.dll`, `cfgmgr32.dll`, `gdi32.dll`, `pdh.dll`, `hid.dll`, `kernel32.dll`). |
 | [`src/PowerTray.App`](src/PowerTray.App) | Native Windows 11 WPF (`RenderMode.SoftwareOnly`) Quick Flyout, 7-tab Analytics Dashboard, custom `SparklineChart`, live Windows theme sync, and system tray host. |
 | [`src/PowerTray.Cli`](src/PowerTray.Cli) | Scriptable CLI (`PowerTray.Cli.exe`) sharing the exact same `SafeCore` and `SafeExecutor` pipeline. |
-| [`tests/PowerTray.Tests`](tests/PowerTray.Tests) | Zero-dependency automated test runner executing **85 unit, invariant, 2,000-case fuzz, rollback, protocol, and simulation tests**. |
+| [`tests/PowerTray.Tests`](tests/PowerTray.Tests) | Zero-dependency automated test runner executing **93 unit, invariant, 2,000-case fuzz, rollback, protocol, watchdog, and simulation tests**. |
 | [`installer/PowerTray.iss`](installer/PowerTray.iss) | Native Inno Setup 6 standard-user Windows installer script (`PrivilegesRequired=lowest`) with restore-first uninstaller. |
 | [`scripts/`](scripts) | Standard-user PowerShell installer ([`Install-PowerTray.ps1`](scripts/Install-PowerTray.ps1)) and restore-first uninstaller ([`Uninstall-PowerTray.ps1`](scripts/Uninstall-PowerTray.ps1)). |
 
@@ -157,9 +164,9 @@ flowchart TD
 2. Download **`PowerTray-Setup-<version>-x64.exe`** (self-contained `.NET 8 LTS` — **no .NET runtime installation needed**).
 3. *(Optional)* Verify the download integrity against **`SHA256SUMS.txt`**:
    ```powershell
-   Get-FileHash .\PowerTray-Setup-1.0.0-x64.exe -Algorithm SHA256
+   Get-FileHash .\PowerTray-Setup-1.1.0-x64.exe -Algorithm SHA256
    ```
-4. Double-click **`PowerTray-Setup-1.0.0-x64.exe`** and follow the quick wizard:
+4. Double-click **`PowerTray-Setup-1.1.0-x64.exe`** and follow the quick wizard:
    - Installs cleanly into `%LOCALAPPDATA%\Programs\PowerTray\` (no UAC prompt).
    - Creates a **Power Tray for Windows** Start Menu shortcut.
    - Registers in **Windows Settings → Apps → Installed Apps** for clean one-click uninstall.
@@ -227,7 +234,7 @@ All five profiles keep **`MaxProcessorPercent = 100%`** (zero CPU frequency capp
 
 | Command | Description |
 |---|---|
-| `PowerTray.Cli.exe --version` | Print installed version (`1.0.0`). |
+| `PowerTray.Cli.exe --version` | Print installed version (`1.1.0`). |
 | `PowerTray.Cli.exe probe --read-only [--json]` | Full read-only hardware, GPU, battery, display, and power-plan inventory (modifies nothing). |
 | `PowerTray.Cli.exe status [--json]` | Live governor decision, battery rate, RAPL CPU watts, verified min charger draw, temps, fans, and D0-only RTX/dGPU VRAM & holder processes. |
 | `PowerTray.Cli.exe capabilities [--json]` | List verified, read-only, opt-in, and safety-disabled capabilities. |
@@ -255,6 +262,7 @@ All five profiles keep **`MaxProcessorPercent = 100%`** (zero CPU frequency capp
 | Standard-User RAPL CPU Package / Cores / iGPU Wattage | ✅ Intel/AMD CPUs exposing Windows Energy Meter | ✅ Live-verified (i9-13950HX) |
 | Battery Rate, Health & Sign-Inversion Protection | ✅ Supported | ✅ Live-verified (incl. 60W USB-C quirk) |
 | Read-Only CPU/GPU Temp + Dual Fan RPM + Auto EC Charger Wattage | ⚙️ ACPI Thermal Zone fallback | ✅ Live-verified (0x029F read-only `0x8x` HID) |
+| Bounded Fan Speed + Watchdog, Battery Care (`50–100%`), Backlight, Lid Logo & Safe OEM Presets | ℹ️ Unavailable (no kernel drivers shipped) | ✅ Opt-in (`AllowAuditedOemHidControls`, OFF by default) |
 
 ---
 
@@ -269,7 +277,7 @@ cd Power-Tray-for-Windows
 # Build Release (with .NET 8 SDK pass -p:PowerTrayBaseTfm=net8.0; with .NET 6 SDK omit it)
 dotnet build PowerTray.sln -c Release -p:PowerTrayBaseTfm=net8.0
 
-# Run all 85 automated unit, invariant, fuzz, and simulation tests
+# Run all 93 automated unit, invariant, fuzz, watchdog, and simulation tests
 dotnet exec tests/PowerTray.Tests/bin/Release/net8.0/PowerTray.Tests.dll
 
 # Publish portable binaries locally
@@ -291,7 +299,7 @@ dotnet publish src/PowerTray.Cli/PowerTray.Cli.csproj -c Release -r win-x64 --se
 
 ## What We've Built vs. Public Roadmap
 
-### Completed & Shipped (`v1.0.0`)
+### Completed & Shipped (`v1.0.0` – `v1.1.0`)
 - [x] Standard-user native Windows 11 tray flyout & 7-tab resizable Analytics Dashboard (live Light/Dark + Accent sync)
 - [x] Zero-dependency `SafeCore` default-deny gate, atomic `RecoveryJournal`, `CrashGuard`, and hardware/BIOS `FingerprintCache`
 - [x] 5 uncapped-clock operating profiles (`Eco`, `Portable`, `Balanced`, `Compute`, `Performance`) with separated AC/DC power slots and `PERFBOOSTPOL` tuning
@@ -304,14 +312,16 @@ dotnet publish src/PowerTray.Cli/PowerTray.Cli.csproj -c Release -r win-x64 --se
 - [x] Razer 60W USB-C ACPI battery sign-inversion protection (`BatteryRateSignResolver`)
 - [x] Off-UI-thread background worker, 15s idle throttling, `CreateToolhelp32Snapshot`, batched `SparklineChart`, working-set trimming, S0ix sleep/resume HID cleanup, and `750 ms` USB-C debounce
 - [x] Single-instance bring-to-front, dynamic right-click tray menu with checkmarks, rolling redacted diagnostic log (`2 MB` cap)
-- [x] Native Inno Setup `.exe` installer, PowerShell standard-user installer/uninstaller, GitHub Actions CI + automated tag-based Releases, and **85 automated tests**
+- [x] Native Inno Setup `.exe` installer, PowerShell standard-user installer/uninstaller, GitHub Actions CI + automated tag-based Releases, and **93 automated tests**
 
 ### Planned Next (Roadmap)
 - [ ] **v1.1 — Ultra-Lean Pure Win32 Tray Host:** Replace `UseWindowsForms=true` (`NotifyIcon`/`ContextMenuStrip`) with a pure Win32 `Shell_NotifyIconW` + native WPF menu to cut steady-state tray memory by another ~20–30 MB.
 - [ ] **v1.1 — WinGet Distribution:** Submit official `winget` community manifest (`winget install ramamoo3.PowerTray`).
 - [ ] **v1.2 — Multi-OEM Read-Only Sensor Backends:** Community-verified, strictly read-only EC/WMI thermal, fan, and charger telemetry plugins for additional laptop families (Razer Blade 14/15/18, Lenovo ThinkPad/Legion, Dell XPS, ASUS, Framework).
 - [ ] **v1.2 — Per-Profile Custom Target Presets & Display Brightness Policies:** Optional user-editable profile targets and AC/USB-C/Battery brightness targets without overriding manual adjustments.
-- [ ] **v1.3 — Independently Audited Level 2 Opt-In Controls (Strict Safety Gate):** Separately audited, opt-in OEM battery charge threshold (e.g., 80% cap) and safe **"Return Fans to OEM Auto"** reset on explicitly verified firmware models — never custom fan curves, never undervolting/overclocking.
+- [x] **v1.1.0 — Apple macOS Sequoia HIG Redesign & Expanded Control Center Tray:** Complete A-to-Z macOS Sequoia Light/Dark UI (`ThemeManager`, `App.xaml`, `SparklineChart`, `TrayMenuRenderer`, `QuickFlyoutWindow`, `DashboardWindow`) with inline Hz pills, collapsible Fan/Battery Care/Backlight drawer, and optional Windows Accent Color sync.
+- [x] **v1.1.0 — Opt-In Audited Razer Blade 16 (`0x029F`) HID Controls:** Bounded fan speed (`2,000–5,000 RPM` + `≥82°C CPU / ≥78°C GPU` watchdog auto-revert to OEM Auto), Battery Care charge limit (`50–100%`), keyboard backlight, lid logo power, and safe OEM presets (`Silent`/`Balanced`/`Performance [AC]`).
+- [x] **v1.1.0 — Startup Registry Sync & Log Cleanup:** Live `HKCU\...\Run\PowerTray` sync on startup and duplicate `[STARTUP]` log removal.
 - [ ] **v1.3 — Code Signing:** Authenticode signing via open-source signing certificate (e.g., SignPath) to eliminate Windows SmartScreen warnings.
 
 ---

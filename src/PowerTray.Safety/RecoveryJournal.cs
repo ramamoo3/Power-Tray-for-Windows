@@ -27,11 +27,23 @@ public sealed class RecoveryJournalData
     public bool PowerTrayModifiedScheme { get; set; }
     public bool PowerTrayModifiedOverlay { get; set; }
     public bool PowerTrayModifiedRefreshRate { get; set; }
+    public bool PowerTrayModifiedOemFan { get; set; }
+    public string? OriginalOemPerfMode { get; set; }
+    public bool PowerTrayModifiedBatteryLimit { get; set; }
+    public int? OriginalBatteryChargeLimitPercent { get; set; }
+    public bool PowerTrayModifiedKeyboardBrightness { get; set; }
+    public int? OriginalKeyboardBrightnessPercent { get; set; }
+    public bool PowerTrayModifiedLidLogo { get; set; }
+    public bool? OriginalLidLogoOn { get; set; }
 
     public bool HasAnyRecordedChanges =>
         PowerTrayModifiedScheme ||
         PowerTrayModifiedOverlay ||
         PowerTrayModifiedRefreshRate ||
+        PowerTrayModifiedOemFan ||
+        PowerTrayModifiedBatteryLimit ||
+        PowerTrayModifiedKeyboardBrightness ||
+        PowerTrayModifiedLidLogo ||
         OriginalGpuPreferenceRawValues.Count > 0;
 }
 

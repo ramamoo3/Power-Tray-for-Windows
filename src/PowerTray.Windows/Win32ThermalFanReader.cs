@@ -6,19 +6,24 @@ using PowerTray.Platform;
 namespace PowerTray.Windows;
 
 /// <summary>
-/// Strictly read-only thermal and fan tachometer telemetry provider.
+/// Thermal, fan tachometer, and opt-in audited OEM control provider for verified
+/// Razer Blade 16 (2023, PID 0x029F) over standard-user USB HID Feature Reports.
 ///
-/// Primary (on verified Razer Blade 16 2023 / PID 0x029F when enabled):
-///   Audited read-only HID GET queries (0x0d85 EC CPU/GPU temp, 0x0d88 Fan 1/2 actual RPM,
-///   0x0d82 OEM Auto/Manual &amp; Perf mode, 0x078c EC charger rating).
-///   - ZERO EC write/SET commands exist in this binary.
-///   - ZERO kernel drivers (no WinRing0), ZERO admin privileges.
-///   - ZERO discrete GPU wake (reads EC GPU sensor over USB HID, never loads NVML/D3D).
+/// Primary read-only telemetry:
+///   0x0d85 EC CPU/GPU temp, 0x0d88 Fan 1/2 actual RPM, 0x0d82 OEM Auto/Manual &amp; Perf mode,
+///   0x078c EC charger rating, 0x0d81 manual setpoint, 0x0792 Battery Care limit,
+///   0x0383 keyboard brightness, 0x0380 lid logo power.
+/// Opt-in audited writes (gated by SafeCore + AllowAuditedOemHidControls + single mutex):
+///   0x0d02 Safe OEM preset / fan mode, 0x0d01 bounded manual RPM (2000..5000),
+///   0x0712 Battery Care (50..100%), 0x0303 keyboard brightness, 0x0300 lid logo power.
+///   - ZERO kernel drivers (no WinRing0/PawnIO), ZERO admin privileges.
+///   - ZERO undervolting, overclocking, voltage control, or BIOS/EC flashing.
+///   - ZERO discrete GPU wake (never loads NVML/D3D).
 ///
 /// Fallback (when EC HID is unavailable or disabled):
 ///   Documented Windows PDH ACPI Thermal Zones (\Thermal Zone Information(*)\High Precision Temperature).
 /// </summary>
-public sealed class Win32ThermalFanReader : IThermalFanReader
+public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlBackend
 {
     private static readonly Guid HidInterfaceGuid = new("4D1E55B2-F16F-11CF-88CB-001111000030");
     private const uint DigcfPresent = 0x02;
@@ -42,6 +47,12 @@ public sealed class Win32ThermalFanReader : IThermalFanReader
     private string? _cachedChargerKind;
     private int? _cachedChargerWatts;
     private bool _chargerCacheValid;
+    private bool? _cachedDevicePresent;
+    private int? _cachedBatteryLimitPct;
+    private int? _cachedKbdBrightnessPct;
+    private bool? _cachedLidLogoOn;
+    private DateTimeOffset _cachedOemReadUtc = DateTimeOffset.MinValue;
+    private bool _oemStaticCacheValid;
 
     // Fallback Windows PDH ACPI Thermal Zone state
     private IntPtr _pdhQuery;
@@ -149,7 +160,7 @@ public sealed class Win32ThermalFanReader : IThermalFanReader
     [DllImport("hid.dll")]
     private static extern int HidP_GetCaps(IntPtr preparsedData, out HidpCaps capabilities);
 
-    // Strictly used ONLY by SendReadOnlyQuery() with RazerReadOnlyCommand (0x8x GET allowlist).
+    // Used ONLY by SendReadOnlyQuery() (0x8x GET allowlist) and TrySendAuditedWrite() (SafeCore-gated allowlist).
     [DllImport("hid.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool HidD_SetFeature(SafeFileHandle hidDeviceObject, byte[] reportBuffer, int reportBufferLength);
@@ -185,6 +196,20 @@ public sealed class Win32ThermalFanReader : IThermalFanReader
         }
     }
 
+    public bool IsVerifiedBlade16Available
+    {
+        get
+        {
+            lock (_lock)
+            {
+                if (_disposed) return false;
+                if (_hidHandle is { IsInvalid: false, IsClosed: false }) return true;
+                _cachedDevicePresent ??= EnumerateVerifiedBlade16Interfaces().Count > 0;
+                return _cachedDevicePresent.Value;
+            }
+        }
+    }
+
     /// <summary>
     /// Closes the USB HID handle cleanly before Modern Standby / sleep so resume always opens a fresh handle.
     /// </summary>
@@ -199,6 +224,47 @@ public sealed class Win32ThermalFanReader : IThermalFanReader
             _lastSampleUtc = DateTimeOffset.MinValue;
             _lastCachedSnapshot = null;
             _chargerCacheValid = false;
+            _cachedDevicePresent = null;
+            _oemStaticCacheValid = false;
+        }
+    }
+
+    /// <summary>
+    /// Lightweight single 0x0d85 EC temperature read used while minimized in the tray
+    /// whenever manual fan mode is active so the thermal watchdog always sees live temperatures.
+    /// </summary>
+    public ThermalFanSnapshot ReadWatchdogTemperaturesOnly(bool allowEcHid)
+    {
+        lock (_lock)
+        {
+            if (_disposed || !allowEcHid)
+            {
+                return ThermalFanSnapshot.Empty(allowEcHid ? "Thermal reader closed." : "EC sensors disabled.");
+            }
+
+            if (EnsureHidControlHandle() &&
+                TrySendReadOnlyQuery(RazerReadOnlyCommand.GetEcTemperatures, new byte[] { 0, 0, 0 }, out byte[] tempArgs) &&
+                RazerEcProtocol.TryParseEcTemperatures(tempArgs, out int? cpuC, out int? gpuC))
+            {
+                _consecutiveFailures = 0;
+                return ThermalFanSnapshot.Empty("Watchdog background temperature sample.") with
+                {
+                    CpuTempC = cpuC.HasValue
+                        ? Measurement<int>.Ok(cpuC.Value, "Razer EC (CPU-side)", MeasurementQuality.FirmwareReported, "°C")
+                        : Measurement<int>.Unavailable("Razer EC (CPU-side)", "°C"),
+                    GpuTempC = gpuC.HasValue
+                        ? Measurement<int>.Ok(gpuC.Value, "Razer EC (GPU)", MeasurementQuality.FirmwareReported, "°C")
+                        : Measurement<int>.Unavailable("Razer EC (GPU)", "°C"),
+                    EcChargerWatts = _chargerCacheValid && _cachedChargerWatts.HasValue
+                        ? Measurement<int>.Ok(_cachedChargerWatts.Value, "Razer EC", MeasurementQuality.FirmwareReported, "W")
+                        : Measurement<int>.Unavailable("Razer EC", "W"),
+                    EcChargerKind = _cachedChargerKind,
+                    IsVerifiedBlade16Hid = true,
+                };
+            }
+
+            RegisterFailure(DateTimeOffset.UtcNow);
+            return ThermalFanSnapshot.Empty("Watchdog EC temperature query failed.");
         }
     }
 
@@ -337,6 +403,34 @@ public sealed class Win32ThermalFanReader : IThermalFanReader
             anySuccess = true;
         }
 
+        // 5. Read Zone 2 manual fan setpoint (0x0d81) whenever EC reports Manual mode.
+        int? fanSetpoint = null;
+        if (string.Equals(oemFanMode, "Manual", StringComparison.OrdinalIgnoreCase) &&
+            TrySendReadOnlyQuery(RazerReadOnlyCommand.GetFanSetpoint, new byte[] { 0, 2, 0 }, out byte[] spArgs) &&
+            RazerEcProtocol.TryParseFanSetpointRpm(spArgs, expectedZone: 2, out int parsedSp))
+        {
+            fanSetpoint = parsedSp;
+        }
+
+        // 6. Periodically read Battery Care (0x0792), keyboard brightness (0x0383), and lid logo (0x0380).
+        if (!_oemStaticCacheValid || (now - _cachedOemReadUtc) >= TimeSpan.FromSeconds(6))
+        {
+            if (TryReadBatteryChargeLimitCore(out int bhoPct))
+            {
+                _cachedBatteryLimitPct = bhoPct;
+            }
+            if (TryReadKeyboardBrightnessCore(out int kbdPct))
+            {
+                _cachedKbdBrightnessPct = kbdPct;
+            }
+            if (TryReadLidLogoPowerCore(out bool logoOn))
+            {
+                _cachedLidLogoOn = logoOn;
+            }
+            _cachedOemReadUtc = now;
+            _oemStaticCacheValid = true;
+        }
+
         if (!anySuccess)
         {
             CloseHidHandle();
@@ -344,6 +438,7 @@ public sealed class Win32ThermalFanReader : IThermalFanReader
             return null;
         }
 
+        _cachedDevicePresent = true;
         return new ThermalFanSnapshot(
             CpuTempC: cpuTemp.HasValue
                 ? Measurement<int>.Ok(cpuTemp.Value, "Razer EC (CPU-side)", MeasurementQuality.FirmwareReported, "°C")
@@ -367,7 +462,354 @@ public sealed class Win32ThermalFanReader : IThermalFanReader
                 ? Measurement<int>.Ok(chargerWatts.Value, "Razer EC", MeasurementQuality.FirmwareReported, "W")
                 : Measurement<int>.Unavailable("Razer EC", "W"),
             EcChargerKind: chargerKind,
-            StatusNote: "Live read-only Razer EC telemetry (0x029F, zero EC writes, zero GPU wake).");
+            StatusNote: "Live Razer EC telemetry (0x029F, zero GPU wake, zero kernel drivers).",
+            EcFanSetpointRpm: fanSetpoint.HasValue
+                ? Measurement<int>.Ok(fanSetpoint.Value, "Razer EC Setpoint (Zone 2)", MeasurementQuality.FirmwareReported, "RPM")
+                : Measurement<int>.Unavailable("Razer EC Setpoint", "RPM"),
+            EcBatteryChargeLimitPercent: _cachedBatteryLimitPct.HasValue
+                ? Measurement<int>.Ok(_cachedBatteryLimitPct.Value, "Razer EC (Battery Care)", MeasurementQuality.FirmwareReported, "%")
+                : Measurement<int>.Unavailable("Razer EC (Battery Care)", "%"),
+            EcKeyboardBrightnessPercent: _cachedKbdBrightnessPct.HasValue
+                ? Measurement<int>.Ok(_cachedKbdBrightnessPct.Value, "Razer EC (Backlight)", MeasurementQuality.FirmwareReported, "%")
+                : Measurement<int>.Unavailable("Razer EC (Backlight)", "%"),
+            EcLidLogoOn: _cachedLidLogoOn.HasValue
+                ? Measurement<bool>.Ok(_cachedLidLogoOn.Value, "Razer EC (Lid Logo)", MeasurementQuality.FirmwareReported)
+                : Measurement<bool>.Unavailable("Razer EC (Lid Logo)"),
+            IsVerifiedBlade16Hid: true);
+    }
+
+    public bool TrySetFanAuto(RazerSafePerfPreset perfPreset, out string error)
+    {
+        lock (_lock)
+        {
+            error = string.Empty;
+            if (_disposed || !EnsureHidControlHandle())
+            {
+                error = "Razer Blade 16 (0x029F) HID control interface is unavailable.";
+                return false;
+            }
+
+            foreach (byte zone in new byte[] { 1, 2 })
+            {
+                if (!TrySendAuditedWrite(
+                    RazerAuditedWriteCommand.SetPerfAndFanMode,
+                    new byte[] { 0x01, zone, (byte)perfPreset, 0x00 },
+                    out error))
+                {
+                    return false;
+                }
+            }
+
+            if (!ConfirmPerfAndFanModeCore(perfPreset.ToString(), "Auto"))
+            {
+                error = $"EC did not confirm {perfPreset} + Auto mode on read-back.";
+                return false;
+            }
+
+            InvalidateSnapshotCache();
+            return true;
+        }
+    }
+
+    public bool TrySetFanManualRpm(int rpm, out string error)
+    {
+        lock (_lock)
+        {
+            error = string.Empty;
+            if (rpm is < RazerEcProtocol.Blade16MinManualRpm or > RazerEcProtocol.Blade16MaxManualRpm ||
+                rpm % RazerEcProtocol.Blade16RpmStep != 0)
+            {
+                error = $"Manual fan RPM must be {RazerEcProtocol.Blade16MinManualRpm}–{RazerEcProtocol.Blade16MaxManualRpm} RPM in {RazerEcProtocol.Blade16RpmStep} RPM steps.";
+                return false;
+            }
+
+            if (_disposed || !EnsureHidControlHandle())
+            {
+                error = "Razer Blade 16 (0x029F) HID control interface is unavailable.";
+                return false;
+            }
+
+            // Use Balanced (0) + Manual (1) — Custom (4) enforces a 3800 RPM floor on 0x029F.
+            foreach (byte zone in new byte[] { 1, 2 })
+            {
+                if (!TrySendAuditedWrite(
+                    RazerAuditedWriteCommand.SetPerfAndFanMode,
+                    new byte[] { 0x01, zone, (byte)RazerSafePerfPreset.Balanced, 0x01 },
+                    out error))
+                {
+                    return false;
+                }
+            }
+
+            if (!ConfirmPerfAndFanModeCore("Balanced", "Manual"))
+            {
+                error = "EC did not confirm Balanced + Manual fan mode on read-back.";
+                return false;
+            }
+
+            byte rpmWire = (byte)(rpm / RazerEcProtocol.Blade16RpmStep);
+            foreach (byte zone in new byte[] { 1, 2 })
+            {
+                if (!TrySendAuditedWrite(
+                    RazerAuditedWriteCommand.SetFanManualRpm,
+                    new byte[] { 0x00, zone, rpmWire },
+                    out error))
+                {
+                    return false;
+                }
+            }
+
+            bool confirmed = false;
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                if (attempt > 0) Thread.Sleep(200);
+                if (TrySendReadOnlyQuery(RazerReadOnlyCommand.GetFanSetpoint, new byte[] { 0, 2, 0 }, out byte[] spArgs) &&
+                    RazerEcProtocol.TryParseFanSetpointRpm(spArgs, expectedZone: 2, out int readRpm) &&
+                    readRpm == rpm)
+                {
+                    confirmed = true;
+                    break;
+                }
+            }
+
+            if (!confirmed)
+            {
+                error = $"Fan setpoint {rpm:N0} RPM was sent but Zone 2 read-back did not confirm it.";
+                return false;
+            }
+
+            InvalidateSnapshotCache();
+            return true;
+        }
+    }
+
+    public bool TrySetBatteryChargeLimit(int percent, out string error)
+    {
+        lock (_lock)
+        {
+            error = string.Empty;
+            if (percent is < RazerEcProtocol.BatteryCareMinPercent or > RazerEcProtocol.BatteryCareMaxPercent)
+            {
+                error = $"Battery charge limit must be {RazerEcProtocol.BatteryCareMinPercent}–{RazerEcProtocol.BatteryCareMaxPercent}%.";
+                return false;
+            }
+
+            if (_disposed || !EnsureHidControlHandle())
+            {
+                error = "Razer Blade 16 (0x029F) HID control interface is unavailable.";
+                return false;
+            }
+
+            // Write 0x0712 ONCE, then poll 0x0792 up to 8 x 250ms (0x029F can lag 1-2s before showing new limit).
+            byte wireByte = RazerEcProtocol.EncodeBatteryCareByte(percent);
+            if (!TrySendAuditedWrite(RazerAuditedWriteCommand.SetBatteryCareLimit, new byte[] { wireByte }, out error))
+            {
+                return false;
+            }
+
+            for (int read = 0; read < 8; read++)
+            {
+                if (read > 0) Thread.Sleep(250);
+                if (TrySendReadOnlyQuery(RazerReadOnlyCommand.GetBatteryCareLimit, new byte[] { 0 }, out byte[] args) &&
+                    args.Length >= 1 &&
+                    RazerEcProtocol.TryParseBatteryCareByte(args[0], out int readPct) &&
+                    readPct == percent)
+                {
+                    _cachedBatteryLimitPct = percent;
+                    _oemStaticCacheValid = true;
+                    _cachedOemReadUtc = DateTimeOffset.UtcNow;
+                    InvalidateSnapshotCache();
+                    return true;
+                }
+            }
+
+            error = $"Battery Care limit {percent}% was written but 0x0792 read-back did not confirm it within 2s.";
+            return false;
+        }
+    }
+
+    public bool TrySetKeyboardBrightness(int percent, out string error)
+    {
+        lock (_lock)
+        {
+            error = string.Empty;
+            if (percent is < 0 or > 100)
+            {
+                error = "Keyboard brightness must be 0–100%.";
+                return false;
+            }
+
+            if (_disposed || !EnsureHidControlHandle())
+            {
+                error = "Razer Blade 16 (0x029F) HID control interface is unavailable.";
+                return false;
+            }
+
+            byte val = RazerEcProtocol.EncodeKeyboardBrightnessByte(percent);
+            if (!TrySendAuditedWrite(RazerAuditedWriteCommand.SetKeyboardBrightness, new byte[] { 0x01, 0x05, val }, out error))
+            {
+                return false;
+            }
+
+            if (!TryReadKeyboardBrightnessCore(out int readPct) || Math.Abs(readPct - percent) > 1)
+            {
+                error = $"Keyboard brightness {percent}% did not match read-back.";
+                return false;
+            }
+
+            _cachedKbdBrightnessPct = readPct;
+            _cachedOemReadUtc = DateTimeOffset.UtcNow;
+            InvalidateSnapshotCache();
+            return true;
+        }
+    }
+
+    public bool TrySetLidLogoPower(bool enabled, out string error)
+    {
+        lock (_lock)
+        {
+            error = string.Empty;
+            if (_disposed || !EnsureHidControlHandle())
+            {
+                error = "Razer Blade 16 (0x029F) HID control interface is unavailable.";
+                return false;
+            }
+
+            byte state = enabled ? (byte)1 : (byte)0;
+            if (!TrySendAuditedWrite(RazerAuditedWriteCommand.SetLidLogoPower, new byte[] { 0x01, 0x04, state }, out error))
+            {
+                return false;
+            }
+
+            if (!TryReadLidLogoPowerCore(out bool readOn) || readOn != enabled)
+            {
+                error = "Lid logo state did not match read-back.";
+                return false;
+            }
+
+            _cachedLidLogoOn = enabled;
+            _cachedOemReadUtc = DateTimeOffset.UtcNow;
+            InvalidateSnapshotCache();
+            return true;
+        }
+    }
+
+    public bool TryReadBatteryChargeLimit(out int percent)
+    {
+        lock (_lock)
+        {
+            percent = 100;
+            if (_disposed || !EnsureHidControlHandle()) return false;
+            return TryReadBatteryChargeLimitCore(out percent);
+        }
+    }
+
+    public bool TryReadKeyboardBrightness(out int percent)
+    {
+        lock (_lock)
+        {
+            percent = 0;
+            if (_disposed || !EnsureHidControlHandle()) return false;
+            return TryReadKeyboardBrightnessCore(out percent);
+        }
+    }
+
+    public bool TryReadLidLogoPower(out bool enabled)
+    {
+        lock (_lock)
+        {
+            enabled = false;
+            if (_disposed || !EnsureHidControlHandle()) return false;
+            return TryReadLidLogoPowerCore(out enabled);
+        }
+    }
+
+    public bool TryReadPerfAndFanMode(out string? perfMode, out string? fanMode)
+    {
+        lock (_lock)
+        {
+            perfMode = null;
+            fanMode = null;
+            if (_disposed || !EnsureHidControlHandle()) return false;
+            if (!TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPerfAndFanMode, new byte[] { 0, 1, 0, 0 }, out byte[] args))
+            {
+                return false;
+            }
+            (perfMode, fanMode) = RazerEcProtocol.ParsePerfAndFanMode(args);
+            return perfMode is not null || fanMode is not null;
+        }
+    }
+
+    private bool TryReadBatteryChargeLimitCore(out int percent)
+    {
+        percent = 100;
+        if (!TrySendReadOnlyQuery(RazerReadOnlyCommand.GetBatteryCareLimit, new byte[] { 0 }, out byte[] args1) ||
+            args1.Length < 1 ||
+            !RazerEcProtocol.TryParseBatteryCareByte(args1[0], out int firstPct))
+        {
+            return false;
+        }
+
+        if (firstPct != RazerEcProtocol.BatteryCareMaxPercent)
+        {
+            percent = firstPct;
+            return true;
+        }
+
+        // False-off double-read filter verified against 0x029F (50ms pause prevents transient 0x00 off misread).
+        Thread.Sleep(50);
+        if (TrySendReadOnlyQuery(RazerReadOnlyCommand.GetBatteryCareLimit, new byte[] { 0 }, out byte[] args2) &&
+            args2.Length >= 1 &&
+            RazerEcProtocol.TryParseBatteryCareByte(args2[0], out int secondPct))
+        {
+            percent = secondPct;
+            return true;
+        }
+
+        percent = firstPct;
+        return true;
+    }
+
+    private bool TryReadKeyboardBrightnessCore(out int percent)
+    {
+        percent = 0;
+        return TrySendReadOnlyQuery(RazerReadOnlyCommand.GetKeyboardBrightness, new byte[] { 1, 5, 0 }, out byte[] args) &&
+            RazerEcProtocol.TryParseKeyboardBrightnessPercent(args, out percent);
+    }
+
+    private bool TryReadLidLogoPowerCore(out bool enabled)
+    {
+        enabled = false;
+        return TrySendReadOnlyQuery(RazerReadOnlyCommand.GetLidLogoPower, new byte[] { 1, 4, 0 }, out byte[] args) &&
+            RazerEcProtocol.TryParseLidLogoPower(args, out enabled);
+    }
+
+    private bool ConfirmPerfAndFanModeCore(string expectedPerf, string expectedFan)
+    {
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            if (attempt > 0) Thread.Sleep(200);
+            if (TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPerfAndFanMode, new byte[] { 0, 1, 0, 0 }, out byte[] z1) &&
+                TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPerfAndFanMode, new byte[] { 0, 2, 0, 0 }, out byte[] z2))
+            {
+                var (p1, f1) = RazerEcProtocol.ParsePerfAndFanMode(z1);
+                var (p2, f2) = RazerEcProtocol.ParsePerfAndFanMode(z2);
+                if (string.Equals(p1, expectedPerf, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(p2, expectedPerf, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(f1, expectedFan, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(f2, expectedFan, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void InvalidateSnapshotCache()
+    {
+        _lastSampleUtc = DateTimeOffset.MinValue;
+        _lastCachedSnapshot = null;
     }
 
     private int? ReadSingleFanRpm(byte zone)
@@ -598,9 +1040,77 @@ public sealed class Win32ThermalFanReader : IThermalFanReader
         return ok;
     }
 
+    private bool TrySendAuditedWrite(RazerAuditedWriteCommand command, byte[] args, out string error)
+    {
+        error = string.Empty;
+        if (_hidHandle is null || _hidHandle.IsInvalid || _hidHandle.IsClosed)
+        {
+            error = "Razer HID control handle is not open.";
+            return false;
+        }
+
+        byte[] req;
+        try
+        {
+            req = RazerEcProtocol.BuildAuditedWriteReport(command, args);
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+
+        string localErr = string.Empty;
+        bool ok = WithBusLock(() =>
+        {
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                if (attempt > 0) Thread.Sleep(15);
+
+                if (!HidD_SetFeature(_hidHandle, req, req.Length))
+                {
+                    localErr = $"HidD_SetFeature failed for 0x{(ushort)command:X4} (Win32 {Marshal.GetLastWin32Error()}).";
+                    return false;
+                }
+
+                Thread.Sleep(2);
+
+                var resp = new byte[RazerEcProtocol.HidFeatureReportSize];
+                resp[0] = 0x00;
+                if (!HidD_GetFeature(_hidHandle, resp, resp.Length))
+                {
+                    localErr = $"HidD_GetFeature failed for 0x{(ushort)command:X4} (Win32 {Marshal.GetLastWin32Error()}).";
+                    return false;
+                }
+
+                if (RazerEcProtocol.TryValidateResponse(req, resp, out RazerResponseStatus st, out byte[] parsed))
+                {
+                    if (parsed.AsSpan(0, Math.Min(args.Length, parsed.Length)).SequenceEqual(args))
+                    {
+                        return true;
+                    }
+                    localErr = $"EC reply did not echo expected args for 0x{(ushort)command:X4}.";
+                    return false;
+                }
+
+                if (st != RazerResponseStatus.Busy)
+                {
+                    localErr = $"EC rejected 0x{(ushort)command:X4} with status {st}.";
+                    return false;
+                }
+            }
+
+            localErr = $"EC stayed busy for 0x{(ushort)command:X4}.";
+            return false;
+        });
+
+        error = localErr;
+        return ok;
+    }
+
     private bool WithBusLock(Func<bool> action)
     {
-        _ecBusMutex ??= new Mutex(initiallyOwned: false, name: "Local\\PowerTray.RazerEcReadOnly");
+        _ecBusMutex ??= new Mutex(initiallyOwned: false, name: "Local\\PowerTray.RazerEcHid");
         bool acquired = false;
         try
         {

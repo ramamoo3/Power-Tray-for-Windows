@@ -234,6 +234,15 @@ internal static class Program
         {
             Console.WriteLine($"  EC Charger:    {th.EcChargerKind} {th.EcChargerWatts.Value} W (read-only 0x078c)");
         }
+        if (th.EcBatteryChargeLimitPercent is { IsAvailable: true })
+        {
+            int lim = th.EcBatteryChargeLimitPercent.Value;
+            Console.WriteLine($"  Battery Care:  {(lim == 100 ? "Off (100%)" : $"{lim}% cap")} (0x0792)");
+        }
+        if (th.EcKeyboardBrightnessPercent is { IsAvailable: true })
+        {
+            Console.WriteLine($"  Kbd Backlight: {th.EcKeyboardBrightnessPercent.Value}% (0x0383)");
+        }
         foreach (GpuAdapterInfo g in snap.Gpus.Where(g => g.IsDiscrete))
         {
             string util = g.UtilizationPercent.HasValue ? $" | {g.UtilizationPercent.Value:F0}%" : "";

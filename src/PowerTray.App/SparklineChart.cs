@@ -136,7 +136,7 @@ public sealed class SparklineChart : FrameworkElement
     {
         if (_cachedStrokePen is null)
         {
-            _cachedStrokePen = new Pen(_strokeBrush, 1.6) { LineJoin = PenLineJoin.Round, StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+            _cachedStrokePen = new Pen(_strokeBrush, 1.8) { LineJoin = PenLineJoin.Round, StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
             if (_cachedStrokePen.CanFreeze) _cachedStrokePen.Freeze();
         }
         return _cachedStrokePen;
@@ -146,7 +146,7 @@ public sealed class SparklineChart : FrameworkElement
     {
         if (_cachedPosPen is null)
         {
-            _cachedPosPen = new Pen(_positiveBrush, 1.7) { LineJoin = PenLineJoin.Round, StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+            _cachedPosPen = new Pen(_positiveBrush, 1.85) { LineJoin = PenLineJoin.Round, StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
             if (_cachedPosPen.CanFreeze) _cachedPosPen.Freeze();
         }
         return _cachedPosPen;
@@ -156,7 +156,7 @@ public sealed class SparklineChart : FrameworkElement
     {
         if (_cachedNegPen is null)
         {
-            _cachedNegPen = new Pen(_negativeBrush, 1.7) { LineJoin = PenLineJoin.Round, StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+            _cachedNegPen = new Pen(_negativeBrush, 1.85) { LineJoin = PenLineJoin.Round, StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
             if (_cachedNegPen.CanFreeze) _cachedNegPen.Freeze();
         }
         return _cachedNegPen;
@@ -172,21 +172,17 @@ public sealed class SparklineChart : FrameworkElement
             return;
         }
 
-        dc.DrawRoundedRectangle(_backgroundBrush, null, new Rect(0, 0, w, h), 4, 4);
+        dc.DrawRoundedRectangle(_backgroundBrush, null, new Rect(0, 0, w, h), 8, 8);
 
         if (_showGrid)
         {
             Pen gridPen = GetGridPen();
-            int hLines = _isSignedPower ? 2 : 3;
+            // Minimal macOS Activity Monitor horizontal guides (no noisy vertical grid cage).
+            int hLines = _isSignedPower ? 2 : 2;
             for (int i = 1; i <= hLines; i++)
             {
                 double y = Math.Round((h / (hLines + 1)) * i) + 0.5;
                 dc.DrawLine(gridPen, new Point(0, y), new Point(w, y));
-            }
-            for (int i = 1; i <= 3; i++)
-            {
-                double x = Math.Round((w / 4.0) * i) + 0.5;
-                dc.DrawLine(gridPen, new Point(x, 0), new Point(x, h));
             }
         }
 
@@ -254,7 +250,8 @@ public sealed class SparklineChart : FrameworkElement
         lineGeom.Freeze();
         dc.DrawGeometry(null, GetStrokePen(), lineGeom);
 
-        dc.DrawEllipse(_strokeBrush, null, points[^1], 2.5, 2.5);
+        dc.DrawEllipse(_fillBrush, null, points[^1], 5.0, 5.0);
+        dc.DrawEllipse(_strokeBrush, null, points[^1], 2.7, 2.7);
     }
 
     private void RenderSignedPower(DrawingContext dc, double w, double h)
@@ -359,7 +356,9 @@ public sealed class SparklineChart : FrameworkElement
         }
 
         var last = pts[^1];
-        dc.DrawEllipse(last.Val < -0.05 ? _negativeBrush : _positiveBrush, null, last.Pt, 2.6, 2.6);
+        bool lastNeg = last.Val < -0.05;
+        dc.DrawEllipse(lastNeg ? _negativeFillBrush : _positiveFillBrush, null, last.Pt, 5.2, 5.2);
+        dc.DrawEllipse(lastNeg ? _negativeBrush : _positiveBrush, null, last.Pt, 2.8, 2.8);
     }
 
     private static void AppendSegment(StreamGeometryContext fillCtx, StreamGeometryContext lineCtx, Point a, Point b, double zeroY)

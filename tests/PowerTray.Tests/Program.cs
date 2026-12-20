@@ -126,6 +126,16 @@ internal static class Program
         Run("[CTO B3] DiagnosticLogger writes zero bytes when PersistDiagnosticLogs is false", TestDiagnosticLoggerRespectsDisabledFlag);
         Run("[CTO B3] AppVersionInfo reports production v1.0.0 cleanly", TestAppVersionInfoIsReleaseSemVer);
 
+        // 14. v1.1.0 Safe Audited OEM HID Controls & Thermal Watchdog Tests
+        Run("[v1.1.0] RazerEcProtocol audited write allowlist & argument bounds reject unsafe opcodes/RPM/caps", TestRazerEcAuditedWriteAllowlistAndBounds);
+        Run("[v1.1.0] RazerEcProtocol Battery Care 50..100% wire encoding & 0xE4 decode round-trip", TestRazerEcBatteryCareWireRoundTrip);
+        Run("[v1.1.0] RazerEcProtocol parses 0x0383 keyboard brightness, 0x0380 lid logo & 0x0d81 fan setpoint", TestRazerEcKeyboardAndLogoParsing);
+        Run("[v1.1.0] SafeCore enforces default-deny, opt-in, thermal & AC guards on OEM HID writes", TestSafeCoreOemControlsDefaultDenyAndGuards);
+        Run("[v1.1.0] OemThermalWatchdog triggers auto-revert at >=82C CPU, >=78C GPU, disabled or >=10s stale", TestThermalWatchdogAutoRevertConditions);
+        Run("[v1.1.0] SafeExecutor records OEM journal originals & RestoreAll reverts fan/cap/kbd/logo losslessly", TestSafeExecutorOemJournalAndRestore);
+        Run("[v1.1.0] EmergencyRevertFanToAuto succeeds even when AllowAuditedOemHidControls is disabled", TestEmergencyRevertFanToAutoWorksEvenWhenOptInDisabled);
+        Run("[v1.1.0] AppConfig v1.1.0 fields default safely & Level 2 remains clamped", TestConfigSanitizesNewV110Fields);
+
         Console.WriteLine(new string('-', 64));
         Console.WriteLine($"TOTAL: {_passed} passed, {_failed} failed");
         return _failed == 0 ? 0 : 1;
@@ -1666,5 +1676,301 @@ internal static class Program
             $"Expected valid release SemVer (>= 1.0.0), got '{ver}'.");
         Assert(!ver.Contains("alpha", StringComparison.OrdinalIgnoreCase),
             $"Release version must not contain stale alpha tag: '{ver}'.");
+    }
+
+    private static void TestRazerEcAuditedWriteAllowlistAndBounds()
+    {
+        // Valid 91-byte packets with exact XOR CRC
+        byte[] perfRep = RazerEcProtocol.BuildAuditedWriteReport(RazerAuditedWriteCommand.SetPerfAndFanMode, new byte[] { 0x01, 1, 0, 1 });
+        Assert(perfRep.Length == 91 && perfRep[7] == 0x0D && perfRep[8] == 0x02, "0x0d02 packet header mismatch.");
+        Assert(perfRep[89] == RazerEcProtocol.ComputePacketCrc(perfRep.AsSpan(1, 90)), "0x0d02 CRC mismatch.");
+
+        byte[] fanRep = RazerEcProtocol.BuildAuditedWriteReport(RazerAuditedWriteCommand.SetFanManualRpm, new byte[] { 0x00, 2, 24 });
+        Assert(fanRep.Length == 91 && fanRep[7] == 0x0D && fanRep[8] == 0x01 && fanRep[11] == 24, "0x0d01 packet mismatch.");
+
+        byte[] bhoRep = RazerEcProtocol.BuildAuditedWriteReport(RazerAuditedWriteCommand.SetBatteryCareLimit, new byte[] { 0xD0 });
+        Assert(bhoRep.Length == 91 && bhoRep[7] == 0x07 && bhoRep[8] == 0x12 && bhoRep[9] == 0xD0, "0x0712 packet mismatch.");
+
+        byte[] kbdRep = RazerEcProtocol.BuildAuditedWriteReport(RazerAuditedWriteCommand.SetKeyboardBrightness, new byte[] { 0x01, 0x05, 128 });
+        Assert(kbdRep.Length == 91 && kbdRep[7] == 0x03 && kbdRep[8] == 0x03 && kbdRep[11] == 128, "0x0303 packet mismatch.");
+
+        byte[] logoRep = RazerEcProtocol.BuildAuditedWriteReport(RazerAuditedWriteCommand.SetLidLogoPower, new byte[] { 0x01, 0x04, 0 });
+        Assert(logoRep.Length == 91 && logoRep[7] == 0x03 && logoRep[8] == 0x00 && logoRep[11] == 0, "0x0300 packet mismatch.");
+
+        // Forbidden opcodes (Driver mode 0x0004, boost/OC 0x0d07, PMC bitfield 0x070f, GET opcodes) MUST throw
+        foreach (ushort bad in new ushort[] { 0x0004, 0x0d07, 0x070f, 0x0f02, 0x0d82, 0x0792 })
+        {
+            AssertThrows<InvalidOperationException>(() =>
+                RazerEcProtocol.BuildAuditedWriteReport((RazerAuditedWriteCommand)bad, new byte[] { 0 }));
+        }
+
+        // Unsafe RPM bounds (0, 1900, 5100) and bad zones (0, 3) MUST throw
+        foreach (byte[] badFan in new[]
+        {
+            new byte[] { 0x00, 1, 0 },
+            new byte[] { 0x00, 1, 19 },
+            new byte[] { 0x00, 2, 51 },
+            new byte[] { 0x00, 0, 24 },
+            new byte[] { 0x00, 3, 24 },
+        })
+        {
+            AssertThrows<ArgumentOutOfRangeException>(() =>
+                RazerEcProtocol.BuildAuditedWriteReport(RazerAuditedWriteCommand.SetFanManualRpm, badFan));
+        }
+
+        // Unsafe perf presets (Custom=4, Hyperboost=7) MUST throw
+        foreach (byte badPerf in new byte[] { 1, 3, 4, 6, 7 })
+        {
+            AssertThrows<ArgumentException>(() =>
+                RazerEcProtocol.BuildAuditedWriteReport(RazerAuditedWriteCommand.SetPerfAndFanMode, new byte[] { 0x01, 1, badPerf, 0 }));
+        }
+
+        // Unsafe Battery Care bytes (49% = 0xB1, 101% = 0xE5) MUST throw
+        AssertThrows<ArgumentOutOfRangeException>(() =>
+            RazerEcProtocol.BuildAuditedWriteReport(RazerAuditedWriteCommand.SetBatteryCareLimit, new byte[] { 0xB1 }));
+        AssertThrows<ArgumentOutOfRangeException>(() =>
+            RazerEcProtocol.BuildAuditedWriteReport(RazerAuditedWriteCommand.SetBatteryCareLimit, new byte[] { 0xE5 }));
+    }
+
+    private static void TestRazerEcBatteryCareWireRoundTrip()
+    {
+        Assert(RazerEcProtocol.EncodeBatteryCareByte(50) == 0xB2, "50% must encode to 0xB2.");
+        Assert(RazerEcProtocol.EncodeBatteryCareByte(80) == 0xD0, "80% must encode to 0xD0.");
+        Assert(RazerEcProtocol.EncodeBatteryCareByte(100) == 0x50, "100% (off) must encode to 0x50.");
+
+        for (int pct = 50; pct <= 100; pct++)
+        {
+            byte wire = RazerEcProtocol.EncodeBatteryCareByte(pct);
+            Assert(RazerEcProtocol.TryParseBatteryCareByte(wire, out int decoded) && decoded == pct,
+                $"Battery Care round-trip failed for {pct}% (wire 0x{wire:X2}, decoded {decoded}).");
+        }
+
+        Assert(RazerEcProtocol.TryParseBatteryCareByte(0xE4, out int e4) && e4 == 100, "0xE4 must decode as 100% (off).");
+        Assert(!RazerEcProtocol.TryParseBatteryCareByte(0x80 | 49, out _), "Below 50% enabled byte must be rejected.");
+        AssertThrows<ArgumentOutOfRangeException>(() => RazerEcProtocol.EncodeBatteryCareByte(49));
+        AssertThrows<ArgumentOutOfRangeException>(() => RazerEcProtocol.EncodeBatteryCareByte(101));
+    }
+
+    private static void TestRazerEcKeyboardAndLogoParsing()
+    {
+        Assert(RazerEcProtocol.EncodeKeyboardBrightnessByte(0) == 0, "0% -> 0.");
+        Assert(RazerEcProtocol.EncodeKeyboardBrightnessByte(100) == 255, "100% -> 255.");
+        Assert(RazerEcProtocol.TryParseKeyboardBrightnessPercent(new byte[] { 1, 5, 128 }, out int kbd) && Math.Abs(kbd - 50) <= 1,
+            $"Expected ~50% keyboard brightness, got {kbd}%.");
+        Assert(!RazerEcProtocol.TryParseKeyboardBrightnessPercent(new byte[] { 1, 4, 128 }, out _),
+            "Wrong region byte must be rejected.");
+
+        Assert(RazerEcProtocol.TryParseLidLogoPower(new byte[] { 1, 4, 1 }, out bool on) && on, "Logo 1 must decode true.");
+        Assert(RazerEcProtocol.TryParseLidLogoPower(new byte[] { 1, 4, 0 }, out bool off) && !off, "Logo 0 must decode false.");
+        Assert(!RazerEcProtocol.TryParseLidLogoPower(new byte[] { 1, 4, 2 }, out _), "Invalid logo state 2 must be rejected.");
+
+        Assert(RazerEcProtocol.TryParseFanSetpointRpm(new byte[] { 0, 2, 30 }, expectedZone: 2, out int sp) && sp == 3000,
+            $"Expected 3000 RPM setpoint, got {sp}.");
+        Assert(!RazerEcProtocol.TryParseFanSetpointRpm(new byte[] { 0, 1, 30 }, expectedZone: 2, out _),
+            "Mismatched fan zone must be rejected.");
+    }
+
+    private static void TestSafeCoreOemControlsDefaultDenyAndGuards()
+    {
+        var sc = new SafeCore();
+        SafeCoreContext baseCtx = ValidLevel1Ctx(PowerSourceKind.UsbPdLimited) with
+        {
+            AllowAuditedOemHidControls = true,
+            VerifiedRazerBlade16Hid = true,
+        };
+
+        // Default-deny when opt-in is OFF
+        var noOptIn = baseCtx with { AllowAuditedOemHidControls = false };
+        Assert(!sc.Validate(SafeOperationId.SetOemFanManualRpm, noOptIn, requestedFanRpm: 2400, currentCpuTempC: 55, currentGpuTempC: 45).Approved,
+            "Must deny manual fan when opt-in is disabled.");
+        Assert(!sc.Validate(SafeOperationId.SetOemBatteryChargeLimit, noOptIn, requestedBatteryLimitPercent: 80).Approved,
+            "Must deny battery cap when opt-in is disabled.");
+
+        // Default-deny on unverified hardware
+        var noHw = baseCtx with { VerifiedRazerBlade16Hid = false };
+        Assert(!sc.Validate(SafeOperationId.SetOemFanManualRpm, noHw, requestedFanRpm: 2400, currentCpuTempC: 55, currentGpuTempC: 45).Approved,
+            "Must deny manual fan on unverified hardware.");
+
+        // Deny Level 0 and invalid fingerprint
+        Assert(!sc.Validate(SafeOperationId.SetOemFanAuto, baseCtx with { ConfiguredAccessLevel = AccessLevel.Level0Monitoring }).Approved,
+            "Must deny SetOemFanAuto in Level 0.");
+        Assert(!sc.Validate(SafeOperationId.SetOemKeyboardBrightness, baseCtx with { FingerprintValid = false }, requestedKeyboardBrightnessPercent: 50).Approved,
+            "Must deny keyboard write when fingerprint is invalid.");
+
+        // Manual RPM range, step, thermal & conflict guards
+        Assert(!sc.Validate(SafeOperationId.SetOemFanManualRpm, baseCtx, requestedFanRpm: 0, currentCpuTempC: 50, currentGpuTempC: 40).Approved,
+            "Must reject 0 RPM manual.");
+        Assert(!sc.Validate(SafeOperationId.SetOemFanManualRpm, baseCtx, requestedFanRpm: 1900, currentCpuTempC: 50, currentGpuTempC: 40).Approved,
+            "Must reject <2000 RPM.");
+        Assert(!sc.Validate(SafeOperationId.SetOemFanManualRpm, baseCtx, requestedFanRpm: 2050, currentCpuTempC: 50, currentGpuTempC: 40).Approved,
+            "Must reject non-multiple of 100 RPM.");
+        Assert(!sc.Validate(SafeOperationId.SetOemFanManualRpm, baseCtx, requestedFanRpm: 5100, currentCpuTempC: 50, currentGpuTempC: 40).Approved,
+            "Must reject >5000 RPM.");
+        Assert(!sc.Validate(SafeOperationId.SetOemFanManualRpm, baseCtx with { TelemetryFresh = false }, requestedFanRpm: 2400, currentCpuTempC: 50, currentGpuTempC: 40).Approved,
+            "Must reject stale telemetry for manual fan.");
+        Assert(!sc.Validate(SafeOperationId.SetOemFanManualRpm, baseCtx, requestedFanRpm: 2400, currentCpuTempC: 82, currentGpuTempC: 50).Approved,
+            "Must reject manual fan when CPU >= 82C.");
+        Assert(!sc.Validate(SafeOperationId.SetOemFanManualRpm, baseCtx, requestedFanRpm: 2400, currentCpuTempC: 60, currentGpuTempC: 78).Approved,
+            "Must reject manual fan when GPU >= 78C.");
+        Assert(!sc.Validate(SafeOperationId.SetOemFanManualRpm, baseCtx with { HasActivePowerConflict = true }, requestedFanRpm: 2400, currentCpuTempC: 55, currentGpuTempC: 45).Approved,
+            "Must reject manual fan when conflicting controller is active.");
+        Assert(sc.Validate(SafeOperationId.SetOemFanManualRpm, baseCtx, requestedFanRpm: 2400, currentCpuTempC: 55, currentGpuTempC: 45).Approved,
+            "Valid manual fan RPM must be approved.");
+
+        // Safe OEM presets: Silent/Balanced allowed on USB-C, Performance ONLY on OemFullPower
+        Assert(sc.Validate(SafeOperationId.SetOemPerfPreset, baseCtx, requestedOemPerfPreset: RazerSafePerfPreset.Silent).Approved,
+            "Silent preset must be allowed on USB-C.");
+        Assert(sc.Validate(SafeOperationId.SetOemPerfPreset, baseCtx, requestedOemPerfPreset: RazerSafePerfPreset.Balanced).Approved,
+            "Balanced preset must be allowed on USB-C.");
+        Assert(!sc.Validate(SafeOperationId.SetOemPerfPreset, baseCtx, requestedOemPerfPreset: RazerSafePerfPreset.Performance).Approved,
+            "OEM Performance preset must be blocked on USB-C.");
+        Assert(sc.Validate(SafeOperationId.SetOemPerfPreset, baseCtx with { PowerSource = PowerSourceKind.OemFullPower }, requestedOemPerfPreset: RazerSafePerfPreset.Performance).Approved,
+            "OEM Performance preset must be allowed on full-power AC.");
+
+        // Emergency restore always allowed even in Level 0 without opt-in
+        var emergencyCtx = noOptIn with { ConfiguredAccessLevel = AccessLevel.Level0Monitoring, IsEmergencyRestore = true };
+        Assert(sc.Validate(SafeOperationId.RestoreOemHardwareControls, emergencyCtx).Approved,
+            "Emergency OEM restore must always be approved.");
+    }
+
+    private static void TestThermalWatchdogAutoRevertConditions()
+    {
+        var wd = new OemThermalWatchdog();
+        DateTimeOffset t0 = new(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+
+        // Inactive watchdog stays silent even at high temp
+        Assert(!wd.Evaluate(t0, cpuTempC: 95, gpuTempC: 90, ecSensorsEnabled: true).MustRevertToAuto,
+            "Inactive watchdog must not fire.");
+
+        wd.SetManualFan(2400, t0);
+        Assert(!wd.Evaluate(t0.AddSeconds(2), cpuTempC: 70, gpuTempC: 60, ecSensorsEnabled: true).MustRevertToAuto,
+            "Cool temps must not trigger revert.");
+
+        // CPU >= 82C triggers revert
+        Assert(wd.Evaluate(t0.AddSeconds(4), cpuTempC: 82, gpuTempC: 60, ecSensorsEnabled: true).MustRevertToAuto,
+            "CPU 82C must trigger auto-revert.");
+
+        // GPU >= 78C triggers revert
+        Assert(wd.Evaluate(t0.AddSeconds(4), cpuTempC: 65, gpuTempC: 78, ecSensorsEnabled: true).MustRevertToAuto,
+            "GPU 78C must trigger auto-revert.");
+
+        // Disabled EC sensors triggers revert
+        Assert(wd.Evaluate(t0.AddSeconds(4), cpuTempC: 55, gpuTempC: 45, ecSensorsEnabled: false).MustRevertToAuto,
+            "Disabled EC sensors must trigger auto-revert.");
+
+        // Missing temp telemetry: <10s tolerated, >=10s reverts
+        Assert(!wd.Evaluate(t0.AddSeconds(8), cpuTempC: null, gpuTempC: null, ecSensorsEnabled: true).MustRevertToAuto,
+            "Brief missing sample (<10s) must not prematurely revert.");
+        Assert(wd.Evaluate(t0.AddSeconds(15), cpuTempC: null, gpuTempC: null, ecSensorsEnabled: true).MustRevertToAuto,
+            "Missing telemetry >=10s must trigger auto-revert.");
+    }
+
+    private static void TestSafeExecutorOemJournalAndRestore()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var oem = new MockRazerOemControlBackend
+            {
+                CurrentPerfPreset = RazerSafePerfPreset.Silent,
+                CurrentFanMode = "Auto",
+                BatteryChargeLimitPercent = 100,
+                KeyboardBrightnessPercent = 75,
+                LidLogoOn = true,
+            };
+            var exec = new SafeExecutor(
+                new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(),
+                new MockGpuPreferenceStore(), new MockSystemInfoReader(), oem);
+
+            var ctx = ValidLevel1Ctx(PowerSourceKind.UsbPdLimited) with
+            {
+                AllowAuditedOemHidControls = true,
+                VerifiedRazerBlade16Hid = true,
+            };
+
+            Assert(exec.SetOemFanManualRpm(2400, ctx, currentCpuTempC: 54, currentGpuTempC: 44).Succeeded, "Manual fan apply failed.");
+            Assert(exec.SetOemBatteryChargeLimit(80, ctx).Succeeded, "Battery Care apply failed.");
+            Assert(exec.SetOemKeyboardBrightness(20, ctx).Succeeded, "Keyboard brightness apply failed.");
+            Assert(exec.SetOemLidLogoPower(false, ctx).Succeeded, "Lid logo apply failed.");
+
+            Assert(oem.CurrentFanMode == "Manual" && oem.CurrentManualRpm == 2400, "Mock fan state mismatch.");
+            Assert(oem.BatteryChargeLimitPercent == 80, "Mock battery cap mismatch.");
+            Assert(oem.KeyboardBrightnessPercent == 20, "Mock kbd brightness mismatch.");
+            Assert(!oem.LidLogoOn, "Mock lid logo mismatch.");
+
+            var saved = journal.Load();
+            Assert(saved.PowerTrayModifiedOemFan && saved.OriginalOemPerfMode == "Silent", "Journal did not capture original OEM perf mode.");
+            Assert(saved.OriginalBatteryChargeLimitPercent == 100, "Journal did not capture original Battery Care limit.");
+            Assert(saved.OriginalKeyboardBrightnessPercent == 75, "Journal did not capture original keyboard brightness.");
+            Assert(saved.OriginalLidLogoOn == true, "Journal did not capture original lid logo state.");
+
+            var restored = exec.RestoreAll();
+            Assert(restored.All(r => r.Succeeded), "RestoreAll must succeed for all OEM items.");
+            Assert(oem.CurrentFanMode == "Auto" && oem.CurrentPerfPreset == RazerSafePerfPreset.Silent, "Fan must revert to OEM Auto (Silent).");
+            Assert(oem.BatteryChargeLimitPercent == 100, "Battery Care must restore to 100%.");
+            Assert(oem.KeyboardBrightnessPercent == 75, "Keyboard brightness must restore to 75%.");
+            Assert(oem.LidLogoOn, "Lid logo must restore to on.");
+            Assert(!journal.Load().HasAnyRecordedChanges, "Journal must be cleared after full restore.");
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    private static void TestEmergencyRevertFanToAutoWorksEvenWhenOptInDisabled()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var oem = new MockRazerOemControlBackend
+            {
+                CurrentFanMode = "Manual",
+                CurrentManualRpm = 2200,
+                CurrentPerfPreset = RazerSafePerfPreset.Balanced,
+            };
+            var exec = new SafeExecutor(
+                new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(),
+                new MockGpuPreferenceStore(), new MockSystemInfoReader(), oem);
+
+            OperationResult res = exec.EmergencyRevertFanToAuto("CPU reached 82°C watchdog limit.");
+            Assert(res.Succeeded, $"Emergency revert must succeed even without opt-in: {res.Message}");
+            Assert(oem.CurrentFanMode == "Auto" && oem.CurrentManualRpm is null, "Fans must be back on OEM Auto.");
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    private static void TestConfigSanitizesNewV110Fields()
+    {
+        var fresh = new AppConfig();
+        Assert(!fresh.AllowAuditedOemHidControls, "AllowAuditedOemHidControls must default to false (opt-in only).");
+        Assert(!fresh.UseWindowsAccentColor, "UseWindowsAccentColor must default to false (Apple macOS System Blue default).");
+
+        var clamped = new AppConfig
+        {
+            AccessLevel = AccessLevel.Level2OemReservedDisabled,
+            AllowAuditedOemHidControls = true,
+            UseWindowsAccentColor = true,
+        }.SanitizeAndValidate();
+        Assert(clamped.AccessLevel == AccessLevel.Level0Monitoring, "Level 2 enum must remain clamped to Level 0.");
+        Assert(clamped.AllowAuditedOemHidControls && clamped.UseWindowsAccentColor, "Opt-in v1.1.0 flags must preserve cleanly.");
+    }
+
+    private static void AssertThrows<TException>(Action action) where TException : Exception
+    {
+        try
+        {
+            action();
+        }
+        catch (TException)
+        {
+            return;
+        }
+        throw new InvalidOperationException($"Expected exception {typeof(TException).Name} was not thrown.");
     }
 }

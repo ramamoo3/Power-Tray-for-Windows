@@ -59,6 +59,24 @@ public interface IThermalFanReader : IDisposable
     ThermalFanSnapshot ReadThermalAndFans(bool allowEcHid);
 }
 
+/// <summary>
+/// Audited, opt-in standard-user USB HID control interface for verified Razer Blade 16 (2023, PID 0x029F).
+/// Zero kernel drivers, zero admin privileges, zero voltage/overclock/BIOS writes.
+/// </summary>
+public interface IRazerOemControlBackend
+{
+    bool IsVerifiedBlade16Available { get; }
+    bool TrySetFanAuto(RazerSafePerfPreset perfPreset, out string error);
+    bool TrySetFanManualRpm(int rpm, out string error);
+    bool TrySetBatteryChargeLimit(int percent, out string error);
+    bool TrySetKeyboardBrightness(int percent, out string error);
+    bool TrySetLidLogoPower(bool enabled, out string error);
+    bool TryReadBatteryChargeLimit(out int percent);
+    bool TryReadKeyboardBrightness(out int percent);
+    bool TryReadLidLogoPower(out bool enabled);
+    bool TryReadPerfAndFanMode(out string? perfMode, out string? fanMode);
+}
+
 public interface IGpuMonitor
 {
     /// <summary>

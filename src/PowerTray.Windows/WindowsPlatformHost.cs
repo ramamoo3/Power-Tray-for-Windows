@@ -37,13 +37,14 @@ public sealed class WindowsPlatformHost : IDisposable
     public RecoveryJournal Journal { get; } = new();
     public CrashGuard CrashGuard { get; } = new();
     public FingerprintCache FingerprintCache { get; } = new();
+    public OemThermalWatchdog ThermalWatchdog { get; } = new();
     public SafeExecutor Executor { get; }
     public AdaptiveGovernor Governor { get; } = new();
 
     public WindowsPlatformHost()
     {
         // Do NOT create files/directories on construction so `probe --read-only` leaves zero disk footprint.
-        Executor = new SafeExecutor(SafeCore, Journal, Power, Display, GpuPreferences, SystemInfo);
+        Executor = new SafeExecutor(SafeCore, Journal, Power, Display, GpuPreferences, SystemInfo, ThermalFans);
     }
 
     public SystemInventory CollectInventory()
@@ -98,7 +99,9 @@ public sealed class WindowsPlatformHost : IDisposable
 
         if (scope == TelemetryPollScope.BackgroundMinimal)
         {
-            ThermalFanSnapshot bgThermal = ThermalFans.ReadChargerOnlyCached(config.EnableReadOnlyEcSensors);
+            ThermalFanSnapshot bgThermal = ThermalWatchdog.ActiveManualFanRpm.HasValue
+                ? ThermalFans.ReadWatchdogTemperaturesOnly(config.EnableReadOnlyEcSensors)
+                : ThermalFans.ReadChargerOnlyCached(config.EnableReadOnlyEcSensors);
             IReadOnlyList<GpuAdapterInfo> bgGpus = config.AdaptiveEnabled
                 ? Gpu.ReadAdaptersWakeSafe(includeLiveActivityWhenAwake: false)
                 : Array.Empty<GpuAdapterInfo>();
@@ -179,7 +182,9 @@ public sealed class WindowsPlatformHost : IDisposable
             AutoSwitchRefreshRate: config.AutoSwitchRefreshRate,
             IsExplicitUserAction: isExplicitUserAction,
             IsEmergencyRestore: isEmergencyRestore,
-            PowerSource: snapshot.DetectedPowerSource);
+            PowerSource: snapshot.DetectedPowerSource,
+            AllowAuditedOemHidControls: config.AllowAuditedOemHidControls,
+            VerifiedRazerBlade16Hid: ThermalFans.IsVerifiedBlade16Available || snapshot.Thermal.IsVerifiedBlade16Hid);
     }
 
     public IReadOnlyList<CapabilityEntry> EvaluateCapabilities(AppConfig config, SystemInventory inventory)
@@ -189,6 +194,8 @@ public sealed class WindowsPlatformHost : IDisposable
         bool hasDiscrete = inventory.Gpus.Any(g => g.IsDiscrete);
         bool hasMultipleHz = inventory.AvailablePrimaryRefreshRates.Count > 1;
         bool hasRazer = inventory.RazerUsbDevices.Count > 0;
+        bool hasVerified029F = ThermalFans.IsVerifiedBlade16Available;
+        bool oemOptIn = config.AllowAuditedOemHidControls;
 
         return new[]
         {
@@ -231,22 +238,36 @@ public sealed class WindowsPlatformHost : IDisposable
                     : "Manual charger selection available in Quick Panel; enable Read-Only EC Sensors for automatic detection."),
             new CapabilityEntry("ec_readonly_sensors", "Razer EC Thermal & Fan Telemetry (Read-Only)", AccessLevel.Level0Monitoring,
                 !hasRazer ? CapabilityState.Unavailable
-                    : config.EnableReadOnlyEcSensors ? CapabilityState.ReadOnly : CapabilityState.DisabledBySafetyPolicy,
+                    : config.EnableReadOnlyEcSensors ? CapabilityState.SupportedVerified : CapabilityState.DisabledBySafetyPolicy,
                 hasRazer
-                    ? "Audited read-only HID GET queries (0x0d85 temp, 0x0d88 fan RPM, 0x078c charger rating) on 0x029F. Zero EC writes, zero GPU wake."
+                    ? "Audited read-only HID GET queries (0x0d85 temp, 0x0d88 fan RPM, 0x078c charger, 0x0792 Battery Care, 0x0383 backlight, 0x0380 logo) on 0x029F. Zero GPU wake."
                     : "No Razer 0x029F EC HID detected; falls back to Windows ACPI thermal zones."),
-            new CapabilityEntry("razer_hid_writes", "Razer Charge Limit / Presets / Lighting (HID Writes)", AccessLevel.Level2OemReservedDisabled,
-                CapabilityState.DisabledBySafetyPolicy,
-                hasRazer ? "Razer USB HID detected (read-only). Writes excluded in v1.0 until independently audited." : "No Razer USB HID detected."),
+            new CapabilityEntry("razer_fan_control", "Razer Fan Speed & Safe OEM Presets (0x029F HID)", AccessLevel.Level1WindowsSafe,
+                !hasVerified029F ? CapabilityState.Unavailable
+                    : !oemOptIn ? CapabilityState.RequiresUserApproval
+                        : hasConflict ? CapabilityState.ConflictingSoftwareDetected
+                            : level1 ? CapabilityState.SupportedVerified : CapabilityState.RequiresUserApproval,
+                hasVerified029F
+                    ? "Opt-in standard-user USB HID control (OEM Auto + bounded 2,000–5,000 RPM with automatic ≥82°C CPU / ≥78°C GPU watchdog revert to Auto; zero kernel drivers)."
+                    : "No verified Razer Blade 16 (2023, PID 0x029F) HID control interface detected. Generic Windows fan control requires kernel drivers (WinRing0/PawnIO), which Power Tray refuses to ship."),
+            new CapabilityEntry("razer_battery_care", "Razer Battery Care Charge Limit (50–100%)", AccessLevel.Level1WindowsSafe,
+                !hasVerified029F ? CapabilityState.Unavailable
+                    : oemOptIn && level1 ? CapabilityState.SupportedVerified : CapabilityState.RequiresUserApproval,
+                hasVerified029F
+                    ? "Opt-in hardware charge cap (0x0712/0x0792) with 50ms false-off double-read filter and read-back confirmation."
+                    : "Requires a supported vendor HID/WMI battery-threshold interface (currently verified on Razer Blade 16 0x029F)."),
+            new CapabilityEntry("razer_lighting", "Razer Keyboard Backlight & Lid Logo (0x029F HID)", AccessLevel.Level1WindowsSafe,
+                !hasVerified029F ? CapabilityState.Unavailable
+                    : oemOptIn && level1 ? CapabilityState.SupportedVerified : CapabilityState.RequiresUserApproval,
+                hasVerified029F
+                    ? "Opt-in Normal-mode brightness (0x0303/0x0383) and lid logo power (0x0300/0x0380) preserving native Fn keys."
+                    : "Requires verified Razer Blade 16 (0x029F) HID interface."),
             new CapabilityEntry("cpu_exact_pl1_pl2", "Exact CPU PL1/PL2 Wattage Limits", AccessLevel.Level2OemReservedDisabled,
                 CapabilityState.DisabledBySafetyPolicy,
                 "Deferred indefinitely — avoids raw MSR writes and vulnerable kernel drivers (e.g., WinRing0)."),
             new CapabilityEntry("gpu_power_limits", "NVIDIA NVML Power Limit Writes", AccessLevel.Level2OemReservedDisabled,
                 CapabilityState.DisabledBySafetyPolicy,
-                "Excluded in v1.0; NVML is not loaded so Power Tray cannot wake a sleeping RTX 4080."),
-            new CapabilityEntry("custom_fan_curves", "Custom Fan Curves / Manual Fan Speed", AccessLevel.Level2OemReservedDisabled,
-                CapabilityState.DisabledBySafetyPolicy,
-                "Excluded in v1.0 — cooling stays 100% under Razer OEM automatic protection."),
+                "Excluded — NVML is not loaded so Power Tray cannot wake a sleeping discrete GPU."),
             new CapabilityEntry("voltage_oc_bios", "Undervolting, Overclocking, Voltage, BIOS/EC Flash", AccessLevel.Level2OemReservedDisabled,
                 CapabilityState.DisabledBySafetyPolicy,
                 "Permanently excluded (Level 3 does not exist in Power Tray)."),

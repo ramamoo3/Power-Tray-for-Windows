@@ -48,6 +48,24 @@ internal sealed class AppController : IDisposable
 
     public event Action? StateUpdated;
     public event Action<string, string>? NotificationRequested;
+    public event Action? ThemePreferenceChanged;
+
+    public bool IsVerifiedBlade16Hid => _host.ThermalFans.IsVerifiedBlade16Available || Snapshot.Thermal.IsVerifiedBlade16Hid;
+    public int? ActiveManualFanRpm => _host.ThermalWatchdog.ActiveManualFanRpm;
+
+    internal static bool ReadStartWithWindowsRegistry()
+    {
+        try
+        {
+            using RegistryKey? key = Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Run", writable: false);
+            return key?.GetValue("PowerTray") is string val && !string.IsNullOrWhiteSpace(val);
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     private void SetBanner(string? message, bool isSuccess = false)
     {
@@ -62,6 +80,8 @@ internal sealed class AppController : IDisposable
 
         var (loaded, warning) = _host.ConfigStore.Load();
         Config = loaded;
+        // Sync Settings toggle with real HKCU Run key (Inno Setup can create it during installation).
+        Config.StartWithWindows = ReadStartWithWindowsRegistry();
         if (warning is not null)
         {
             SetBanner(warning, isSuccess: false);
@@ -229,6 +249,12 @@ internal sealed class AppController : IDisposable
                 {
                     if (!_disposed)
                     {
+                        if (_host.ThermalWatchdog.ActiveManualFanRpm.HasValue)
+                        {
+                            _host.Executor.EmergencyRevertFanToAuto("System sleep safety revert — fans returned to OEM Auto.");
+                            _host.ThermalWatchdog.ClearManualFan();
+                            CachedJournal = _host.Journal.Load();
+                        }
                         _host.HandleSuspend();
                     }
                 }
@@ -245,6 +271,12 @@ internal sealed class AppController : IDisposable
                 lock (_workLock)
                 {
                     if (_disposed || _isSuspended) return;
+                    if (_host.ThermalWatchdog.ActiveManualFanRpm.HasValue)
+                    {
+                        _host.Executor.EmergencyRevertFanToAuto("System resume safety revert — fans returned to OEM Auto.");
+                        _host.ThermalWatchdog.ClearManualFan();
+                        CachedJournal = _host.Journal.Load();
+                    }
                     _host.Governor.Reset();
                     RefreshInventoryLocked();
                     RefreshTickLocked(evaluateAndApply: true);
@@ -291,9 +323,6 @@ internal sealed class AppController : IDisposable
         HasActiveConflict = BlockingConflictNames.Count > 0;
         _lastConflictCheckUtc = _host.Clock.UtcNow;
         Capabilities = _host.EvaluateCapabilities(Config, Inventory);
-        _logger.Log("STARTUP",
-            $"Power Tray v{AppVersionInfo.Current} started | Access={Config.AccessLevel} | Strategy={Config.PowerStrategy} | FingerprintValid={FingerprintValid} | CrashSafeMode={CrashSafeModeTriggered}",
-            Config.PersistDiagnosticLogs);
         CachedJournal = _host.Journal.Load();
         CachedCrashGuard = _host.CrashGuard.Load();
         Interlocked.Increment(ref _inventoryVersion);
@@ -321,6 +350,28 @@ internal sealed class AppController : IDisposable
 
         Snapshot = _host.CollectTelemetry(Config, suspended: _isSuspended, displayOff: _isSessionLocked, scope: scope);
         History.Add(Snapshot);
+
+        if (_host.ThermalWatchdog.ActiveManualFanRpm.HasValue)
+        {
+            WatchdogVerdict verdict = _host.ThermalWatchdog.Evaluate(
+                _host.Clock.UtcNow,
+                Snapshot.Thermal.CpuTempC.IsAvailable ? Snapshot.Thermal.CpuTempC.Value : null,
+                Snapshot.Thermal.GpuTempC.IsAvailable ? Snapshot.Thermal.GpuTempC.Value : null,
+                Config.EnableReadOnlyEcSensors);
+            if (verdict.MustRevertToAuto)
+            {
+                OperationResult revertRes = _host.Executor.EmergencyRevertFanToAuto(verdict.Reason!);
+                _host.ThermalWatchdog.ClearManualFan();
+                CachedJournal = _host.Journal.Load();
+                _logger.Log("THERMAL_WATCHDOG", $"{verdict.Reason} (ok={revertRes.Succeeded})", Config.PersistDiagnosticLogs);
+                SetBanner(verdict.Reason, isSuccess: false);
+                if (Config.NotifyOnChange)
+                {
+                    NotificationRequested?.Invoke("Thermal Watchdog — Fans Returned to Auto", verdict.Reason!);
+                }
+            }
+        }
+
         Decision = _host.Governor.Evaluate(Snapshot, Config, FingerprintValid, HasActiveConflict, BlockingConflictNames);
 
         if (evaluateAndApply &&
@@ -366,7 +417,7 @@ internal sealed class AppController : IDisposable
                 if (_disposed) return;
                 if (level != AccessLevel.Level0Monitoring && level != AccessLevel.Level1WindowsSafe)
                 {
-                    SetBanner("Only Level 0 (Monitoring) and Level 1 (Windows Safe Control) exist in Power Tray v1.0.", isSuccess: false);
+                    SetBanner("Only Level 0 (Monitoring) and Level 1 (Windows Safe Control) exist in Power Tray.", isSuccess: false);
                     StateUpdated?.Invoke();
                     return;
                 }
@@ -376,6 +427,12 @@ internal sealed class AppController : IDisposable
                 {
                     Config.AdaptiveEnabled = false;
                     Config.ManualPinnedProfile = null;
+                    if (_host.ThermalWatchdog.ActiveManualFanRpm.HasValue)
+                    {
+                        _host.Executor.EmergencyRevertFanToAuto("Power Control paused — fans returned to OEM Auto.");
+                        _host.ThermalWatchdog.ClearManualFan();
+                        CachedJournal = _host.Journal.Load();
+                    }
                 }
                 else
                 {
@@ -386,9 +443,6 @@ internal sealed class AppController : IDisposable
                 }
                 _host.ConfigStore.Save(Config);
                 Capabilities = _host.EvaluateCapabilities(Config, Inventory);
-        _logger.Log("STARTUP",
-            $"Power Tray v{AppVersionInfo.Current} started | Access={Config.AccessLevel} | Strategy={Config.PowerStrategy} | FingerprintValid={FingerprintValid} | CrashSafeMode={CrashSafeModeTriggered}",
-            Config.PersistDiagnosticLogs);
                 Interlocked.Increment(ref _inventoryVersion);
                 SetBanner(
                     level == AccessLevel.Level1WindowsSafe
@@ -540,9 +594,6 @@ internal sealed class AppController : IDisposable
                 Config.AllowRegistryGpuPreferences = enabled;
                 _host.ConfigStore.Save(Config);
                 Capabilities = _host.EvaluateCapabilities(Config, Inventory);
-        _logger.Log("STARTUP",
-            $"Power Tray v{AppVersionInfo.Current} started | Access={Config.AccessLevel} | Strategy={Config.PowerStrategy} | FingerprintValid={FingerprintValid} | CrashSafeMode={CrashSafeModeTriggered}",
-            Config.PersistDiagnosticLogs);
                 Interlocked.Increment(ref _inventoryVersion);
                 StateUpdated?.Invoke();
             }
@@ -677,11 +728,14 @@ internal sealed class AppController : IDisposable
             {
                 if (_disposed) return;
                 Config.EnableReadOnlyEcSensors = enabled;
+                if (!enabled && _host.ThermalWatchdog.ActiveManualFanRpm.HasValue)
+                {
+                    _host.Executor.EmergencyRevertFanToAuto("EC sensors disabled — fans returned to OEM Auto.");
+                    _host.ThermalWatchdog.ClearManualFan();
+                    CachedJournal = _host.Journal.Load();
+                }
                 _host.ConfigStore.Save(Config);
                 Capabilities = _host.EvaluateCapabilities(Config, Inventory);
-        _logger.Log("STARTUP",
-            $"Power Tray v{AppVersionInfo.Current} started | Access={Config.AccessLevel} | Strategy={Config.PowerStrategy} | FingerprintValid={FingerprintValid} | CrashSafeMode={CrashSafeModeTriggered}",
-            Config.PersistDiagnosticLogs);
                 Interlocked.Increment(ref _inventoryVersion);
                 SetBanner(
                     enabled
@@ -788,6 +842,171 @@ internal sealed class AppController : IDisposable
         });
     }
 
+    public void SetAllowAuditedOemHidControls(bool enabled)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                if (!enabled && _host.ThermalWatchdog.ActiveManualFanRpm.HasValue)
+                {
+                    _host.Executor.EmergencyRevertFanToAuto("OEM HID controls disabled — fans returned to OEM Auto.");
+                    _host.ThermalWatchdog.ClearManualFan();
+                    CachedJournal = _host.Journal.Load();
+                }
+                Config.AllowAuditedOemHidControls = enabled;
+                _host.ConfigStore.Save(Config);
+                Capabilities = _host.EvaluateCapabilities(Config, Inventory);
+                Interlocked.Increment(ref _inventoryVersion);
+                _logger.Log("OEM_HID", $"AllowAuditedOemHidControls={enabled}", Config.PersistDiagnosticLogs);
+                SetBanner(
+                    enabled
+                        ? "Opt-in Razer Blade 16 (0x029F) controls enabled (thermal watchdog active at ≥82°C CPU / ≥78°C GPU)."
+                        : "Razer Blade 16 HID write controls disabled (monitoring only).",
+                    isSuccess: true);
+                RefreshTickLocked(evaluateAndApply: false);
+            }
+        });
+    }
+
+    public void SetUseWindowsAccentColor(bool enabled)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                Config.UseWindowsAccentColor = enabled;
+                _host.ConfigStore.Save(Config);
+                ThemePreferenceChanged?.Invoke();
+                StateUpdated?.Invoke();
+            }
+        });
+    }
+
+    public void SetOemFanAuto()
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                Snapshot = _host.CollectTelemetry(Config, scope: TelemetryPollScope.FullUiVisible);
+                SafeCoreContext ctx = _host.BuildSafeCoreContext(Config, Snapshot, isExplicitUserAction: true);
+                OperationResult res = _host.Executor.SetOemFanAuto(ctx);
+                if (res.Succeeded)
+                {
+                    _host.ThermalWatchdog.ClearManualFan();
+                }
+                CachedJournal = _host.Journal.Load();
+                _logger.Log(res.Succeeded ? "OEM_FAN" : "OEM_FAN_DENY", res.Message, Config.PersistDiagnosticLogs);
+                SetBanner(res.Message, isSuccess: res.Succeeded);
+                RefreshTickLocked(evaluateAndApply: false);
+            }
+        });
+    }
+
+    public void SetOemFanManualRpm(int rpm)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                Snapshot = _host.CollectTelemetry(Config, scope: TelemetryPollScope.FullUiVisible);
+                int? cpuC = Snapshot.Thermal.CpuTempC.IsAvailable ? Snapshot.Thermal.CpuTempC.Value : null;
+                int? gpuC = Snapshot.Thermal.GpuTempC.IsAvailable ? Snapshot.Thermal.GpuTempC.Value : null;
+                SafeCoreContext ctx = _host.BuildSafeCoreContext(Config, Snapshot, isExplicitUserAction: true);
+                OperationResult res = _host.Executor.SetOemFanManualRpm(rpm, ctx, cpuC, gpuC);
+                if (res.Succeeded)
+                {
+                    _host.ThermalWatchdog.SetManualFan(rpm, _host.Clock.UtcNow);
+                }
+                CachedJournal = _host.Journal.Load();
+                _logger.Log(res.Succeeded ? "OEM_FAN" : "OEM_FAN_DENY", $"Manual {rpm} RPM: {res.Message}", Config.PersistDiagnosticLogs);
+                SetBanner(res.Message, isSuccess: res.Succeeded);
+                RefreshTickLocked(evaluateAndApply: false);
+            }
+        });
+    }
+
+    public void SetOemPerfPreset(RazerSafePerfPreset preset)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                Snapshot = _host.CollectTelemetry(Config, scope: TelemetryPollScope.FullUiVisible);
+                SafeCoreContext ctx = _host.BuildSafeCoreContext(Config, Snapshot, isExplicitUserAction: true);
+                OperationResult res = _host.Executor.SetOemPerfPreset(preset, ctx);
+                if (res.Succeeded)
+                {
+                    _host.ThermalWatchdog.ClearManualFan();
+                }
+                CachedJournal = _host.Journal.Load();
+                _logger.Log(res.Succeeded ? "OEM_PERF" : "OEM_PERF_DENY", $"OEM preset {preset}: {res.Message}", Config.PersistDiagnosticLogs);
+                SetBanner(res.Message, isSuccess: res.Succeeded);
+                RefreshTickLocked(evaluateAndApply: false);
+            }
+        });
+    }
+
+    public void SetOemBatteryChargeLimit(int percent)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                Snapshot = _host.CollectTelemetry(Config, scope: TelemetryPollScope.FullUiVisible);
+                SafeCoreContext ctx = _host.BuildSafeCoreContext(Config, Snapshot, isExplicitUserAction: true);
+                OperationResult res = _host.Executor.SetOemBatteryChargeLimit(percent, ctx);
+                CachedJournal = _host.Journal.Load();
+                _logger.Log(res.Succeeded ? "OEM_BATT" : "OEM_BATT_DENY", $"Battery Care {percent}%: {res.Message}", Config.PersistDiagnosticLogs);
+                SetBanner(res.Message, isSuccess: res.Succeeded);
+                RefreshTickLocked(evaluateAndApply: false);
+            }
+        });
+    }
+
+    public void SetOemKeyboardBrightness(int percent)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                Snapshot = _host.CollectTelemetry(Config, scope: TelemetryPollScope.FullUiVisible);
+                SafeCoreContext ctx = _host.BuildSafeCoreContext(Config, Snapshot, isExplicitUserAction: true);
+                OperationResult res = _host.Executor.SetOemKeyboardBrightness(percent, ctx);
+                CachedJournal = _host.Journal.Load();
+                _logger.Log(res.Succeeded ? "OEM_KBD" : "OEM_KBD_DENY", $"Backlight {percent}%: {res.Message}", Config.PersistDiagnosticLogs);
+                SetBanner(res.Message, isSuccess: res.Succeeded);
+                RefreshTickLocked(evaluateAndApply: false);
+            }
+        });
+    }
+
+    public void SetOemLidLogoPower(bool enabled)
+    {
+        Task.Run(() =>
+        {
+            lock (_workLock)
+            {
+                if (_disposed) return;
+                Snapshot = _host.CollectTelemetry(Config, scope: TelemetryPollScope.FullUiVisible);
+                SafeCoreContext ctx = _host.BuildSafeCoreContext(Config, Snapshot, isExplicitUserAction: true);
+                OperationResult res = _host.Executor.SetOemLidLogoPower(enabled, ctx);
+                CachedJournal = _host.Journal.Load();
+                _logger.Log(res.Succeeded ? "OEM_LOGO" : "OEM_LOGO_DENY", $"Lid logo {(enabled ? "on" : "off")}: {res.Message}", Config.PersistDiagnosticLogs);
+                SetBanner(res.Message, isSuccess: res.Succeeded);
+                RefreshTickLocked(evaluateAndApply: false);
+            }
+        });
+    }
+
     public void RestoreOemSettings()
     {
         Task.Run(() =>
@@ -801,6 +1020,10 @@ internal sealed class AppController : IDisposable
                 _host.ConfigStore.Save(Config);
 
                 IReadOnlyList<OperationResult> results = _host.Executor.RestoreAll();
+                if (!_host.Journal.Load().PowerTrayModifiedOemFan)
+                {
+                    _host.ThermalWatchdog.ClearManualFan();
+                }
                 bool allOk = results.All(r => r.Succeeded);
                 _logger.Log("RESTORE", $"RestoreAll allOk={allOk}: {string.Join(" | ", results.Select(r => $"{r.Operation}={r.Succeeded}"))}", Config.PersistDiagnosticLogs);
                 SetBanner(

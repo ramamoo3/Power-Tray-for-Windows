@@ -71,13 +71,14 @@ public partial class App : System.Windows.Application
         }
 
         StartSingleInstanceListener(activateName);
-        ThemeManager.ApplySystemTheme(this);
 
         DispatcherUnhandledException += OnDispatcherUnhandledException;
 
         _controller = new AppController();
+        ThemeManager.ApplySystemTheme(this, _controller.Config.UseWindowsAccentColor);
         _controller.StateUpdated += OnStateUpdated;
         _controller.NotificationRequested += OnNotificationRequested;
+        _controller.ThemePreferenceChanged += OnThemePreferenceChanged;
 
         _bgTrimTimer = new System.Threading.Timer(_ => TrimWorkingSetIfHidden(), null, Timeout.Infinite, Timeout.Infinite);
 
@@ -463,30 +464,38 @@ public partial class App : System.Windows.Application
         }
     }
 
+    private void OnThemePreferenceChanged()
+    {
+        Dispatcher.BeginInvoke(ReapplyThemeAllWindows);
+    }
+
     private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
     {
-        Dispatcher.BeginInvoke(() =>
+        Dispatcher.BeginInvoke(ReapplyThemeAllWindows);
+    }
+
+    private void ReapplyThemeAllWindows()
+    {
+        bool useWinAccent = _controller?.Config.UseWindowsAccentColor ?? false;
+        ThemeManager.ApplySystemTheme(this, useWinAccent);
+        if (_trayMenu is not null)
         {
-            ThemeManager.ApplySystemTheme(this);
-            if (_trayMenu is not null)
-            {
-                _trayMenu.Renderer = new FluentTrayMenuRenderer(ThemeManager.Current.IsDarkMode, ThemeManager.AccentDrawingColor);
-            }
-            if (_flyout is not null)
-            {
-                ThemeManager.ApplyWindowChrome(_flyout, isFlyout: true);
-                _flyout.OnThemeChanged();
-            }
-            if (_dashboard is not null)
-            {
-                ThemeManager.ApplyWindowChrome(_dashboard, isFlyout: false);
-                _dashboard.OnThemeChanged();
-            }
-            _lastTrayIconKey = null; // Force icon refresh if taskbar dark/light theme changed.
-            UpdateTrayVisuals();
-            if (_flyout is { IsVisible: true }) _flyout.RefreshView();
-            if (_dashboard is { IsVisible: true }) _dashboard.RefreshView();
-        });
+            _trayMenu.Renderer = new FluentTrayMenuRenderer(ThemeManager.Current.IsDarkMode, ThemeManager.AccentDrawingColor);
+        }
+        if (_flyout is not null)
+        {
+            ThemeManager.ApplyWindowChrome(_flyout, isFlyout: true);
+            _flyout.OnThemeChanged();
+        }
+        if (_dashboard is not null)
+        {
+            ThemeManager.ApplyWindowChrome(_dashboard, isFlyout: false);
+            _dashboard.OnThemeChanged();
+        }
+        _lastTrayIconKey = null; // Force icon refresh if theme or accent changed.
+        UpdateTrayVisuals();
+        if (_flyout is { IsVisible: true }) _flyout.RefreshView();
+        if (_dashboard is { IsVisible: true }) _dashboard.RefreshView();
     }
 
     private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
@@ -557,6 +566,7 @@ public partial class App : System.Windows.Application
         {
             _controller.StateUpdated -= OnStateUpdated;
             _controller.NotificationRequested -= OnNotificationRequested;
+            _controller.ThemePreferenceChanged -= OnThemePreferenceChanged;
         }
 
         _flyout?.Close();

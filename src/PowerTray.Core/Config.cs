@@ -77,9 +77,23 @@ public sealed class AppConfig
 
     /// <summary>
     /// Enable audited read-only Razer EC sensor queries (CPU/GPU temp, dual fan RPM, charger rating)
-    /// on verified Razer Blade hardware (0x029F). Zero EC writes ever exist.
+    /// on verified Razer Blade hardware (0x029F).
     /// </summary>
     public bool EnableReadOnlyEcSensors { get; set; } = true;
+
+    /// <summary>
+    /// Opt-in (strictly OFF by default): enable audited standard-user USB HID controls on verified
+    /// Razer Blade 16 (2023, PID 0x029F) — bounded fan speed (2000–5000 RPM + thermal watchdog auto-revert),
+    /// Battery Care charge limit (50–100%), keyboard backlight, lid logo, and safe OEM presets.
+    /// Zero kernel drivers, zero admin elevation, zero voltage/overclock/BIOS writes.
+    /// </summary>
+    public bool AllowAuditedOemHidControls { get; set; }
+
+    /// <summary>
+    /// False (default) uses Apple macOS System Blue (#0A84FF / #007AFF).
+    /// True syncs accent highlights with the user's Windows Accent Color.
+    /// </summary>
+    public bool UseWindowsAccentColor { get; set; }
 
     /// <summary>Default safe behavior: keep Power Tray running or revert reversible policies on full exit.</summary>
     public bool RestoreOnFullExit { get; set; } = true;
