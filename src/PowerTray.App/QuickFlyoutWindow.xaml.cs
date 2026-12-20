@@ -391,7 +391,7 @@ public partial class QuickFlyoutWindow : Window
                     FlyoutFanSlider.IsEnabled = manualAllowed;
                     BtnApplyFanRpm.IsEnabled = manualAllowed;
 
-                    StyleChip(BtnFanAuto, !fs.NeedsSupervision);
+                    StyleChip(BtnFanAuto, !fs.NeedsSupervision && !ecIsManual);
                     StyleChip(BtnFanQuiet, fs.ConfirmedRpm == 2200);
                     StyleChip(BtnFanMid, fs.ConfirmedRpm == 3000);
                     StyleChip(BtnFanCool, fs.ConfirmedRpm == 4000);

@@ -6,7 +6,7 @@
 
   <p>
     <a href="https://github.com/ramamoo3/Power-Tray-for-Windows/releases"><img src="https://img.shields.io/github/v/release/ramamoo3/Power-Tray-for-Windows?style=flat-square&color=44D62C" alt="Latest Release" /></a>
-    <a href="https://github.com/ramamoo3/Power-Tray-for-Windows/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ramamoo3/Power-Tray-for-Windows/ci.yml?style=flat-square&label=CI%20%26%2093%20Tests" alt="CI Status" /></a>
+    <a href="https://github.com/ramamoo3/Power-Tray-for-Windows/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ramamoo3/Power-Tray-for-Windows/ci.yml?style=flat-square&label=CI%20%26%20135%20Tests" alt="CI Status" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue?style=flat-square" alt="Apache 2.0 License" /></a>
     <img src="https://img.shields.io/badge/Windows-11%20x64-0078D4?style=flat-square" alt="Windows 11 x64" />
     <img src="https://img.shields.io/badge/NuGet%20Dependencies-0-success?style=flat-square" alt="Zero Dependencies" />
@@ -42,7 +42,7 @@ High-performance Windows laptops (gaming laptops and mobile workstations with HX
 
 **Power Tray for Windows** bridges the gap between workstation hardware and cool, quiet everyday portability — **without ever touching voltages, overclocking, undervolting, BIOS/EC firmware, or installing risky kernel drivers**.
 
-- **Apple macOS Sequoia HIG Design Language:** Minimal, elevated layered Light & Dark design (Control Center-style tray popover + System Settings sidebar with tinted icon badges, segmented pill selectors, capsule switches, and clean Apple Activity Monitor graphs) with an optional toggle to sync Windows Accent Color.
+- **Windows 11 Accent & Accessible Design:** Clean layered Light & Dark design that matches your Windows 11 accent color by default, enforces WCAG `>= 4.5:1` contrast, provides high-contrast keyboard focus indicators and accessible UIA controls (`RadioButton` mode selector, `AutomationProperties.Name`, `>= 24 px` targets), and keeps WPF `RenderMode.SoftwareOnly` so sleeping discrete GPUs never wake.
 - **Zero Hardware Risk:** Runs strictly as a standard user (`asInvoker`), creates its own reversible `"Power Tray"` Windows power scheme (leaving your original `Balanced` plan untouched), keeps opt-in OEM HID controls **OFF by default**, and validates every single action through an independent default-deny `SafeCore` gate.
 - **Zero Cloud, Zero Telemetry, Zero Third-Party Packages:** `0` external NuGet dependencies, `AllowUnsafeBlocks = false`, `TreatWarningsAsErrors = true`, and zero outbound network calls.
 
@@ -51,7 +51,7 @@ High-performance Windows laptops (gaming laptops and mobile workstations with HX
 ## Table of Contents
 
 - [Screenshots & Visual Tour](#screenshots--visual-tour)
-- [Key Features Built (v1.1.0)](#key-features-built-v110)
+- [Key Features Built (v1.2.0)](#key-features-built-v120)
 - [Hardware Safety & Privilege Model](#hardware-safety--privilege-model)
 - [System Architecture](#system-architecture)
 - [Installation Guide](#installation-guide)
@@ -69,7 +69,7 @@ High-performance Windows laptops (gaming laptops and mobile workstations with HX
 
 ## Screenshots & Visual Tour
 
-*Captured directly from a live `v1.1.0` installation on Windows 11 x64 (`RenderMode.SoftwareOnly`, zero desktop bleed, personal paths redacted automatically).*
+*Screenshots below were captured from `v1.1.0` on Windows 11 x64 (`RenderMode.SoftwareOnly`, personal paths redacted). `v1.2.0` adds the compact 404 DIP flyout, Windows 11 accent default, WCAG `>= 4.5:1` contrast, keyboard focus rings, live watchdog badges, and the guided A/B/A cable comparison window.*
 
 ### System Tray Control Center
 
@@ -139,7 +139,7 @@ High-performance Windows laptops (gaming laptops and mobile workstations with HX
 
 ---
 
-## Key Features Built (v1.1.0)
+## Key Features Built (v1.2.0)
 
 ### 1. macOS Control Center-Style System-Tray Popover
 - Left-click the lightning-bolt tray icon from anywhere to open a compact **macOS Control Center** popover (`438 px`, auto-scrolling on any DPI) with live Power Flow, Battery %, CPU, Memory, Discrete GPU status, Display Hz quick-toggle pills, Thermals, Cooling Fans, and expandable Fan/Battery Care/Backlight drawer.
@@ -249,12 +249,12 @@ flowchart TD
 
 ### Option 1 — Native Windows Installer (Recommended for Everyone)
 1. Go to [**GitHub Releases**](https://github.com/ramamoo3/Power-Tray-for-Windows/releases/latest).
-2. Download **`PowerTray-Setup-<version>-x64.exe`** (self-contained `.NET 8 LTS` — **no .NET runtime installation needed**).
+2. Download **`PowerTray-Setup-<version>-x64.exe`** (self-contained Windows x64 — **no .NET runtime installation needed**; CI currently builds on `.NET 8`, pending migration to `.NET 10` LTS).
 3. *(Optional)* Verify the download integrity against **`SHA256SUMS.txt`**:
    ```powershell
-   Get-FileHash .\PowerTray-Setup-1.1.0-x64.exe -Algorithm SHA256
+   Get-FileHash .\PowerTray-Setup-1.2.0-x64.exe -Algorithm SHA256
    ```
-4. Double-click **`PowerTray-Setup-1.1.0-x64.exe`** and follow the quick wizard:
+4. Double-click **`PowerTray-Setup-1.2.0-x64.exe`** and follow the quick wizard:
    - Installs cleanly into `%LOCALAPPDATA%\Programs\PowerTray\` (no UAC prompt).
    - Creates a **Power Tray for Windows** Start Menu shortcut.
    - Registers in **Windows Settings → Apps → Installed Apps** for clean one-click uninstall.
@@ -279,8 +279,8 @@ This installs into `%LOCALAPPDATA%\Programs\PowerTray\`, creates a Start Menu sh
 ## Upgrading & Version Control
 
 Power Tray for Windows follows **[Semantic Versioning (SemVer)](https://semver.org/)** (`MAJOR.MINOR.PATCH`):
-- Every tagged release (`v1.0.0`, `v1.1.0`, etc.) is built reproducibly via [GitHub Actions (`.github/workflows/release.yml`)](.github/workflows/release.yml) after passing the static safety audit and all automated tests.
-- **How to upgrade:** Download and run the newest `PowerTray-Setup-<version>-x64.exe` from [**Releases**](https://github.com/ramamoo3/Power-Tray-for-Windows/releases) (or click **Settings → Check GitHub Releases** inside the app — strictly user-clicked, zero automatic background checks). The installer gracefully stops the old version, upgrades binaries in place, preserves your config in `%LOCALAPPDATA%\PowerTray\`, and keeps your Start-with-Windows path valid.
+- Every tagged release (`v1.0.0`, `v1.1.0`, `v1.2.0`, etc.) is built via [GitHub Actions (`.github/workflows/release.yml`)](.github/workflows/release.yml) with SHA-pinned actions, `-p:ContinuousIntegrationBuild=true`, build provenance attestation, the expanded static safety audit (`scripts/Test-StaticSafety.ps1`), installer fixture tests, and all unit tests.
+- **Upgrading from `v1.1.0`:** Exit the running `v1.1.0` instance from the system tray first (it predates the `Local\PowerTray.RequestExit.<user>` graceful-exit event), then install `v1.2.0`. Your config in `%LOCALAPPDATA%\PowerTray\` is preserved and `recovery-journal.json` migrates cleanly to schema v2.
 
 ---
 
@@ -322,7 +322,7 @@ All five profiles keep **`MaxProcessorPercent = 100%`** (zero CPU frequency capp
 
 | Command | Description |
 |---|---|
-| `PowerTray.Cli.exe --version` | Print installed version (`1.1.0`). |
+| `PowerTray.Cli.exe --version` | Print installed version (`1.2.0`). |
 | `PowerTray.Cli.exe probe --read-only [--json]` | Full read-only hardware, GPU, battery, display, and power-plan inventory (modifies nothing). |
 | `PowerTray.Cli.exe status [--json]` | Live governor decision, unified power source/battery flow (class vs. flow), RAPL CPU watts, partial CPU+battery estimate (diagnostics only), temps, fans, and D0-only RTX/dGPU VRAM & holder processes. |
 | `PowerTray.Cli.exe capabilities [--json]` | List verified, read-only, opt-in, and safety-disabled capabilities. |
@@ -365,7 +365,7 @@ cd Power-Tray-for-Windows
 # Build Release (with .NET 8 SDK pass -p:PowerTrayBaseTfm=net8.0; with .NET 6 SDK omit it)
 dotnet build PowerTray.sln -c Release -p:PowerTrayBaseTfm=net8.0
 
-# Run all 93 automated unit, invariant, fuzz, watchdog, and simulation tests
+# Run all 135 automated unit, invariant, fuzz, watchdog, contrast, XAML, and simulation tests
 dotnet exec tests/PowerTray.Tests/bin/Release/net8.0/PowerTray.Tests.dll
 
 # Publish portable binaries locally
@@ -387,7 +387,7 @@ dotnet publish src/PowerTray.Cli/PowerTray.Cli.csproj -c Release -r win-x64 --se
 
 ## What We've Built vs. Public Roadmap
 
-### Completed & Shipped (`v1.0.0` – `v1.1.0`)
+### Completed & Shipped (`v1.0.0` – `v1.2.0`)
 - [x] Standard-user native Windows 11 tray flyout & 7-tab resizable Analytics Dashboard (live Light/Dark + Accent sync)
 - [x] Zero-dependency `SafeCore` default-deny gate, atomic `RecoveryJournal`, `CrashGuard`, and hardware/BIOS `FingerprintCache`
 - [x] 5 uncapped-clock operating profiles (`Eco`, `Portable`, `Balanced`, `Compute`, `Performance`) with separated AC/DC power slots and `PERFBOOSTPOL` tuning
@@ -414,7 +414,8 @@ dotnet publish src/PowerTray.Cli/PowerTray.Cli.csproj -c Release -r win-x64 --se
 - [x] Razer 60W USB-C ACPI battery sign-inversion protection (`BatteryRateSignResolver`)
 - [x] Off-UI-thread background worker, 15s idle throttling, `CreateToolhelp32Snapshot`, batched `SparklineChart`, working-set trimming, S0ix sleep/resume HID cleanup, and `750 ms` USB-C debounce
 - [x] Single-instance bring-to-front, dynamic right-click tray menu with checkmarks, rolling redacted diagnostic log (`2 MB` cap)
-- [x] Native Inno Setup `.exe` installer, PowerShell standard-user installer/uninstaller, GitHub Actions CI + automated tag-based Releases, and **93 automated tests**
+- [x] Native Inno Setup `.exe` installer, manifest-based PowerShell standard-user installer/uninstaller, GitHub Actions CI + attested tag-based Releases, and **135 automated tests** (+ 9 installer fixture tests)
+- [x] **v1.2.0 — Safety Hardening, Accessibility & Audit Fixes:** Dedicated `PowerTray.ThermalWatchdog` thread (`<= 2s` poll cap, firmware-only temp gating), deadlock-free `RecoveryJournal` v2 lock order, shutdown re-entry & `SessionEnding` budget guards, `ResumeAfterCancelledShutdown`, WCAG `>= 4.5:1` contrast with Windows 11 accent default, high-contrast keyboard focus rings, `<RadioButton>` mode selector, live watchdog / external EC Manual badges, `PbPrimaryButton` crash fix, and `scripts/Test-StaticSafety.ps1`.
 
 ### Planned Next (Roadmap)
 - [ ] **v1.1 — Ultra-Lean Pure Win32 Tray Host:** Replace `UseWindowsForms=true` (`NotifyIcon`/`ContextMenuStrip`) with a pure Win32 `Shell_NotifyIconW` + native WPF menu to cut steady-state tray memory by another ~20–30 MB.

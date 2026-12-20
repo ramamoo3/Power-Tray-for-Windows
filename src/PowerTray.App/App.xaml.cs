@@ -281,6 +281,7 @@ public partial class App : System.Windows.Application
         if (_menuAdaptive is not null)
         {
             _menuAdaptive.Checked = state.IsAdaptiveEnabled;
+            _menuAdaptive.Text = state.IsLevel1Active ? "Adaptive" : "Adaptive (enables Power control)";
         }
 
         if (_menuPowerControl is not null)
@@ -373,9 +374,12 @@ public partial class App : System.Windows.Application
             _flyout = new QuickFlyoutWindow(_controller, ShowDashboard, UpdateUiVisibility, PromptRestoreChanges);
         }
         _flyout.RefreshView();
+        _flyout.Opacity = 0;
         _flyout.Show();
-        // Anchor to invocation monitor's working area using DPI-aware conversion (supports negative coords!).
+        // Anchor to invocation monitor's working area using DPI-aware conversion (supports negative coords!)
+        // before revealing opacity so mixed-DPI setups never flash at a stale position.
         _flyout.PositionNearInvocationPoint(Forms.Control.MousePosition);
+        _flyout.Opacity = 1;
         _flyout.Activate();
         ThemeManager.ApplyWindowChrome(_flyout, isFlyout: true);
         UpdateUiVisibility();

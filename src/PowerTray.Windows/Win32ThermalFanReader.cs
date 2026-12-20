@@ -374,8 +374,9 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
         int? cpuTemp = null;
         int? gpuTemp = null;
         bool anySuccess = false;
+        bool anyBusBusy = false;
 
-        if (TrySendReadOnlyQuery(RazerReadOnlyCommand.GetEcTemperatures, new byte[] { 0, 0, 0 }, out byte[] tempArgs))
+        if (TrySendReadOnlyQuery(RazerReadOnlyCommand.GetEcTemperatures, new byte[] { 0, 0, 0 }, out byte[] tempArgs, out bool tempBusy))
         {
             if (RazerEcProtocol.TryParseEcTemperatures(tempArgs, out int? c, out int? g))
             {
@@ -384,6 +385,7 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
                 anySuccess = true;
             }
         }
+        anyBusBusy |= tempBusy;
 
         // 2. Read actual fan tachometers (0x0d88) for Zone 1 (CPU fan) and Zone 2 (GPU fan).
         int? rawFan1 = ReadSingleFanRpm(1);
@@ -400,17 +402,18 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
         // 3. Read OEM Perf & Fan Mode (0x0d82, zone 1) — strictly informational.
         string? oemPerf = null;
         string? oemFanMode = null;
-        if (TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPerfAndFanMode, new byte[] { 0, 1, 0, 0 }, out byte[] modeArgs))
+        if (TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPerfAndFanMode, new byte[] { 0, 1, 0, 0 }, out byte[] modeArgs, out bool modeBusy))
         {
             (oemPerf, oemFanMode) = RazerEcProtocol.ParsePerfAndFanMode(modeArgs);
             if (oemPerf is not null || oemFanMode is not null) anySuccess = true;
         }
+        anyBusBusy |= modeBusy;
 
         // 4. Read EC Charger / Power Source rating (0x078c) — strictly informational firmware class.
         string? chargerKind = null;
         int? chargerWatts = null;
         byte? chargerRawCode = null;
-        if (TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPowerSource, new byte[] { 0, 0 }, out byte[] pwrArgs))
+        if (TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPowerSource, new byte[] { 0, 0 }, out byte[] pwrArgs, out bool pwrBusy))
         {
             (chargerKind, chargerWatts, chargerRawCode) = RazerEcProtocol.ParsePowerSourceDetailed(pwrArgs);
             _cachedChargerKind = chargerKind;
@@ -420,6 +423,7 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
             _chargerCacheValid = true;
             anySuccess = true;
         }
+        anyBusBusy |= pwrBusy;
 
         // 5. Read Zone 2 manual fan setpoint (0x0d81) whenever EC reports Manual mode.
         int? fanSetpoint = null;
@@ -451,8 +455,12 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
 
         if (!anySuccess)
         {
-            CloseHidHandle();
-            RegisterFailure(now);
+            // Keep the HID handle open and skip the 30 s UI backoff when another caller briefly held the EC bus mutex.
+            if (!anyBusBusy)
+            {
+                CloseHidHandle();
+                RegisterFailure(now);
+            }
             return null;
         }
 

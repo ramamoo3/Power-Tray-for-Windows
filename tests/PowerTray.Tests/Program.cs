@@ -189,6 +189,8 @@ internal static class Program
         Run("[Audit] Sidebar icon badges meet WCAG >=4.5:1 in dark/light mode & external EC Manual badges stay honest", TestPreInstallDarkSidebarBadgeContrastAndExternalManual);
         Run("[Audit] Version 1.2.0 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestPreInstallVersionSyncedTo120);
         Run("[Audit] Shutdown re-entry guard, journal status sync & flyout Escape button label reset", TestPreInstallShutdownAndEscapeGuards);
+        Run("[Audit] Dashboard RecoveryPending fan button gating & Flyout external EC Manual Auto chip fix", TestFinalAuditFanButtonAndAutoChipStates);
+        Run("[Audit] CHANGELOG & README document v1.2.0 release notes accurately", TestFinalAuditReleaseNotesSynced);
 
         Console.WriteLine(new string('-', 64));
         Console.WriteLine($"TOTAL: {_passed} passed, {_failed} failed");
@@ -3518,6 +3520,35 @@ internal static class Program
             "AppController.cs must guard overlapping Shutdown() and always use UpdateCachedJournal(ReadDetailed()).");
         Assert(flyoutCs.Contains("BtnChangeProfile.Content = \"Change profile\";", StringComparison.Ordinal),
             "QuickFlyoutWindow must reset BtnChangeProfile label on Escape.");
+    }
+
+    private static void TestFinalAuditFanButtonAndAutoChipStates()
+    {
+        string appDir = Path.Combine(FindRepoRoot(), "src", "PowerTray.App");
+        string dashCs = File.ReadAllText(Path.Combine(appDir, "DashboardWindow.xaml.cs"));
+        string flyoutCs = File.ReadAllText(Path.Combine(appDir, "QuickFlyoutWindow.xaml.cs"));
+        string appCs = File.ReadAllText(Path.Combine(appDir, "App.xaml.cs"));
+
+        Assert(dashCs.Contains("bool manualAllowed = oemReady && !fanStatus.BlocksManualRequests;", StringComparison.Ordinal) &&
+               dashCs.Contains("DashBtnFanAuto.IsEnabled = true;", StringComparison.Ordinal) &&
+               dashCs.Contains("BtnDashApplyFanRpm.IsEnabled = manualAllowed;", StringComparison.Ordinal),
+            "Dashboard must keep Auto enabled for recovery and gate manual buttons/Apply on !BlocksManualRequests.");
+        Assert(flyoutCs.Contains("StyleChip(BtnFanAuto, !fs.NeedsSupervision && !ecIsManual);", StringComparison.Ordinal),
+            "Flyout Auto chip must not highlight during external EC Manual mode.");
+        Assert(appCs.Contains("Adaptive (enables Power control)", StringComparison.Ordinal) &&
+               appCs.Contains("_flyout.Opacity = 0;", StringComparison.Ordinal),
+            "Tray menu must label Adaptive honestly when Power control is off and avoid mixed-DPI show flash.");
+    }
+
+    private static void TestFinalAuditReleaseNotesSynced()
+    {
+        string root = FindRepoRoot();
+        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.2.0]", StringComparison.Ordinal),
+            "CHANGELOG.md must contain [1.2.0] release notes.");
+        string readme = File.ReadAllText(Path.Combine(root, "README.md"));
+        Assert(readme.Contains("Key Features Built (v1.2.0)", StringComparison.Ordinal) &&
+               readme.Contains("135 automated tests", StringComparison.Ordinal),
+            "README.md must reflect v1.2.0 and 135 automated tests.");
     }
 
     private static void AssertThrows<TException>(Action action) where TException : Exception

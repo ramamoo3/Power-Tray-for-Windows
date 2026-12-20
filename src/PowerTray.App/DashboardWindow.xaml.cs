@@ -456,11 +456,14 @@ public partial class DashboardWindow : Window
                 DashWatchdogBadgeBorder.Background = (Brush)FindResource("PbControlBg");
             }
 
-            foreach (Button b in new[] { DashBtnFanAuto, DashBtnFanQuiet, DashBtnFanMid, DashBtnFanCool, DashBtnFanMax })
+            bool manualAllowed = oemReady && !fanStatus.BlocksManualRequests;
+            DashBtnFanAuto.IsEnabled = true;
+            foreach (Button b in new[] { DashBtnFanQuiet, DashBtnFanMid, DashBtnFanCool, DashBtnFanMax })
             {
-                b.IsEnabled = oemReady;
+                b.IsEnabled = manualAllowed;
             }
-            DashFanSlider.IsEnabled = oemReady;
+            DashFanSlider.IsEnabled = manualAllowed;
+            BtnDashApplyFanRpm.IsEnabled = manualAllowed;
 
             StyleChip(DashBtnFanAuto, !isManual);
             StyleChip(DashBtnFanQuiet, isManual && targetRpm == 2200);
@@ -1140,7 +1143,16 @@ public partial class DashboardWindow : Window
 
     private void OnBatCareDragStarted(object sender, DragStartedEventArgs e) => _isDraggingBatCareSlider = true;
     private void OnBatCareDragCompleted(object sender, DragCompletedEventArgs e) { _isDraggingBatCareSlider = false; CommitBatCareSlider(); }
-    private void OnBatCareMouseUp(object sender, MouseButtonEventArgs e) { if (!_isDraggingBatCareSlider && !_updatingUi) CommitBatCareSlider(); }
+    private void OnBatCareMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_isDraggingBatCareSlider && !_updatingUi)
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (!_isDraggingBatCareSlider && !_updatingUi) CommitBatCareSlider();
+            });
+        }
+    }
     private void OnBatCareKeyUp(object sender, System.Windows.Input.KeyEventArgs e)
     {
         if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End or Key.PageUp or Key.PageDown)
@@ -1162,7 +1174,16 @@ public partial class DashboardWindow : Window
 
     private void OnSetKbdDragStarted(object sender, DragStartedEventArgs e) => _isDraggingSetKbdSlider = true;
     private void OnSetKbdDragCompleted(object sender, DragCompletedEventArgs e) { _isDraggingSetKbdSlider = false; CommitSetKbdSlider(); }
-    private void OnSetKbdMouseUp(object sender, MouseButtonEventArgs e) { if (!_isDraggingSetKbdSlider && !_updatingUi) CommitSetKbdSlider(); }
+    private void OnSetKbdMouseUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_isDraggingSetKbdSlider && !_updatingUi)
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (!_isDraggingSetKbdSlider && !_updatingUi) CommitSetKbdSlider();
+            });
+        }
+    }
     private void OnSetKbdKeyUp(object sender, System.Windows.Input.KeyEventArgs e)
     {
         if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End or Key.PageUp or Key.PageDown)
