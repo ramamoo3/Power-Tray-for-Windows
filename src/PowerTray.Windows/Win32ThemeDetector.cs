@@ -20,6 +20,7 @@ public static class Win32ThemeDetector
 {
     private const int DwmwaUseImmersiveDarkMode = 20;
     private const int DwmwaWindowCornerPreference = 33;
+    private const int DwmwaBorderColor = 34;
     private const int DwmwaSystemBackdropType = 38;
     private const int DwmwcpRound = 2;
     private const int DwmsbtNone = 1;
@@ -90,6 +91,13 @@ public static class Win32ThemeDetector
 
             int round = DwmwcpRound;
             DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref round, sizeof(int));
+
+            if (isFlyout)
+            {
+                // COLORREF is 0x00BBGGRR: crisp subtle Win11 DWM rounded border with zero XAML corner mismatch.
+                int borderColor = isDark ? 0x00423D3D : 0x00D4CECC;
+                DwmSetWindowAttribute(hwnd, DwmwaBorderColor, ref borderColor, sizeof(int));
+            }
 
             int backdrop = useAcrylicBackdrop
                 ? (isFlyout ? DwmsbtTransientWindow : DwmsbtMainWindow)

@@ -95,6 +95,8 @@
 
         <!-- Interactive Tile Button (keyboard-focusable & screen-reader accessible) -->
         <Style x:Key="PbInteractiveTile" TargetType="Button">
+            <Setter Property="FontFamily" Value="{StaticResource PbFont}"/>
+            <Setter Property="Foreground" Value="{DynamicResource PbTextPrimary}"/>
             <Setter Property="Background" Value="{DynamicResource PbCardBg}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource PbBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>

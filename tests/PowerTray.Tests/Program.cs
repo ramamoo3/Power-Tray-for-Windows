@@ -188,10 +188,10 @@ internal static class Program
         Run("[Audit] RecoveryJournal lock order (OS mutex -> _lock) prevents AB-BA deadlock under contention", TestPreInstallJournalLockOrderNoDeadlock);
         Run("[Audit] FanControlCoordinator.ResumeAfterCancelledShutdown keeps RecoveryPending safe & restores OEM presets", TestPreInstallCancelShutdownAllowsPresetsAgain);
         Run("[Audit] Sidebar icon badges meet WCAG >=4.5:1 in dark/light mode & external EC Manual badges stay honest", TestPreInstallDarkSidebarBadgeContrastAndExternalManual);
-        Run("[Audit] Version 1.2.0 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestPreInstallVersionSyncedTo120);
+        Run("[Audit] Version 1.2.1 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestPreInstallVersionSyncedTo120);
         Run("[Audit] Shutdown re-entry guard, journal status sync & flyout Escape button label reset", TestPreInstallShutdownAndEscapeGuards);
         Run("[Audit] Dashboard RecoveryPending fan button gating & Flyout external EC Manual Auto chip fix", TestFinalAuditFanButtonAndAutoChipStates);
-        Run("[Audit] CHANGELOG & README document v1.2.0 release notes accurately", TestFinalAuditReleaseNotesSynced);
+        Run("[Audit] CHANGELOG & README document v1.2.1 release notes accurately", TestFinalAuditReleaseNotesSynced);
 
         // 22. Version Badge & Allowlisted SHA-256 GitHub Releases Updater
         Run("[Updater] TryParseSemVer & URL allowlists enforce strict HTTPS repo/redirect rules", TestUpdaterSemVerAndAllowlists);
@@ -3328,6 +3328,10 @@ internal static class Program
         Assert(definedKeys.Contains("PbPrimaryButton"), "PbPrimaryButton must be defined in App.xaml (prevents runtime StaticResource crash).");
         Assert(definedKeys.Contains("PbFocusVisual"), "PbFocusVisual must be defined in App.xaml.");
         Assert(definedKeys.Contains("PbSegmentRadio"), "PbSegmentRadio must be defined in App.xaml.");
+        Assert(appXaml.Contains("x:Key=\"PbInteractiveTile\" TargetType=\"Button\">", StringComparison.Ordinal) &&
+               appXaml.Contains("<Style x:Key=\"PbInteractiveTile\" TargetType=\"Button\">\r\n            <Setter Property=\"FontFamily\" Value=\"{StaticResource PbFont}\"/>\r\n            <Setter Property=\"Foreground\" Value=\"{DynamicResource PbTextPrimary}\"/>", StringComparison.Ordinal) ||
+               appXaml.Replace("\r\n", "\n", StringComparison.Ordinal).Contains("<Style x:Key=\"PbInteractiveTile\" TargetType=\"Button\">\n            <Setter Property=\"FontFamily\" Value=\"{StaticResource PbFont}\"/>\n            <Setter Property=\"Foreground\" Value=\"{DynamicResource PbTextPrimary}\"/>", StringComparison.Ordinal),
+            "PbInteractiveTile must explicitly set Foreground={DynamicResource PbTextPrimary} (otherwise WPF Button defaults to black text on dark cards).");
 
         // Every StaticResource referenced across all XAML windows must exist in App.xaml
         string[] xamlFiles = { "QuickFlyoutWindow.xaml", "DashboardWindow.xaml", "CableCompareWindow.xaml", "RestorePreviewDialog.xaml" };
@@ -3505,13 +3509,13 @@ internal static class Program
     private static void TestPreInstallVersionSyncedTo120()
     {
         string root = FindRepoRoot();
-        Assert(AppVersionInfo.Current == "1.2.0", $"Expected AppVersionInfo.Current == '1.2.0', got '{AppVersionInfo.Current}'.");
-        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.2.0</Version>", StringComparison.Ordinal),
-            "Directory.Build.props must declare <Version>1.2.0</Version>.");
-        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.2.0\"", StringComparison.Ordinal),
-            "PowerTray.iss must define AppVersion 1.2.0.");
-        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.2.0\"", StringComparison.Ordinal),
-            "Install-PowerTray.ps1 fallback version must be 1.2.0.");
+        Assert(AppVersionInfo.Current == "1.2.1", $"Expected AppVersionInfo.Current == '1.2.1', got '{AppVersionInfo.Current}'.");
+        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.2.1</Version>", StringComparison.Ordinal),
+            "Directory.Build.props must declare <Version>1.2.1</Version>.");
+        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.2.1\"", StringComparison.Ordinal),
+            "PowerTray.iss must define AppVersion 1.2.1.");
+        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.2.1\"", StringComparison.Ordinal),
+            "Install-PowerTray.ps1 fallback version must be 1.2.1.");
     }
 
     private static void TestPreInstallShutdownAndEscapeGuards()
@@ -3519,6 +3523,7 @@ internal static class Program
         string appDir = Path.Combine(FindRepoRoot(), "src", "PowerTray.App");
         string appCs = File.ReadAllText(Path.Combine(appDir, "App.xaml.cs"));
         string ctrlCs = File.ReadAllText(Path.Combine(appDir, "AppController.cs"));
+        string flyoutXaml = File.ReadAllText(Path.Combine(appDir, "QuickFlyoutWindow.xaml"));
         string flyoutCs = File.ReadAllText(Path.Combine(appDir, "QuickFlyoutWindow.xaml.cs"));
 
         Assert(appCs.Contains("_activeShutdownTask", StringComparison.Ordinal) &&
@@ -3527,8 +3532,14 @@ internal static class Program
         Assert(ctrlCs.Contains("_shutdownInFlight", StringComparison.Ordinal) &&
                !ctrlCs.Contains("CachedJournal = _host.Journal.Load();", StringComparison.Ordinal),
             "AppController.cs must guard overlapping Shutdown() and always use UpdateCachedJournal(ReadDetailed()).");
-        Assert(flyoutCs.Contains("BtnChangeProfile.Content = \"Change profile\";", StringComparison.Ordinal),
-            "QuickFlyoutWindow must reset BtnChangeProfile label on Escape.");
+        Assert(!flyoutXaml.Contains("ProfileSelectorPanel", StringComparison.Ordinal) &&
+               !flyoutXaml.Contains("DetailsScroll", StringComparison.Ordinal) &&
+               flyoutXaml.Contains("x:Name=\"FlyoutPowerChart\"", StringComparison.Ordinal) &&
+               flyoutXaml.Contains("x:Name=\"FlyoutCpuChart\"", StringComparison.Ordinal) &&
+               flyoutXaml.Contains("x:Name=\"FlyoutRamChart\"", StringComparison.Ordinal) &&
+               flyoutXaml.Contains("x:Name=\"DisplayHzChipsPanel\"", StringComparison.Ordinal) &&
+               flyoutCs.Contains("ReanchorToTaskbar()", StringComparison.Ordinal),
+            "QuickFlyoutWindow must show dense graphs/modes/controls inline (zero buried accordions) and re-anchor to taskbar edge on resize.");
     }
 
     private static void TestFinalAuditFanButtonAndAutoChipStates()
@@ -3552,12 +3563,12 @@ internal static class Program
     private static void TestFinalAuditReleaseNotesSynced()
     {
         string root = FindRepoRoot();
-        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.2.0]", StringComparison.Ordinal),
-            "CHANGELOG.md must contain [1.2.0] release notes.");
+        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.2.1]", StringComparison.Ordinal),
+            "CHANGELOG.md must contain [1.2.1] release notes.");
         string readme = File.ReadAllText(Path.Combine(root, "README.md"));
-        Assert(readme.Contains("Key Features Built (v1.2.0)", StringComparison.Ordinal) &&
+        Assert(readme.Contains("Key Features Built (v1.2.1)", StringComparison.Ordinal) &&
                readme.Contains("141 automated tests", StringComparison.Ordinal),
-            "README.md must reflect v1.2.0 and 141 automated tests.");
+            "README.md must reflect v1.2.1 and 141 automated tests.");
     }
 
     private static void TestUpdaterSemVerAndAllowlists()

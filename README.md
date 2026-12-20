@@ -51,7 +51,7 @@ High-performance Windows laptops (gaming laptops and mobile workstations with HX
 ## Table of Contents
 
 - [Screenshots & Visual Tour](#screenshots--visual-tour)
-- [Key Features Built (v1.2.0)](#key-features-built-v120)
+- [Key Features Built (v1.2.1)](#key-features-built-v121)
 - [Hardware Safety & Privilege Model](#hardware-safety--privilege-model)
 - [System Architecture](#system-architecture)
 - [Installation Guide](#installation-guide)
@@ -69,7 +69,7 @@ High-performance Windows laptops (gaming laptops and mobile workstations with HX
 
 ## Screenshots & Visual Tour
 
-*Screenshots below were captured from `v1.1.0` on Windows 11 x64 (`RenderMode.SoftwareOnly`, personal paths redacted). `v1.2.0` adds the compact 404 DIP flyout, Windows 11 accent default, WCAG `>= 4.5:1` contrast, keyboard focus rings, live watchdog badges, and the guided A/B/A cable comparison window.*
+*Screenshots below were captured from `v1.1.0` on Windows 11 x64 (`RenderMode.SoftwareOnly`, personal paths redacted). `v1.2.1` ships the dense `456 DIP` single-glance tray dashboard (zero buried accordions), taskbar edge re-anchoring, native Win11 DWM rounded corners, top-header master toggle & version badge, Windows 11 accent default, WCAG `>= 4.5:1` contrast, keyboard focus rings, live watchdog badges, and the guided A/B/A cable comparison window.*
 
 ### System Tray Control Center
 
@@ -139,7 +139,7 @@ High-performance Windows laptops (gaming laptops and mobile workstations with HX
 
 ---
 
-## Key Features Built (v1.2.0)
+## Key Features Built (v1.2.1)
 
 ### 1. macOS Control Center-Style System-Tray Popover
 - Left-click the lightning-bolt tray icon from anywhere to open a compact **macOS Control Center** popover (`438 px`, auto-scrolling on any DPI) with live Power Flow, Battery %, CPU, Memory, Discrete GPU status, Display Hz quick-toggle pills, Thermals, Cooling Fans, and expandable Fan/Battery Care/Backlight drawer.
@@ -252,9 +252,9 @@ flowchart TD
 2. Download **`PowerTray-Setup-<version>-x64.exe`** (self-contained Windows x64 — **no .NET runtime installation needed**; CI currently builds on `.NET 8`, pending migration to `.NET 10` LTS).
 3. *(Optional)* Verify the download integrity against **`SHA256SUMS.txt`**:
    ```powershell
-   Get-FileHash .\PowerTray-Setup-1.2.0-x64.exe -Algorithm SHA256
+   Get-FileHash .\PowerTray-Setup-1.2.1-x64.exe -Algorithm SHA256
    ```
-4. Double-click **`PowerTray-Setup-1.2.0-x64.exe`** and follow the quick wizard:
+4. Double-click **`PowerTray-Setup-1.2.1-x64.exe`** and follow the quick wizard:
    - Installs cleanly into `%LOCALAPPDATA%\Programs\PowerTray\` (no UAC prompt).
    - Creates a **Power Tray for Windows** Start Menu shortcut.
    - Registers in **Windows Settings → Apps → Installed Apps** for clean one-click uninstall.
@@ -322,7 +322,7 @@ All five profiles keep **`MaxProcessorPercent = 100%`** (zero CPU frequency capp
 
 | Command | Description |
 |---|---|
-| `PowerTray.Cli.exe --version` | Print installed version (`1.2.0`). |
+| `PowerTray.Cli.exe --version` | Print installed version (`1.2.1`). |
 | `PowerTray.Cli.exe probe --read-only [--json]` | Full read-only hardware, GPU, battery, display, and power-plan inventory (modifies nothing). |
 | `PowerTray.Cli.exe status [--json]` | Live governor decision, unified power source/battery flow (class vs. flow), RAPL CPU watts, partial CPU+battery estimate (diagnostics only), temps, fans, and D0-only RTX/dGPU VRAM & holder processes. |
 | `PowerTray.Cli.exe capabilities [--json]` | List verified, read-only, opt-in, and safety-disabled capabilities. |
@@ -387,7 +387,7 @@ dotnet publish src/PowerTray.Cli/PowerTray.Cli.csproj -c Release -r win-x64 --se
 
 ## What We've Built vs. Public Roadmap
 
-### Completed & Shipped (`v1.0.0` – `v1.2.0`)
+### Completed & Shipped (`v1.0.0` – `v1.2.1`)
 - [x] Standard-user native Windows 11 tray flyout & 7-tab resizable Analytics Dashboard (live Light/Dark + Accent sync)
 - [x] Zero-dependency `SafeCore` default-deny gate, atomic `RecoveryJournal`, `CrashGuard`, and hardware/BIOS `FingerprintCache`
 - [x] 5 uncapped-clock operating profiles (`Eco`, `Portable`, `Balanced`, `Compute`, `Performance`) with separated AC/DC power slots and `PERFBOOSTPOL` tuning
@@ -416,6 +416,7 @@ dotnet publish src/PowerTray.Cli/PowerTray.Cli.csproj -c Release -r win-x64 --se
 - [x] Single-instance bring-to-front, dynamic right-click tray menu with checkmarks, rolling redacted diagnostic log (`2 MB` cap)
 - [x] Native Inno Setup `.exe` installer, manifest-based PowerShell standard-user installer/uninstaller, GitHub Actions CI + attested tag-based Releases, and **141 automated tests** (+ 9 installer fixture tests)
 - [x] **v1.2.0 — Safety Hardening, Accessibility, Version Badges & In-App Updater:** Dedicated `PowerTray.ThermalWatchdog` thread (`<= 2s` poll cap, firmware-only temp gating), deadlock-free `RecoveryJournal` v2 lock order, shutdown re-entry & `SessionEnding` budget guards, `ResumeAfterCancelledShutdown`, WCAG `>= 4.5:1` contrast with Windows 11 accent default, high-contrast keyboard focus rings, `<RadioButton>` mode selector, live watchdog / external EC Manual badges, `PbPrimaryButton` crash fix, clickable version badges + opt-in SHA-256-verified GitHub Releases updater, and `scripts/Test-StaticSafety.ps1`.
+- [x] **v1.2.1 — Dense Single-Glance Tray Dashboard & Corner/Contrast Polish:** Removed buried accordions in `QuickFlyoutWindow` (`456 DIP` single-glance view), fixed `SizeChanged` taskbar edge re-anchoring (`ReanchorToTaskbar()`), fixed `PbInteractiveTile` dark-mode black text, switched to native Win11 DWM rounded corners/border (`DWMWA_BORDER_COLOR`), and moved the master `Power control` toggle + clickable version badge into the header bar.
 
 ### Planned Next (Roadmap)
 - [ ] **v1.1 — Ultra-Lean Pure Win32 Tray Host:** Replace `UseWindowsForms=true` (`NotifyIcon`/`ContextMenuStrip`) with a pure Win32 `Shell_NotifyIconW` + native WPF menu to cut steady-state tray memory by another ~20–30 MB.

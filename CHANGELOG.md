@@ -3,6 +3,15 @@
 All notable changes to **Power Tray for Windows** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.2.1] — 2026-12-20
+
+### Fixed & Improved (Tray Dashboard UX Polish)
+- **Dense Single-Glance Tray Dashboard (`QuickFlyoutWindow`):** Removed the buried `Change profile` and `More details` accordions so Power Flow + sparkline, CPU & Memory sparklines, 2×2 clickable glance tiles (`GPU`, `Display`, `Thermals`, `Fans`), the 5-mode `<RadioButton>` bar + `Adaptive` toggle, inline refresh-rate pills + `Auto-Hz`, expected-adapter dropdown, and `Fans & Hardware` controls (or a one-click `Enable…` shortcut straight to Settings) are all visible immediately at one glance (`456 DIP` wide).
+- **Floating-Window Taskbar Anchor Fix:** Replaced `ClampToWorkArea` on `SizeChanged` with `ReanchorToTaskbar()`, detecting bottom/top/left/right taskbar edges and re-anchoring on every grow and shrink so opening/closing `Why?` or the recovery banner never leaves the tray floating mid-screen.
+- **Dark-Mode Glance Tile Contrast Fix:** Added explicit `FontFamily="{StaticResource PbFont}"` and `Foreground="{DynamicResource PbTextPrimary}"` to `PbInteractiveTile` in `App.xaml` (fixing WPF's default black `Button` text bleeding onto dark tiles) plus a regression assertion.
+- **Smooth Native Windows 11 Rounded Corners:** Added `DWMWA_BORDER_COLOR` (`34`) for flyout chrome in `Win32ThemeDetector`, removed the conflicting `14 px` XAML outer border against Windows 11's native `8 px` `DWMWCP_ROUND` clip, and applied chrome inside `SourceInitialized` before the first frame renders.
+- **Cleaner Header & Footer:** Moved the master `Power control` toggle (`Level1Toggle`) and clickable version badge (`v1.2.1` / `↑ vX.Y.Z`) into the top header bar, tucked `Auto-Hz` onto the `Refresh rate` row, and tightened the footer to a single row (`Dashboard | Cables… | Restore…`).
+
 ## [1.2.0] — 2026-12-20
 
 ### Fixed (Audit IDs 1–7, CTO/CDO & Pre-Install Audits)
