@@ -20,12 +20,14 @@ public partial class App : System.Windows.Application
     private Forms.NotifyIcon? _trayIcon;
     private Forms.ContextMenuStrip? _trayMenu;
     private Forms.ToolStripMenuItem? _menuStatusHeader;
+    private Forms.ToolStripMenuItem? _menuReturnToAuto;
     private Forms.ToolStripMenuItem? _menuAdaptive;
+    private Forms.ToolStripMenuItem? _menuProfileSubmenu;
     private Forms.ToolStripMenuItem? _menuPowerControl;
     private readonly Dictionary<ProfileId, Forms.ToolStripMenuItem> _menuProfiles = new();
 
     private System.Drawing.Icon? _currentTrayIconHandle;
-    private (bool IsTaskbarDark, bool Level1, bool Constrained)? _lastTrayIconKey;
+    private (bool IsTaskbarDark, bool Level1, bool Constrained, bool RecoveryWarning)? _lastTrayIconKey;
     private string? _lastTrayTooltip;
     private QuickFlyoutWindow? _flyout;
     private DashboardWindow? _dashboard;
@@ -167,17 +169,23 @@ public partial class App : System.Windows.Application
 
         _menuStatusHeader = new Forms.ToolStripMenuItem($"Power Tray v{AppVersionInfo.Current}") { Enabled = false };
         menu.Items.Add(_menuStatusHeader);
+
+        _menuReturnToAuto = new Forms.ToolStripMenuItem("Return to Auto", null, (_, _) => _controller?.SetOemFanAuto())
+        {
+            Visible = false,
+            Font = new System.Drawing.Font(menu.Font, System.Drawing.FontStyle.Bold),
+        };
+        menu.Items.Add(_menuReturnToAuto);
         menu.Items.Add(new Forms.ToolStripSeparator());
 
-        var openQuick = new Forms.ToolStripMenuItem("Open Quick Panel", null, (_, _) => Dispatcher.Invoke(ShowQuickFlyout))
+        var openQuick = new Forms.ToolStripMenuItem("Open panel", null, (_, _) => Dispatcher.Invoke(ShowQuickFlyout))
         {
             Font = new System.Drawing.Font(menu.Font, System.Drawing.FontStyle.Bold),
         };
         menu.Items.Add(openQuick);
-        menu.Items.Add(new Forms.ToolStripMenuItem("Open Analytics & Settings", null, (_, _) => Dispatcher.Invoke(ShowDashboard)));
         menu.Items.Add(new Forms.ToolStripSeparator());
 
-        _menuAdaptive = new Forms.ToolStripMenuItem("Adaptive Mode", null, (_, _) =>
+        _menuAdaptive = new Forms.ToolStripMenuItem("Adaptive", null, (_, _) =>
         {
             if (_controller is null) return;
             bool turnOn = !_controller.Config.AdaptiveEnabled;
@@ -188,25 +196,27 @@ public partial class App : System.Windows.Application
             _controller.SetAdaptiveEnabled(turnOn);
         });
         menu.Items.Add(_menuAdaptive);
-        menu.Items.Add(new Forms.ToolStripSeparator());
 
-        AddProfileMenuItem(menu, ProfileId.Eco, "Eco Mode");
-        AddProfileMenuItem(menu, ProfileId.Portable, "Portable Mode (100W USB-C)");
-        AddProfileMenuItem(menu, ProfileId.Balanced, "Balanced Mode");
-        AddProfileMenuItem(menu, ProfileId.Compute, "Compute Mode (Local AI)");
-        AddProfileMenuItem(menu, ProfileId.Performance, "Performance Mode");
+        _menuProfileSubmenu = new Forms.ToolStripMenuItem("Profile");
+        AddProfileMenuItem(_menuProfileSubmenu, ProfileId.Eco, "Eco");
+        AddProfileMenuItem(_menuProfileSubmenu, ProfileId.Portable, "Portable");
+        AddProfileMenuItem(_menuProfileSubmenu, ProfileId.Balanced, "Balanced");
+        AddProfileMenuItem(_menuProfileSubmenu, ProfileId.Compute, "Compute");
+        AddProfileMenuItem(_menuProfileSubmenu, ProfileId.Performance, "Performance");
+        menu.Items.Add(_menuProfileSubmenu);
 
-        menu.Items.Add(new Forms.ToolStripSeparator());
-        _menuPowerControl = new Forms.ToolStripMenuItem("Power Control Active", null, (_, _) =>
+        _menuPowerControl = new Forms.ToolStripMenuItem("Power control", null, (_, _) =>
         {
             if (_controller is null) return;
             bool isCurrentlyOn = _controller.Config.AccessLevel == AccessLevel.Level1WindowsSafe;
             _controller.SetAccessLevel(isCurrentlyOn ? AccessLevel.Level0Monitoring : AccessLevel.Level1WindowsSafe);
         });
         menu.Items.Add(_menuPowerControl);
-        menu.Items.Add(new Forms.ToolStripMenuItem("Restore OEM Settings", null, (_, _) => _controller?.RestoreOemSettings()));
         menu.Items.Add(new Forms.ToolStripSeparator());
-        menu.Items.Add(new Forms.ToolStripMenuItem("Exit Power Tray", null, (_, _) => Dispatcher.Invoke(ExitApplication)));
+        menu.Items.Add(new Forms.ToolStripMenuItem("Dashboard", null, (_, _) => Dispatcher.Invoke(ShowDashboard)));
+        menu.Items.Add(new Forms.ToolStripMenuItem("Restore changes…", null, (_, _) => Dispatcher.Invoke(PromptRestoreChanges)));
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        menu.Items.Add(new Forms.ToolStripMenuItem("Exit", null, (_, _) => Dispatcher.Invoke(ExitApplication)));
 
         menu.Opening += (_, _) => RefreshTrayMenuState();
         _trayMenu = menu;
@@ -227,71 +237,66 @@ public partial class App : System.Windows.Application
         };
     }
 
-    private void AddProfileMenuItem(Forms.ContextMenuStrip menu, ProfileId id, string label)
+    private void AddProfileMenuItem(Forms.ToolStripMenuItem parent, ProfileId id, string label)
     {
         var item = new Forms.ToolStripMenuItem(label, null, (_, _) => _controller?.SelectProfile(id));
         _menuProfiles[id] = item;
-        menu.Items.Add(item);
+        parent.DropDownItems.Add(item);
+    }
+
+    internal void PromptRestoreChanges()
+    {
+        if (_controller is null) return;
+        IReadOnlyList<string> recorded = _controller.GetRecordedChangeDescriptions();
+        var dlg = new RestorePreviewDialog(
+            recorded,
+            _controller.CachedJournalStatus,
+            _controller.FanStatus.NeedsSupervision);
+        dlg.ShowDialog();
+        if (dlg.Confirmed)
+        {
+            _controller.RestoreOemSettings();
+        }
     }
 
     private void RefreshTrayMenuState()
     {
         if (_controller is null) return;
 
-        AppConfig cfg = _controller.Config;
-        TelemetrySnapshot snap = _controller.Snapshot;
-        GovernorDecision dec = _controller.Decision;
-        bool level1 = cfg.AccessLevel == AccessLevel.Level1WindowsSafe;
+        // Zero I/O in Opening callback: read immutable cached view state only!
+        TrayViewState state = _controller.BuildTrayViewState();
 
         if (_menuStatusHeader is not null)
         {
-            var parts = new List<string>();
-            if (snap.Thermal.EcChargerWatts.IsAvailable)
-            {
-                parts.Add(snap.Thermal.EcChargerKind == "usb-c"
-                    ? $"{snap.Thermal.EcChargerWatts.Value}W USB-C"
-                    : $"{snap.Thermal.EcChargerWatts.Value}W AC");
-            }
-            else if (snap.Battery.IsOnAcPower.IsAvailable)
-            {
-                parts.Add(snap.Battery.IsOnAcPower.Value ? "AC" : "Battery");
-            }
+            _menuStatusHeader.Text = state.TrayMenuHeader;
+        }
 
-            if (snap.Battery.ChargePercent.IsAvailable)
-            {
-                parts.Add($"{snap.Battery.ChargePercent.Value}%");
-            }
-            if (snap.Battery.SignedRateMw.IsAvailable)
-            {
-                double w = snap.Battery.SignedRateMw.Value / 1000.0;
-                parts.Add(Math.Abs(w) < 0.05 ? "0.0W" : w > 0 ? $"+{w:F1}W" : $"{w:F1}W");
-            }
-            if (snap.CpuPower.PackageWatts.IsAvailable)
-            {
-                parts.Add($"CPU {snap.CpuPower.PackageWatts.Value:F0}W");
-            }
-
-            _menuStatusHeader.Text = parts.Count > 0
-                ? string.Join(" • ", parts)
-                : $"Power Tray v{AppVersionInfo.Current}";
+        if (_menuReturnToAuto is not null)
+        {
+            _menuReturnToAuto.Visible = state.ShowDirectReturnToAuto || state.RecoveryBannerIsFanRetry;
+            _menuReturnToAuto.Text = state.RecoveryBannerIsFanRetry ? "Retry Fan Auto" : "Return to Auto";
         }
 
         if (_menuAdaptive is not null)
         {
-            _menuAdaptive.Checked = level1 && cfg.AdaptiveEnabled;
+            _menuAdaptive.Checked = state.IsAdaptiveEnabled;
         }
 
         if (_menuPowerControl is not null)
         {
-            _menuPowerControl.Checked = level1;
-            _menuPowerControl.Text = level1 ? "Power Control (Active)" : "Power Control (Paused — Monitoring)";
+            _menuPowerControl.Checked = state.IsLevel1Active;
+            _menuPowerControl.Text = state.IsLevel1Active ? "Power control (On)" : "Power control (Monitoring only)";
         }
 
-        ProfileId active = cfg.ManualPinnedProfile ?? dec.TargetProfile;
-        foreach (var kv in _menuProfiles)
+        foreach (TrayProfileItemState p in state.ProfileItems)
         {
-            kv.Value.Checked = level1 && kv.Key == active;
-            kv.Value.Enabled = level1;
+            if (_menuProfiles.TryGetValue(p.Id, out Forms.ToolStripMenuItem? item))
+            {
+                item.Text = p.Label;
+                item.Checked = p.IsChecked;
+                item.Enabled = p.IsEnabled;
+                item.ToolTipText = p.DisabledReason ?? string.Empty;
+            }
         }
     }
 
@@ -364,12 +369,12 @@ public partial class App : System.Windows.Application
         if (_controller is null) return;
         if (_flyout is null)
         {
-            _flyout = new QuickFlyoutWindow(_controller, ShowDashboard, UpdateUiVisibility);
+            _flyout = new QuickFlyoutWindow(_controller, ShowDashboard, UpdateUiVisibility, PromptRestoreChanges);
         }
         _flyout.RefreshView();
         _flyout.Show();
-        // Position AFTER Show() so ActualHeight is measured on first launch (prevents off-screen rendering).
-        _flyout.PositionBottomRight();
+        // Anchor to invocation monitor's working area using DPI-aware conversion (supports negative coords!).
+        _flyout.PositionNearInvocationPoint(Forms.Control.MousePosition);
         _flyout.Activate();
         ThemeManager.ApplyWindowChrome(_flyout, isFlyout: true);
         UpdateUiVisibility();
@@ -447,9 +452,8 @@ public partial class App : System.Windows.Application
     {
         if (_trayIcon is null || _controller is null) return;
 
-        bool level1 = _controller.Config.AccessLevel == AccessLevel.Level1WindowsSafe;
-        bool constrained = _controller.Decision.State == GovernorState.PowerConstrained;
-        var iconKey = (ThemeManager.Current.IsTaskbarDark, level1, constrained);
+        TrayViewState view = _controller.BuildTrayViewState();
+        var iconKey = (ThemeManager.Current.IsTaskbarDark, view.IsLevel1Active, view.ShowConstrainedBadgeOnIcon, view.ShowWarningBadgeOnIcon);
 
         // Memoize tray HICON so steady-state polling causes ZERO GDI+ allocations and zero Explorer IPC.
         if (_lastTrayIconKey != iconKey)
@@ -457,22 +461,16 @@ public partial class App : System.Windows.Application
             var oldIcon = _currentTrayIconHandle;
             _currentTrayIconHandle = TrayIconGenerator.CreateIcon(
                 iconKey.IsTaskbarDark,
-                iconKey.level1,
-                iconKey.constrained,
-                ThemeManager.AccentDrawingColor);
+                iconKey.IsLevel1Active,
+                iconKey.ShowConstrainedBadgeOnIcon,
+                ThemeManager.AccentDrawingColor,
+                iconKey.ShowWarningBadgeOnIcon);
             _trayIcon.Icon = _currentTrayIconHandle;
             oldIcon?.Dispose();
             _lastTrayIconKey = iconKey;
         }
 
-        string bat = _controller.Snapshot.Battery.ChargePercent.IsAvailable
-            ? $"{_controller.Snapshot.Battery.ChargePercent.Value}%"
-            : "?";
-        string mode = level1 ? _controller.Decision.TargetProfile.ToString() : "Read-only";
-        string tip = $"Power Tray • {mode} • {bat}";
-        // NotifyIcon tooltip hard limit is 63 chars on Windows.
-        if (tip.Length > 63) tip = tip[..63];
-
+        string tip = view.TrayTooltipText;
         if (!string.Equals(tip, _lastTrayTooltip, StringComparison.Ordinal))
         {
             _trayIcon.Text = tip;

@@ -170,78 +170,46 @@ public partial class DashboardWindow : Window
         Brush primary = (Brush)FindResource("PbTextPrimary");
         Brush secondary = (Brush)FindResource("PbTextSecondary");
 
+        PowerPresentation pp = _controller.GetPowerPresentation();
         BatterySnapshot bat = snap.Battery;
         CpuPowerSnapshot cpuPwr = snap.CpuPower;
         ThermalFanSnapshot th = snap.Thermal;
         double? cpuPkgW = cpuPwr.PackageWatts.IsAvailable ? cpuPwr.PackageWatts.Value : null;
-        double? signedBatW = bat.SignedRateMw.IsAvailable ? bat.SignedRateMw.Value / 1000.0 : null;
-        double? minChargerW = CpuPowerSnapshot.ComputeVerifiedMinChargerDrawWatts(
-            cpuPkgW,
-            signedBatW,
-            bat.IsOnAcPower.IsAvailable ? bat.IsOnAcPower.Value : null);
-        OvBatPctBadge.Text = bat.ChargePercent.IsAvailable ? $" • {bat.ChargePercent.Value}%" : "";
+        OvBatPctBadge.Text = pp.BatteryPercent.HasValue ? $" • {pp.BatteryPercent.Value}%" : "";
 
-        bool pendingLimitedAcSignCheck =
-            bat.IsOnAcPower is { IsAvailable: true, Value: true } &&
-            !bat.HasCapacityTrend &&
-            th.EcChargerWatts is { IsAvailable: true, Value: <= 65 } &&
-            bat.SignedRateMw is { IsAvailable: true, Value: > 10_000 };
+        OvPowerWatts.Text = pp.BatteryRateText == "—" ? pp.BatteryLabel : pp.BatteryRateText;
+        OvPowerExplain.Text = $"{pp.SourceHeadline} • {pp.SourceDetail}" +
+            (pp.IsMismatchInformational ? $" — {pp.RecommendedNextStep}" : "");
 
-        if (pendingLimitedAcSignCheck)
+        if (pp.IsStale || pp.FlowDirection == BatteryFlowDirection.Unavailable)
+        {
+            OvPowerArrow.Text = "●";
+            OvPowerArrow.Foreground = secondary;
+            OvPowerWatts.Foreground = secondary;
+        }
+        else if (pp.FlowDirection == BatteryFlowDirection.Uncertain)
         {
             OvPowerArrow.Text = "●";
             OvPowerArrow.Foreground = amber;
-            OvPowerWatts.Text = "Verifying...";
-            OvPowerWatts.Foreground = primary;
-            OvPowerExplain.Text = "Confirming physical battery flow direction on limited USB-C adapter (3s)...";
+            OvPowerWatts.Foreground = amber;
         }
-        else if (bat.SignedRateMw.IsAvailable)
+        else if (pp.FlowDirection == BatteryFlowDirection.Discharging)
         {
-            double w = bat.SignedRateMw.Value / 1000.0;
-            if (w > 0.05)
-            {
-                OvPowerArrow.Text = "▲";
-                OvPowerArrow.Foreground = green;
-                OvPowerWatts.Text = $"+{w:F1} W";
-                OvPowerWatts.Foreground = green;
-                OvPowerExplain.Text = minChargerW.HasValue
-                    ? $"Charging • CPU {cpuPkgW!.Value:F1} W → Charger ≥ {minChargerW.Value:F1} W (+ display/board)"
-                    : "Positively charging battery.";
-            }
-            else if (w < -0.05)
-            {
-                OvPowerArrow.Text = "▼";
-                OvPowerArrow.Foreground = red;
-                OvPowerWatts.Text = $"{w:F1} W";
-                OvPowerWatts.Foreground = red;
-                OvPowerExplain.Text = bat.IsOnAcPower.IsAvailable && bat.IsOnAcPower.Value
-                    ? (cpuPkgW.HasValue
-                        ? $"Discharging on AC • CPU {cpuPkgW.Value:F1} W (charger not covering load)"
-                        : "Discharging while plugged in — load exceeds charger delivery.")
-                    : (cpuPkgW.HasValue
-                        ? $"Battery draw • CPU Package {cpuPkgW.Value:F1} W"
-                        : "Running on battery — total system power draw.");
-            }
-            else
-            {
-                OvPowerArrow.Text = "●";
-                OvPowerArrow.Foreground = green;
-                OvPowerWatts.Text = "0.0 W";
-                OvPowerWatts.Foreground = primary;
-                OvPowerExplain.Text = bat.IsOnAcPower.IsAvailable && bat.IsOnAcPower.Value
-                    ? (minChargerW.HasValue
-                        ? $"AC at charge limit • CPU {cpuPkgW!.Value:F1} W → Charger ≥ {minChargerW.Value:F1} W (+ display/board)"
-                        : "Running on AC power — battery full or held at limit.")
-                    : "Battery flow idle.";
-            }
+            OvPowerArrow.Text = "▼";
+            OvPowerArrow.Foreground = red;
+            OvPowerWatts.Foreground = red;
+        }
+        else if (pp.FlowDirection is BatteryFlowDirection.Charging or BatteryFlowDirection.AtChargeLimit)
+        {
+            OvPowerArrow.Text = "▲";
+            OvPowerArrow.Foreground = green;
+            OvPowerWatts.Foreground = green;
         }
         else
         {
             OvPowerArrow.Text = "●";
-            OvPowerArrow.Foreground = secondary;
-            OvPowerWatts.Text = bat.IsOnAcPower.IsAvailable && bat.IsOnAcPower.Value ? "AC Online" : "Battery";
+            OvPowerArrow.Foreground = green;
             OvPowerWatts.Foreground = primary;
-            OvPowerExplain.Text = "Battery rate sensor currently unavailable.";
         }
 
         var (avgW, minW, maxW, _) = _controller.History.GetSummary();
@@ -605,7 +573,7 @@ public partial class DashboardWindow : Window
                 : null;
             BatCareStatusText.Text = cap.HasValue
                 ? (cap.Value == 100 ? "Limit: Off (100%)" : $"Limit: {cap.Value}%")
-                : "EC: Reading...";
+                : "Unavailable";
             BatCareHintText.Text = oemReady
                 ? "Caps charging at the firmware level (50–99%) to slow battery wear while plugged in. 100% disables the limit."
                 : "Read-only preview. Enable opt-in Razer Blade 16 HID controls (and Power Control) in Settings to adjust the charge cap.";
@@ -652,8 +620,8 @@ public partial class DashboardWindow : Window
 
         var journal = _controller.CachedJournal;
         JournalSummaryText.Text =
-            $"Original Windows power plan: {journal.OriginalActiveSchemeName ?? "None (untouched)"}\n" +
-            $"Recorded reversible changes: {journal.HasAnyRecordedChanges} • Pending transaction: {journal.HasPendingTransaction}";
+            $"Journal read status: {_controller.CachedJournalStatus} • Original Windows power plan: {journal.OriginalActiveSchemeName ?? "None (untouched)"}\n" +
+            $"Recorded changes: {journal.HasAnyRecordedChanges} • Pending: {journal.HasPendingTransaction} • Manual fan obligation: {journal.HasFanSafetyObligation} • Legacy ambiguous: {journal.HasLegacyAmbiguousPending}";
         AuditLogText.Text = string.Join("\n", _controller.Host.SafeCore.GetRecentAuditEntries(20));
     }
 
@@ -906,33 +874,17 @@ public partial class DashboardWindow : Window
 
     private void BuildBatteryDetailsPanel(BatterySnapshot b, CpuPowerSnapshot cpuPwr, ThermalFanSnapshot th)
     {
+        PowerPresentation pp = _controller.GetPowerPresentation();
         BatteryDetailsPanel.Children.Clear();
-        AddKvRow(BatteryDetailsPanel, "Charge", b.ChargePercent.IsAvailable ? $"{b.ChargePercent.Value}%" : "Unknown");
-        string srcLabel = b.IsOnAcPower.IsAvailable
-            ? (b.IsOnAcPower.Value
-                ? (th.EcChargerWatts.IsAvailable ? $"AC Online ({th.EcChargerKind} {th.EcChargerWatts.Value} W negotiated)" : "AC Online")
-                : "Battery")
-            : "Unknown";
-        AddKvRow(BatteryDetailsPanel, "Power source", srcLabel);
-        AddKvRow(BatteryDetailsPanel, "Battery flow rate", FormatRateShort(b));
-        if (cpuPwr.PackageWatts.IsAvailable)
+        AddKvRow(BatteryDetailsPanel, "Charge", pp.BatteryPercent.HasValue ? $"{pp.BatteryPercent.Value}%" : "Unknown");
+        AddKvRow(BatteryDetailsPanel, "Power source", $"{pp.SourceHeadline} — {pp.SourceDetail}");
+        AddKvRow(BatteryDetailsPanel, "Battery net flow", pp.BatteryRateText == "—" ? pp.BatteryLabel : $"{pp.BatteryRateText} ({pp.BatteryLabel})");
+        AddKvRow(BatteryDetailsPanel, "Expected adapter (hint)", PowerPresentationBuilder.FormatExpectedAdapterLabel(pp.ExpectedAdapter));
+        foreach (PowerEvidenceRow row in pp.EvidenceRows.Where(r => r.Label is "Active PD contract (V × A)" or "Measured wall input" or "EC charger class (0x078c)" or "Partial estimate from CPU and battery"))
         {
-            string cpuDetail = $"{cpuPwr.PackageWatts.Value:F1} W" +
-                (cpuPwr.CoresWatts.IsAvailable ? $" (Cores {cpuPwr.CoresWatts.Value:F1} W, iGPU {(cpuPwr.IntegratedGpuWatts.IsAvailable ? cpuPwr.IntegratedGpuWatts.Value.ToString("F1") : "?")} W)" : "");
-            AddKvRow(BatteryDetailsPanel, "Measured CPU package power", cpuDetail);
-
-            double? batW = b.SignedRateMw.IsAvailable ? b.SignedRateMw.Value / 1000.0 : null;
-            double? minIn = CpuPowerSnapshot.ComputeVerifiedMinChargerDrawWatts(
-                cpuPwr.PackageWatts.Value, batW, b.IsOnAcPower.IsAvailable ? b.IsOnAcPower.Value : null);
-            if (minIn.HasValue)
-            {
-                AddKvRow(BatteryDetailsPanel, "Verified min charger draw", $"≥ {minIn.Value:F1} W (CPU + battery charge; actual wall draw also includes display & board)");
-            }
-            else if (b.IsOnAcPower.IsAvailable && b.IsOnAcPower.Value && batW is < -0.5)
-            {
-                AddKvRow(BatteryDetailsPanel, "Charger delivery status", "Charger not covering full load — battery is actively discharging");
-            }
+            AddKvRow(BatteryDetailsPanel, row.Label, $"{row.Value} — {row.Detail}");
         }
+        AddKvRow(BatteryDetailsPanel, "Next step", pp.RecommendedNextStep);
         AddKvRow(BatteryDetailsPanel, "Voltage", b.VoltageMv.IsAvailable ? $"{b.VoltageMv.Value / 1000.0:F2} V ({b.VoltageMv.Value} mV)" : "Unknown");
         AddKvRow(BatteryDetailsPanel, "Current / Full / Design", $"{(b.CurrentCapacityMwh.IsAvailable ? b.CurrentCapacityMwh.Value.ToString() : "?")} / {(b.FullChargeCapacityMwh.IsAvailable ? b.FullChargeCapacityMwh.Value.ToString() : "?")} / {(b.DesignCapacityMwh.IsAvailable ? b.DesignCapacityMwh.Value.ToString() : "?")} mWh");
         AddKvRow(BatteryDetailsPanel, "Estimated battery health", b.HealthPercent.IsAvailable ? $"{b.HealthPercent.Value:F1}% (battery-reported estimate)" : "Unknown");
@@ -1018,7 +970,7 @@ public partial class DashboardWindow : Window
             return b.IsOnAcPower.IsAvailable && b.IsOnAcPower.Value ? "AC online (rate unknown)" : "Unknown";
         }
         double w = b.SignedRateMw.Value / 1000.0;
-        if (Math.Abs(w) < 0.05) return "0.0 W (idle / held at limit)";
+        if (Math.Abs(w) < 0.05) return "0.0 W (no net change)";
         return w > 0 ? $"▲ +{w:F1} W charging" : $"▼ {w:F1} W discharging";
     }
 
@@ -1108,27 +1060,26 @@ public partial class DashboardWindow : Window
         }
     }
 
+    // Preview-only slider: ZERO HID writes until Apply is clicked!
     private void OnDashFanSliderValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_updatingUi || DashFanSliderValueText is null) return;
         int rpm = (int)(Math.Round(e.NewValue / 100.0) * 100);
-        DashFanSliderValueText.Text = $"{rpm:N0} RPM";
+        DashFanSliderValueText.Text = $"{rpm:N0} RPM (preview)";
+        _isDraggingDashFanSlider = true;
     }
 
-    private void OnDashFanDragStarted(object sender, DragStartedEventArgs e) => _isDraggingDashFanSlider = true;
-    private void OnDashFanDragCompleted(object sender, DragCompletedEventArgs e) { _isDraggingDashFanSlider = false; CommitDashFanSlider(); }
-    private void OnDashFanMouseUp(object sender, MouseButtonEventArgs e) { if (!_isDraggingDashFanSlider && !_updatingUi) CommitDashFanSlider(); }
-    private void OnDashFanKeyUp(object sender, System.Windows.Input.KeyEventArgs e)
-    {
-        if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End or Key.PageUp or Key.PageDown)
-        {
-            CommitDashFanSlider();
-        }
-    }
-    private void CommitDashFanSlider()
+    private void OnDashApplyFanRpmClick(object sender, RoutedEventArgs e)
     {
         int rpm = Math.Clamp((int)(Math.Round(DashFanSlider.Value / 100.0) * 100), RazerEcProtocol.Blade16MinManualRpm, RazerEcProtocol.Blade16MaxManualRpm);
+        _isDraggingDashFanSlider = false;
         _controller.SetOemFanManualRpm(rpm);
+    }
+
+    private void OnOpenCableCompareClick(object sender, RoutedEventArgs e)
+    {
+        var win = new CableCompareWindow(_controller) { Owner = this };
+        win.Show();
     }
 
     private void OnDashOemPresetClick(object sender, RoutedEventArgs e)
@@ -1203,7 +1154,21 @@ public partial class DashboardWindow : Window
     private void OnOpenWinGraphicsClick(object sender, RoutedEventArgs e) => _controller.OpenWindowsGraphicsSettings();
     private void OnOptimizeEverydayGpuClick(object sender, RoutedEventArgs e) => _controller.OptimizeEverydayGpuApps();
     private void OnApproveFpClick(object sender, RoutedEventArgs e) => _controller.ApproveCurrentFingerprint();
-    private void OnRestoreClick(object sender, RoutedEventArgs e) => _controller.RestoreOemSettings();
+    private void OnRestoreClick(object sender, RoutedEventArgs e)
+    {
+        var dlg = new RestorePreviewDialog(
+            _controller.GetRecordedChangeDescriptions(),
+            _controller.CachedJournalStatus,
+            _controller.FanStatus.NeedsSupervision)
+        {
+            Owner = this,
+        };
+        dlg.ShowDialog();
+        if (dlg.Confirmed)
+        {
+            _controller.RestoreOemSettings();
+        }
+    }
     private void OnOpenLogsFolderClick(object sender, RoutedEventArgs e) => _controller.OpenLogsFolder();
     private void OnCheckReleasesClick(object sender, RoutedEventArgs e) => _controller.OpenReleasesPage();
     private void OnExportDiagnosticsClick(object sender, RoutedEventArgs e) => _controller.ExportRedactedDiagnosticsToFile();

@@ -168,6 +168,9 @@ internal static class Program
         Run("[Slice D] PowerClassMismatchTracker requires >=15s and >=3 distinct fresh observations", TestSliceDSustainedMismatchTracker);
         Run("[Slice D] CableComparisonSession A/B/A 60/100/60, 60/60/60, meter discrepancy, duplicate timestamps & redaction", TestSliceDCableComparisonSession);
 
+        // 18. Slice E — Shared Tray View State Tests
+        Run("[Slice E] TrayViewStateBuilder handles monitoring, mismatch, battery, drain, recovery precedence & 63-char tooltip", TestSliceETrayViewState);
+
         Console.WriteLine(new string('-', 64));
         Console.WriteLine($"TOTAL: {_passed} passed, {_failed} failed");
         return _failed == 0 ? 0 : 1;
@@ -2966,6 +2969,39 @@ internal static class Program
         s3.RecordSample(new(t0, 1, "usb-c", 60, 0x03, 10, true, 50, 80, "Portable", false, true), t0);
         s3.RecordSample(new(t0.AddSeconds(2), 2, "usb-c", 60, 0x03, 10, true, 50, 80, "Portable", false, true), t0.AddSeconds(2)); // gen changed!
         Assert(s3.BuildReport().IsInconclusive && s3.BuildReport().RunA1.Interrupted, "Source change mid-run must mark interrupted & inconclusive.");
+    }
+
+    private static void TestSliceETrayViewState()
+    {
+        DateTimeOffset t0 = new(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        var snap = MakeSnapshot(t0, true, 12000) with
+        {
+            Battery = MakeSnapshot(t0, true, 12000).Battery with { HasCapacityTrend = true },
+            ThermalOverride = ThermalFanSnapshot.Empty() with { EcChargerKind = "usb-c", EcChargerWatts = Measurement<int>.Ok(60, "EC", MeasurementQuality.FirmwareReported, "W", t0), EcChargerRawCode = 0x03 },
+        };
+        var cfg = new AppConfig { AccessLevel = AccessLevel.Level1WindowsSafe, AdaptiveEnabled = true, DeclaredExternalAdapter = UserDeclaredAdapter.UsbPd100W };
+        var dec = new GovernorDecision(t0, GovernorState.Portable, ProfileId.Portable, ProfileCatalog.Get(ProfileId.Portable), PowerSourceKind.UsbPdLimited, 0, false, "Portable active", Array.Empty<string>(), Array.Empty<string>());
+        var pp = PowerPresentationBuilder.Build(snap, cfg, dec, t0);
+        var fanOk = new FanSummaryForView(false, false, false, true, false, null, null, 2000, 1800, "Fans Auto confirmed", null, null, null, null);
+
+        var normal = TrayViewStateBuilder.Build(snap, cfg, dec, pp, fanOk, JournalReadStatus.Valid, 1, false, false, true);
+        Assert(!normal.ShowRecoveryBanner && normal.TrayTooltipText.Length <= TrayViewStateBuilder.NotifyIconTooltipMaxChars, "Normal tooltip must fit 63 chars.");
+        Assert(normal.ProfileItems.All(i => !i.Label.Contains("100W USB-C", StringComparison.OrdinalIgnoreCase)), "Profile submenu labels must NOT say 100W USB-C.");
+        Assert(normal.CompactGpuLabel == "GPU asleep" && normal.CompactFanLabel == "Fans Auto confirmed", "Compact status labels mismatch.");
+
+        var fanFail = fanOk with { NeedsSupervision = true, NeedsRecoveryAction = true, IsAutoConfirmed = false, BadgeText = "Fan Auto unconfirmed — Retry" };
+        var rec = TrayViewStateBuilder.Build(snap, cfg, dec, pp, fanFail, JournalReadStatus.Valid, 1, true, false, true);
+        Assert(rec.ShowRecoveryBanner && rec.RecoveryBannerIsFanRetry && rec.ShowWarningBadgeOnIcon, "Fan recovery must win over normal status and show warning badge.");
+        Assert(rec.TrayTooltipText.Contains("unconfirmed", StringComparison.OrdinalIgnoreCase), "Recovery warning must win tooltip.");
+        Assert(rec.ShowDirectReturnToAuto, "Direct Return to Auto must be visible when fan recovery is active.");
+
+        var monCfg = new AppConfig { AccessLevel = AccessLevel.Level0Monitoring };
+        var monDec = dec with { State = GovernorState.ReadOnly };
+        var mon = TrayViewStateBuilder.Build(snap, monCfg, monDec, pp, fanOk, JournalReadStatus.Missing, 0, false, false, false);
+        Assert(mon.PolicyModeLabel == "Monitoring only" && mon.ProfileItems.All(i => !i.IsEnabled), "Monitoring mode must label itself and disable profile items.");
+
+        var corrupt = TrayViewStateBuilder.Build(snap, cfg, dec, pp, fanOk, JournalReadStatus.Corrupt, 0, false, false, false);
+        Assert(corrupt.ShowRecoveryBanner && corrupt.ShowWarningBadgeOnIcon && corrupt.ProfileItems.All(i => !i.IsEnabled), "Corrupt journal must show recovery banner and block profile switching.");
     }
 
     private static void AssertThrows<TException>(Action action) where TException : Exception

@@ -39,7 +39,8 @@ internal static class TrayIconGenerator
         bool isTaskbarDark,
         bool isLevel1Active,
         bool isConstrained,
-        Color accentColor)
+        Color accentColor,
+        bool isRecoveryWarning = false)
     {
         const int size = 32;
         using var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb);
@@ -87,7 +88,14 @@ internal static class TrayIconGenerator
                 g.FillPolygon(brush, pts);
             }
 
-            if (isConstrained)
+            if (isRecoveryWarning)
+            {
+                using var errBrush = new SolidBrush(Color.FromArgb(229, 72, 77));
+                using var ringPen = new Pen(isTaskbarDark ? Color.FromArgb(28, 28, 28) : Color.White, 1.5f);
+                g.FillEllipse(errBrush, 19, 19, 11, 11);
+                g.DrawEllipse(ringPen, 19, 19, 11, 11);
+            }
+            else if (isConstrained)
             {
                 using var warnBrush = new SolidBrush(Color.FromArgb(245, 166, 35));
                 using var ringPen = new Pen(isTaskbarDark ? Color.FromArgb(28, 28, 28) : Color.White, 1.5f);

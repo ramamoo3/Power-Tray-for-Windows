@@ -1,0 +1,90 @@
+<Window x:Class="PowerTray.App.CableCompareWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Compare Cables (Read-Only A/B/A Check)"
+        Width="520"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="CanResizeWithGrip"
+        Background="{DynamicResource PbWindowBg}"
+        Foreground="{DynamicResource PbTextPrimary}"
+        FontFamily="{StaticResource PbFont}">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="680">
+        <StackPanel Margin="18">
+            <TextBlock Text="Compare cables (A / B / A)" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,4"/>
+            <TextBlock Text="Read-only check comparing your original cable (A), a known 5 A cable (B), and the original cable again (A). Never changes power limits, charge caps, or firmware."
+                       FontSize="11.5" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+
+            <!-- Setup Card -->
+            <Border x:Name="SetupCard" Style="{StaticResource PbCard}" Padding="13,11" Margin="0,0,0,10">
+                <StackPanel>
+                    <TextBlock Text="Before starting" FontSize="12.5" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                    <TextBlock Text="Where did you see the 60 W reading?" FontSize="11.5" Foreground="{DynamicResource PbTextSecondary}"/>
+                    <ComboBox x:Name="OriginCombo" Style="{StaticResource PbComboBox}" Margin="0,4,0,8">
+                        <ComboBoxItem Content="Power Tray EC class" IsSelected="True"/>
+                        <ComboBoxItem Content="Battery charge rate"/>
+                        <ComboBoxItem Content="External inline USB-C meter"/>
+                        <ComboBoxItem Content="Other / unsure"/>
+                    </ComboBox>
+
+                    <TextBlock Text="Expected charger output rating" FontSize="11.5" Foreground="{DynamicResource PbTextSecondary}"/>
+                    <TextBox x:Name="ExpectedRatingBox" Text="100 W (20 V / 5 A)" Padding="7,4" Margin="0,4,0,8"/>
+
+                    <TextBlock Text="Checklist" FontSize="11.5" FontWeight="SemiBold" Margin="0,2,0,4"/>
+                    <TextBlock Text="• Single dedicated charger output rated 20 V / 5 A (disconnect docks/other loads)&#x0a;• Same laptop USB-C port, light workload, brightness &amp; profile for all 3 runs&#x0a;• Battery comfortably below your charge cap (do not force discharge or change cap)"
+                               FontSize="11" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                    <CheckBox x:Name="ChecklistBox" Content="I have set up these matched conditions" FontSize="11.5" Foreground="{DynamicResource PbTextPrimary}"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Live Progress Card -->
+            <Border x:Name="ProgressCard" Style="{StaticResource PbCard}" Padding="13,11" Margin="0,0,0,10" Visibility="Collapsed">
+                <StackPanel>
+                    <TextBlock x:Name="StageHeadline" Text="Preparing..." FontSize="13.5" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="StageDetail" Text="" FontSize="11.5" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,4,0,8"/>
+
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="Optional meter contract (W)" FontSize="10.5" Foreground="{DynamicResource PbTextMuted}"/>
+                            <TextBox x:Name="MeterContractBox" Padding="6,3" Margin="0,3,0,0" ToolTip="Leave blank if no inline USB-C meter is attached."/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="Optional meter live draw (W)" FontSize="10.5" Foreground="{DynamicResource PbTextMuted}"/>
+                            <TextBox x:Name="MeterLiveBox" Padding="6,3" Margin="0,3,0,0" ToolTip="Leave blank if no inline USB-C meter is attached."/>
+                        </StackPanel>
+                    </Grid>
+
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="BtnReconnected" Style="{StaticResource PbPrimaryButton}" Content="Reconnected — Start next run" Visibility="Collapsed" Margin="0,0,8,0" Click="OnReconnectedClick"/>
+                        <Button Style="{StaticResource PbButton}" Content="Cancel &amp; clear" Click="OnCancelSessionClick"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- Report Preview Card -->
+            <Border x:Name="ReportCard" Style="{StaticResource PbCard}" Padding="13,11" Margin="0,0,0,10" Visibility="Collapsed">
+                <StackPanel>
+                    <TextBlock x:Name="ReportHeadline" FontSize="13.5" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="ReportNextStep" FontSize="11.5" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,3,0,8"/>
+                    <TextBox x:Name="ReportPreviewBox" IsReadOnly="True" TextWrapping="Wrap" FontFamily="Consolas" FontSize="10.5"
+                             Height="180" VerticalScrollBarVisibility="Auto" Padding="8"
+                             Background="{DynamicResource PbChartBg}" Foreground="{DynamicResource PbTextPrimary}"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <Button Style="{StaticResource PbPrimaryButton}" Content="Copy redacted summary" Margin="0,0,8,0" Click="OnCopyClick"/>
+                        <Button Style="{StaticResource PbButton}" Content="Save .txt…" Click="OnSaveClick"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button x:Name="BtnStart" Style="{StaticResource PbPrimaryButton}" Content="Start Run A1 (15s settle + 60s)" Margin="0,0,8,0" Click="OnStartClick"/>
+                <Button Style="{StaticResource PbButton}" Content="Close" IsCancel="True" Click="OnCloseClick"/>
+            </StackPanel>
+        </StackPanel>
+    </ScrollViewer>
+</Window>

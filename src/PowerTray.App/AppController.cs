@@ -64,6 +64,54 @@ internal sealed class AppController : IDisposable
     public FanControlStatus FanStatus => _fanCoordinator.GetStatus();
     public bool HasPendingFanRecovery => _fanCoordinator.GetStatus().NeedsRecoveryAction || CachedJournal.HasFanSafetyObligation;
 
+    public IReadOnlyList<string> GetRecordedChangeDescriptions() =>
+        _host.Executor.DescribeRecordedChanges(CachedJournal);
+
+    public PowerPresentation GetPowerPresentation() =>
+        PowerPresentationBuilder.Build(
+            Snapshot,
+            Config,
+            Decision,
+            _host.Clock.UtcNow,
+            _host.MismatchTracker,
+            Config.EnableReadOnlyEcSensors);
+
+    public TrayViewState BuildTrayViewState()
+    {
+        PowerPresentation power = GetPowerPresentation();
+        FanControlStatus fs = _fanCoordinator.GetStatus();
+        var fanView = new FanSummaryForView(
+            NeedsSupervision: fs.NeedsSupervision,
+            NeedsRecoveryAction: fs.NeedsRecoveryAction,
+            IsManualConfirmed: fs.State == FanControlState.ManualConfirmed,
+            IsAutoConfirmed: fs.State == FanControlState.AutoConfirmed,
+            BlocksManualRequests: fs.BlocksManualRequests,
+            RequestedRpm: fs.RequestedRpm,
+            ConfirmedRpm: fs.ConfirmedRpm,
+            MeasuredFan1Rpm: fs.MeasuredFan1Rpm,
+            MeasuredFan2Rpm: fs.MeasuredFan2Rpm,
+            BadgeText: fs.BadgeText,
+            Reason: fs.Reason,
+            LastError: fs.LastError,
+            LastAutoAttemptUtc: fs.LastAutoAttemptUtc,
+            NextRetryUtc: fs.NextRetryUtc);
+
+        IReadOnlyList<string> recorded = _host.Executor.DescribeRecordedChanges(CachedJournal);
+        bool hasPending = CachedJournal.HasAnyPendingResource || CachedJournal.HasLegacyAmbiguousPending || CachedJournal.HasFanSafetyObligation;
+
+        return TrayViewStateBuilder.Build(
+            Snapshot,
+            Config,
+            Decision,
+            power,
+            fanView,
+            CachedJournalStatus,
+            recorded.Count,
+            hasPending,
+            HasActiveConflict,
+            IsVerifiedBlade16Hid);
+    }
+
     internal static bool ReadStartWithWindowsRegistry()
     {
         try
