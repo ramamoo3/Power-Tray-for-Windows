@@ -173,6 +173,42 @@ public sealed class AdaptiveGovernor
             return PowerSourceKind.ExternalPowerInsufficient;
         }
 
+        // Fresh EC observation takes precedence over a higher user adapter declaration:
+        // a saved Oem330W preference must NEVER unlock full-power behavior when firmware reports
+        // limited USB-C or an unmapped/unknown charger code.
+        if (thermal is not null)
+        {
+            bool hasFreshEcClass = thermal.EcChargerWatts.IsAvailable ||
+                string.Equals(thermal.EcChargerKind, "unknown", StringComparison.OrdinalIgnoreCase);
+
+            if (hasFreshEcClass)
+            {
+                int? watts = thermal.EcChargerWatts.IsAvailable ? thermal.EcChargerWatts.Value : null;
+                if (string.Equals(thermal.EcChargerKind, "usb-c", StringComparison.OrdinalIgnoreCase) ||
+                    (watts.HasValue && watts.Value <= 110))
+                {
+                    return PowerSourceKind.UsbPdLimited;
+                }
+
+                if (string.Equals(thermal.EcChargerKind, "unknown", StringComparison.OrdinalIgnoreCase))
+                {
+                    return PowerSourceKind.ExternalPowerUnknown;
+                }
+
+                if (string.Equals(thermal.EcChargerKind, "main", StringComparison.OrdinalIgnoreCase) &&
+                    watts is >= 180)
+                {
+                    // Allow a LOWER conservative user declaration to narrow down main adapter safely.
+                    if (declaredAdapter is UserDeclaredAdapter.UsbPd100W or UserDeclaredAdapter.UsbPdLower)
+                    {
+                        return PowerSourceKind.UsbPdLimited;
+                    }
+                    return PowerSourceKind.OemFullPower;
+                }
+            }
+        }
+
+        // Fallback when no EC charger reading is available (non-Razer PCs or read-only EC paused).
         if (declaredAdapter != UserDeclaredAdapter.AutoUnknown)
         {
             return declaredAdapter switch
@@ -182,20 +218,6 @@ public sealed class AdaptiveGovernor
                 UserDeclaredAdapter.Oem330W => PowerSourceKind.OemFullPower,
                 _ => PowerSourceKind.ExternalPowerUnknown,
             };
-        }
-
-        // Auto-detect via read-only Razer EC charger table (0x078c) when available.
-        if (thermal is not null && thermal.EcChargerWatts.IsAvailable)
-        {
-            int watts = thermal.EcChargerWatts.Value;
-            if (string.Equals(thermal.EcChargerKind, "usb-c", StringComparison.OrdinalIgnoreCase) || watts <= 110)
-            {
-                return PowerSourceKind.UsbPdLimited;
-            }
-            if (string.Equals(thermal.EcChargerKind, "main", StringComparison.OrdinalIgnoreCase) && watts >= 180)
-            {
-                return PowerSourceKind.OemFullPower;
-            }
         }
 
         return PowerSourceKind.ExternalPowerUnknown;
@@ -517,14 +539,12 @@ public sealed class AdaptiveGovernor
     private static string FormatSourceReason(PowerSourceKind source, UserDeclaredAdapter declared, ThermalFanSnapshot thermal) => source switch
     {
         PowerSourceKind.Battery => "Running on battery power.",
+        PowerSourceKind.UsbPdLimited => thermal.EcChargerWatts.IsAvailable
+            ? $"Firmware reports {thermal.EcChargerWatts.Value} W USB-C class (conservative Portable policy)."
+            : "Limited external USB-C adapter profile active to stay cool and minimize battery drain.",
         PowerSourceKind.OemFullPower => declared == UserDeclaredAdapter.AutoUnknown && thermal.EcChargerWatts.IsAvailable
-            ? $"Hardware EC automatically detected {thermal.EcChargerWatts.Value} W main OEM adapter."
-            : "Full-power OEM AC adapter selected.",
-        PowerSourceKind.UsbPdLimited => declared == UserDeclaredAdapter.AutoUnknown && thermal.EcChargerWatts.IsAvailable
-            ? $"Hardware EC automatically detected {thermal.EcChargerWatts.Value} W USB-C PD adapter."
-            : declared == UserDeclaredAdapter.UsbPdLower
-                ? "Lower-wattage USB-C adapter (<100W) selected."
-                : "100W USB-C PD adapter selected.",
+            ? $"Firmware reports {thermal.EcChargerWatts.Value} W main adapter class."
+            : "Full-power OEM AC adapter policy active.",
         PowerSourceKind.ExternalPowerInsufficient => "Connected external charger is unable to keep up with current draw.",
         PowerSourceKind.ExternalPowerUnknown => "Windows reports AC power, but charger rating could not be read. Treating conservatively.",
         PowerSourceKind.Transitioning => "Power source is transitioning; holding conservative limits.",

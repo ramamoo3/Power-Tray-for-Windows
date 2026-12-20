@@ -437,47 +437,46 @@ public static class RazerEcProtocol
     }
 
     /// <summary>
-    /// Parses 0x078c charger table code into `(Kind, RatedWatts)` — strictly informational.
+    /// Parses 0x078c charger table code into `(Kind, RatedWatts)` — strictly informational firmware class,
+    /// NOT a decoded USB-PD contract or live measured input. Unmapped codes and empty input return ("unknown", null).
     /// </summary>
     public static (string Kind, int? Watts) ParsePowerSource(ReadOnlySpan<byte> args)
     {
+        var (kind, watts, _) = ParsePowerSourceDetailed(args);
+        return (kind, watts);
+    }
+
+    public static (string Kind, int? Watts, byte? RawCode) ParsePowerSourceDetailed(ReadOnlySpan<byte> args)
+    {
         if (args.Length < 1)
         {
-            return ("unknown", null);
+            return ("unknown", null, null);
         }
 
         byte code = args[0];
-        string kind = code switch
+        return code switch
         {
-            0x00 => "battery",
-            >= 0x01 and <= 0x07 => "usb-c",
-            _ => "main",
+            0x00 => ("battery", null, code),
+            0x01 => ("usb-c", 40, code),
+            0x02 => ("usb-c", 45, code),
+            0x03 => ("usb-c", 60, code),
+            0x04 => ("usb-c", 65, code),
+            0x05 => ("usb-c", 80, code),
+            0x06 => ("usb-c", 90, code),
+            0x07 => ("usb-c", 100, code),
+            0x08 => ("main", 120, code),
+            0x09 => ("main", 130, code),
+            0x0A => ("main", 150, code),
+            0x0B => ("main", 180, code),
+            0x0C => ("main", 200, code),
+            0x0D => ("main", 230, code),
+            0x0E => ("main", 250, code),
+            0x0F => ("main", 310, code),
+            0x11 => ("main", 280, code),
+            0x12 => ("main", 330, code),
+            0x13 => ("main", 400, code),
+            _ => ("unknown", null, code),
         };
-
-        int? watts = code switch
-        {
-            0x01 => 40,
-            0x02 => 45,
-            0x03 => 60,
-            0x04 => 65,
-            0x05 => 80,
-            0x06 => 90,
-            0x07 => 100,
-            0x08 => 120,
-            0x09 => 130,
-            0x0A => 150,
-            0x0B => 180,
-            0x0C => 200,
-            0x0D => 230,
-            0x0E => 250,
-            0x0F => 310,
-            0x11 => 280,
-            0x12 => 330,
-            0x13 => 400,
-            _ => null,
-        };
-
-        return (kind, watts);
     }
 
     /// <summary>

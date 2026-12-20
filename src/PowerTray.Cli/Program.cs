@@ -187,17 +187,13 @@ internal static class Program
             return 0;
         }
 
+        PowerPresentation pp = PowerPresentationBuilder.Build(snap, config, decision, host.Clock.UtcNow, host.MismatchTracker, config.EnableReadOnlyEcSensors);
         Console.WriteLine($"Power Tray Status ({config.AccessLevel})");
         Console.WriteLine($"  State:         {decision.State}");
         Console.WriteLine($"  Headline:      {decision.Headline}");
-        Console.WriteLine($"  Power Source:  {decision.ClassifiedSource} (Declared adapter: {config.DeclaredExternalAdapter})");
-        bool unverifiedLimitedAc =
-            snap.Battery.IsOnAcPower is { IsAvailable: true, Value: true } &&
-            !snap.Battery.HasCapacityTrend &&
-            snap.Thermal.EcChargerWatts is { IsAvailable: true, Value: <= 65 } &&
-            snap.Battery.SignedRateMw is { IsAvailable: true, Value: > 10_000 };
-        string rateText = FormatRate(snap.Battery) + (unverifiedLimitedAc ? " [unverified 1-shot; 60W USB-C ACPI may invert sign]" : "");
-        Console.WriteLine($"  Battery:       {(snap.Battery.ChargePercent.IsAvailable ? snap.Battery.ChargePercent.Value + "%" : "Unknown")} ({rateText})");
+        Console.WriteLine($"  Source:        {pp.SourceHeadline} — {pp.SourceDetail}");
+        Console.WriteLine($"  Power Policy:  {decision.ClassifiedSource} (Expected adapter hint: {PowerPresentationBuilder.FormatExpectedAdapterLabel(config.DeclaredExternalAdapter)})");
+        Console.WriteLine($"  Battery:       {(pp.BatteryPercent.HasValue ? pp.BatteryPercent.Value + "%" : "Unknown")} | {pp.BatteryLabel} ({pp.BatteryRateText})");
         if (snap.CpuFrequency.EffectiveGhz.IsAvailable)
         {
             Console.WriteLine($"  CPU Speed:     {snap.CpuFrequency.EffectiveGhz.Value:F2} GHz (Base {snap.CpuFrequency.BaseMaxGhz.Value:F2} GHz, Turbo={snap.CpuFrequency.IsTurboActive})");
@@ -208,14 +204,9 @@ internal static class Program
                 ? $" (Cores {snap.CpuPower.CoresWatts.Value:F1} W" + (snap.CpuPower.IntegratedGpuWatts.IsAvailable ? $", iGPU {snap.CpuPower.IntegratedGpuWatts.Value:F1} W)" : ")")
                 : "";
             Console.WriteLine($"  CPU Power:     {snap.CpuPower.PackageWatts.Value:F1} W{breakdown} [RAPL Energy Meter]");
-            double? batW = snap.Battery.SignedRateMw.IsAvailable ? snap.Battery.SignedRateMw.Value / 1000.0 : null;
-            double? minIn = CpuPowerSnapshot.ComputeVerifiedMinChargerDrawWatts(
-                snap.CpuPower.PackageWatts.Value,
-                batW,
-                snap.Battery.IsOnAcPower.IsAvailable ? snap.Battery.IsOnAcPower.Value : null);
-            if (minIn.HasValue)
+            if (pp.PartialCpuPlusBatteryEstimateWatts.HasValue)
             {
-                Console.WriteLine($"  Charger Input: >= {minIn.Value:F1} W verified min (CPU + Battery; + display/board)");
+                Console.WriteLine($"  Partial Est.:  {pp.PartialCpuPlusBatteryEstimateWatts.Value:F1} W — {pp.PartialEstimateNote}");
             }
         }
         if (snap.Memory.UsedGb.IsAvailable && snap.Memory.TotalGb.IsAvailable)
@@ -232,7 +223,8 @@ internal static class Program
         Console.WriteLine($"  Cooling Fans:  {fans}");
         if (th.EcChargerWatts.IsAvailable)
         {
-            Console.WriteLine($"  EC Charger:    {th.EcChargerKind} {th.EcChargerWatts.Value} W (read-only 0x078c)");
+            string raw = th.EcChargerRawCode.HasValue ? $" code 0x{th.EcChargerRawCode.Value:X2}" : "";
+            Console.WriteLine($"  EC Class:      {th.EcChargerKind} {th.EcChargerWatts.Value} W class (read-only 0x078c{raw}; not PD contract)");
         }
         if (th.EcBatteryChargeLimitPercent is { IsAvailable: true })
         {
@@ -389,6 +381,15 @@ internal static class Program
         Console.WriteLine(decision.Headline);
         foreach (string r in decision.Reasons) Console.WriteLine($"  Reason:  {r}");
         foreach (string w in decision.Warnings) Console.WriteLine($"  Warning: {w}");
+        PowerPresentation pp = PowerPresentationBuilder.Build(snap, config, decision, host.Clock.UtcNow, host.MismatchTracker, config.EnableReadOnlyEcSensors);
+        Console.WriteLine($"Source: {pp.SourceHeadline} — {pp.SourceDetail}");
+        Console.WriteLine($"Battery: {pp.BatteryLabel} ({pp.BatteryRateText})");
+        Console.WriteLine("Why this reading?:");
+        foreach (PowerEvidenceRow row in pp.EvidenceRows)
+        {
+            Console.WriteLine($"  - {row.Label}: {row.Value} ({row.Detail})");
+        }
+        Console.WriteLine($"Next step: {pp.RecommendedNextStep}");
         Console.WriteLine($"Recovery journal status:              {journalRead.Status}");
         if (!string.IsNullOrWhiteSpace(journalRead.ErrorMessage))
         {
@@ -477,7 +478,7 @@ internal static class Program
             return "Unknown";
         }
         double watts = b.SignedRateMw.Value / 1000.0;
-        if (Math.Abs(watts) < 0.05) return "0.0 W (idle / held at limit)";
+        if (Math.Abs(watts) < 0.05) return "0.0 W (no net change)";
         return watts > 0 ? $"+{watts:F1} W (charging)" : $"{watts:F1} W (discharging)";
     }
 

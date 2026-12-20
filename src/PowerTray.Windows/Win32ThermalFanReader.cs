@@ -46,6 +46,8 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
     private int? _prevFan2;
     private string? _cachedChargerKind;
     private int? _cachedChargerWatts;
+    private byte? _cachedChargerRawCode;
+    private DateTimeOffset _cachedChargerReadUtc = DateTimeOffset.MinValue;
     private bool _chargerCacheValid;
     private bool? _cachedDevicePresent;
     private int? _cachedBatteryLimitPct;
@@ -256,9 +258,10 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
                         ? Measurement<int>.Ok(gpuC.Value, "Razer EC (GPU)", MeasurementQuality.FirmwareReported, "°C")
                         : Measurement<int>.Unavailable("Razer EC (GPU)", "°C"),
                     EcChargerWatts = _chargerCacheValid && _cachedChargerWatts.HasValue
-                        ? Measurement<int>.Ok(_cachedChargerWatts.Value, "Razer EC", MeasurementQuality.FirmwareReported, "W")
+                        ? Measurement<int>.Ok(_cachedChargerWatts.Value, "Razer EC", MeasurementQuality.FirmwareReported, "W", _cachedChargerReadUtc)
                         : Measurement<int>.Unavailable("Razer EC", "W"),
                     EcChargerKind = _cachedChargerKind,
+                    EcChargerRawCode = _cachedChargerRawCode,
                     IsVerifiedBlade16Hid = true,
                 };
             }
@@ -282,27 +285,34 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
                 return ThermalFanSnapshot.Empty(allowEcHid ? "Thermal reader closed." : "Read-only EC sensors disabled.");
             }
 
-            if (!_chargerCacheValid && DateTimeOffset.UtcNow >= _backoffUntilUtc)
+            // Refresh 0x078c periodically (every 15s) even without a Windows AC plug event to catch cable swaps.
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            bool chargerExpired = !_chargerCacheValid || (now - _cachedChargerReadUtc) >= TimeSpan.FromSeconds(15);
+            if (chargerExpired && now >= _backoffUntilUtc)
             {
                 if (EnsureHidControlHandle() &&
                     TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPowerSource, new byte[] { 0, 0 }, out byte[] pwrArgs))
                 {
-                    (_cachedChargerKind, _cachedChargerWatts) = RazerEcProtocol.ParsePowerSource(pwrArgs);
+                    (_cachedChargerKind, _cachedChargerWatts, _cachedChargerRawCode) = RazerEcProtocol.ParsePowerSourceDetailed(pwrArgs);
+                    _cachedChargerReadUtc = now;
                     _chargerCacheValid = true;
                     _consecutiveFailures = 0;
                 }
                 else
                 {
-                    RegisterFailure(DateTimeOffset.UtcNow);
+                    RegisterFailure(now);
                 }
             }
 
-            if (_chargerCacheValid && _cachedChargerWatts.HasValue)
+            if (_chargerCacheValid && (_cachedChargerWatts.HasValue || _cachedChargerRawCode.HasValue))
             {
                 return ThermalFanSnapshot.Empty("Background tray mode (thermal/fan polling paused while UI hidden).") with
                 {
-                    EcChargerWatts = Measurement<int>.Ok(_cachedChargerWatts.Value, "Razer EC", MeasurementQuality.FirmwareReported, "W"),
+                    EcChargerWatts = _cachedChargerWatts.HasValue
+                        ? Measurement<int>.Ok(_cachedChargerWatts.Value, "Razer EC", MeasurementQuality.FirmwareReported, "W", _cachedChargerReadUtc)
+                        : Measurement<int>.Unavailable("Razer EC", "W"),
                     EcChargerKind = _cachedChargerKind,
+                    EcChargerRawCode = _cachedChargerRawCode,
                 };
             }
 
@@ -391,14 +401,17 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
             if (oemPerf is not null || oemFanMode is not null) anySuccess = true;
         }
 
-        // 4. Read EC Charger / Power Source rating (0x078c) — strictly informational.
+        // 4. Read EC Charger / Power Source rating (0x078c) — strictly informational firmware class.
         string? chargerKind = null;
         int? chargerWatts = null;
+        byte? chargerRawCode = null;
         if (TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPowerSource, new byte[] { 0, 0 }, out byte[] pwrArgs))
         {
-            (chargerKind, chargerWatts) = RazerEcProtocol.ParsePowerSource(pwrArgs);
+            (chargerKind, chargerWatts, chargerRawCode) = RazerEcProtocol.ParsePowerSourceDetailed(pwrArgs);
             _cachedChargerKind = chargerKind;
             _cachedChargerWatts = chargerWatts;
+            _cachedChargerRawCode = chargerRawCode;
+            _cachedChargerReadUtc = now;
             _chargerCacheValid = true;
             anySuccess = true;
         }
@@ -459,7 +472,7 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
                 ? Measurement<string>.Ok(oemPerf, "Razer EC", MeasurementQuality.FirmwareReported)
                 : Measurement<string>.Unavailable("Razer EC"),
             EcChargerWatts: chargerWatts.HasValue
-                ? Measurement<int>.Ok(chargerWatts.Value, "Razer EC", MeasurementQuality.FirmwareReported, "W")
+                ? Measurement<int>.Ok(chargerWatts.Value, "Razer EC", MeasurementQuality.FirmwareReported, "W", _cachedChargerReadUtc)
                 : Measurement<int>.Unavailable("Razer EC", "W"),
             EcChargerKind: chargerKind,
             StatusNote: "Live Razer EC telemetry (0x029F, zero GPU wake, zero kernel drivers).",
@@ -475,7 +488,8 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
             EcLidLogoOn: _cachedLidLogoOn.HasValue
                 ? Measurement<bool>.Ok(_cachedLidLogoOn.Value, "Razer EC (Lid Logo)", MeasurementQuality.FirmwareReported)
                 : Measurement<bool>.Unavailable("Razer EC (Lid Logo)"),
-            IsVerifiedBlade16Hid: true);
+            IsVerifiedBlade16Hid: true,
+            EcChargerRawCode: chargerRawCode);
     }
 
     public RazerHidWriteResult LastFanWriteResult { get; private set; } = RazerHidWriteResult.Ok();

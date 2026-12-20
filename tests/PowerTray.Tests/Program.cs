@@ -161,6 +161,13 @@ internal static class Program
         Run("[Slice B] SafeExecutor.SetOemFanManualRpm triggers Auto rollback when post-write journal commit fails", TestSliceBCommitFailureTriggersAuto);
         Run("[Slice B] FanControlCoordinator rejects stale manual completion after emergency Auto", TestSliceBStaleCompletionCannotOverwriteAuto);
 
+        // 17. Slice D — Unified Power Interpretation, Whitelist & Guided A/B/A Cable Comparison Tests
+        Run("[Slice D] RazerEcProtocol.ParsePowerSourceDetailed whitelists known codes & returns unknown for 0x10/0xFF/empty", TestSliceDPowerSourceWhitelist);
+        Run("[Slice D] AdaptiveGovernor never lets Oem330W user hint override fresh USB-C or unknown EC code", TestSliceDGovernorRespectsFreshEcOverOemHint);
+        Run("[Slice D] PowerPresentation fixtures: EC 60+12, EC 100+60, unknown EC, AC -9W, Direction uncertain, cap vs idle zero & no-EC", TestSliceDPowerPresentationFixtures);
+        Run("[Slice D] PowerClassMismatchTracker requires >=15s and >=3 distinct fresh observations", TestSliceDSustainedMismatchTracker);
+        Run("[Slice D] CableComparisonSession A/B/A 60/100/60, 60/60/60, meter discrepancy, duplicate timestamps & redaction", TestSliceDCableComparisonSession);
+
         Console.WriteLine(new string('-', 64));
         Console.WriteLine($"TOTAL: {_passed} passed, {_failed} failed");
         return _failed == 0 ? 0 : 1;
@@ -2805,6 +2812,160 @@ internal static class Program
         public bool TryReadKeyboardBrightness(out int percent) { percent = 50; return true; }
         public bool TryReadLidLogoPower(out bool enabled) { enabled = true; return true; }
         public bool TryReadPerfAndFanMode(out string? perfMode, out string? fanMode) { perfMode = "Balanced"; fanMode = "Auto"; return true; }
+    }
+
+    private static void TestSliceDPowerSourceWhitelist()
+    {
+        Assert(RazerEcProtocol.ParsePowerSourceDetailed(Array.Empty<byte>()) == ("unknown", null, null), "Empty must be unknown.");
+        Assert(RazerEcProtocol.ParsePowerSourceDetailed(new byte[] { 0x00 }) == ("battery", null, 0x00), "0x00 must be battery.");
+        Assert(RazerEcProtocol.ParsePowerSourceDetailed(new byte[] { 0x03 }) == ("usb-c", 60, 0x03), "0x03 must be usb-c 60.");
+        Assert(RazerEcProtocol.ParsePowerSourceDetailed(new byte[] { 0x04 }) == ("usb-c", 65, 0x04), "0x04 must be usb-c 65.");
+        Assert(RazerEcProtocol.ParsePowerSourceDetailed(new byte[] { 0x07 }) == ("usb-c", 100, 0x07), "0x07 must be usb-c 100.");
+        Assert(RazerEcProtocol.ParsePowerSourceDetailed(new byte[] { 0x12 }) == ("main", 330, 0x12), "0x12 must be main 330.");
+        Assert(RazerEcProtocol.ParsePowerSourceDetailed(new byte[] { 0x10 }) == ("unknown", null, 0x10), "Unmapped 0x10 must be unknown, NOT main.");
+        Assert(RazerEcProtocol.ParsePowerSourceDetailed(new byte[] { 0xFF }) == ("unknown", null, 0xFF), "Unmapped 0xFF must be unknown, NOT main.");
+    }
+
+    private static void TestSliceDGovernorRespectsFreshEcOverOemHint()
+    {
+        var batAc = new MockBatteryReader().Snapshot;
+        var ec60 = ThermalFanSnapshot.Empty() with
+        {
+            EcChargerWatts = Measurement<int>.Ok(60, "Razer EC", MeasurementQuality.FirmwareReported, "W"),
+            EcChargerKind = "usb-c",
+            EcChargerRawCode = 0x03,
+        };
+        var ecUnknown = ThermalFanSnapshot.Empty() with
+        {
+            EcChargerKind = "unknown",
+            EcChargerRawCode = 0xFF,
+        };
+
+        Assert(AdaptiveGovernor.ClassifyPowerSource(batAc, UserDeclaredAdapter.Oem330W, false, ec60) == PowerSourceKind.UsbPdLimited,
+            "Saved Oem330W declaration MUST NOT unlock full power over fresh USB-C EC evidence.");
+        Assert(AdaptiveGovernor.ClassifyPowerSource(batAc, UserDeclaredAdapter.Oem330W, false, ecUnknown) == PowerSourceKind.ExternalPowerUnknown,
+            "Saved Oem330W declaration MUST NOT unlock full power over unmapped/unknown EC code.");
+    }
+
+    private static void TestSliceDPowerPresentationFixtures()
+    {
+        DateTimeOffset t0 = new(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        var cfg = new AppConfig { DeclaredExternalAdapter = UserDeclaredAdapter.UsbPd100W };
+
+        // 1. EC 60W + battery +12W (trend confirmed)
+        var s60 = MakeSnapshot(t0, true, 12000) with
+        {
+            Battery = MakeSnapshot(t0, true, 12000).Battery with { HasCapacityTrend = true },
+            ThermalOverride = ThermalFanSnapshot.Empty() with { EcChargerKind = "usb-c", EcChargerWatts = Measurement<int>.Ok(60, "EC", MeasurementQuality.FirmwareReported, "W", t0), EcChargerRawCode = 0x03 },
+            CpuPowerOverride = new CpuPowerSnapshot(Measurement<double>.Ok(18.0, "RAPL", MeasurementQuality.Measured, "W", t0), Measurement<double>.Unavailable("RAPL", "W"), Measurement<double>.Unavailable("RAPL", "W")),
+        };
+        var p60 = PowerPresentationBuilder.Build(s60, cfg, nowUtc: t0);
+        Assert(p60.SourceHeadline == "USB-C connected" && p60.IsMismatchInformational, "EC 60 vs expected 100 must flag informational mismatch.");
+        Assert(p60.BatteryLabel == "Battery charging" && p60.BatteryRateText == "+12.0 W", "Battery row must show charging separately.");
+        Assert(!p60.SourceHeadline.Contains("30", StringComparison.Ordinal) && p60.PartialEstimateNote!.Contains("Partial estimate from CPU and battery", StringComparison.Ordinal),
+            "Partial estimate must stay out of primary headlines and use honest label.");
+
+        // 2. EC 100W + battery +60W
+        var s100 = s60 with
+        {
+            Battery = MakeSnapshot(t0, true, 60000).Battery with { HasCapacityTrend = true },
+            ThermalOverride = ThermalFanSnapshot.Empty() with { EcChargerKind = "usb-c", EcChargerWatts = Measurement<int>.Ok(100, "EC", MeasurementQuality.FirmwareReported, "W", t0), EcChargerRawCode = 0x07 },
+        };
+        var p100 = PowerPresentationBuilder.Build(s100, cfg, nowUtc: t0);
+        Assert(!p100.IsMismatchInformational && p100.BatteryRateText == "+60.0 W", "EC 100W matches expected 100W.");
+
+        // 3. Unknown EC (0xFF) on AC
+        var sUnk = s60 with
+        {
+            ThermalOverride = ThermalFanSnapshot.Empty() with { EcChargerKind = "unknown", EcChargerRawCode = 0xFF },
+        };
+        var pUnk = PowerPresentationBuilder.Build(sUnk, new AppConfig(), nowUtc: t0);
+        Assert(pUnk.SourceHeadline == "External power connected" && pUnk.SourceDetail.Contains("0xFF", StringComparison.Ordinal), "Unknown EC code must show hex code without claiming main AC.");
+
+        // 4. AC with -9W verified drain
+        var sDrain = s60 with { Battery = MakeSnapshot(t0, true, -9000).Battery with { HasCapacityTrend = true } };
+        var pDrain = PowerPresentationBuilder.Build(sDrain, cfg, nowUtc: t0);
+        Assert(pDrain.FlowDirection == BatteryFlowDirection.Discharging && pDrain.BatteryRateText == "-9.0 W" && pDrain.PartialCpuPlusBatteryEstimateWatts is null,
+            "Verified AC drain must show discharging and hide partial sum.");
+
+        // 5. Single-shot questionable positive sign on <=65W AC -> Direction uncertain
+        var sUnc = s60 with { Battery = MakeSnapshot(t0, true, 24000).Battery with { HasCapacityTrend = false } };
+        var pUnc = PowerPresentationBuilder.Build(sUnc, cfg, nowUtc: t0);
+        Assert(pUnc.FlowDirection == BatteryFlowDirection.Uncertain && pUnc.BatteryLabel == "Direction uncertain", "Unconfirmed sign must show Direction uncertain.");
+
+        // 6. Zero near corroborated charge cap vs idle zero without corroboration
+        var sCap = s60 with
+        {
+            Battery = MakeSnapshot(t0, true, 0).Battery with { ChargePercent = Measurement<int>.Ok(79, "Sim", MeasurementQuality.OperatingSystemReported, "%", t0), HasCapacityTrend = true },
+            ThermalOverride = ThermalFanSnapshot.Empty() with { EcBatteryChargeLimitPercent = Measurement<int>.Ok(80, "EC", MeasurementQuality.FirmwareReported, "%", t0) },
+        };
+        Assert(PowerPresentationBuilder.Build(sCap, cfg, nowUtc: t0).FlowDirection == BatteryFlowDirection.AtChargeLimit, "Corroborated zero near 80% cap must show At charge limit.");
+        var sZero = sCap with { ThermalOverride = ThermalFanSnapshot.Empty() };
+        Assert(PowerPresentationBuilder.Build(sZero, cfg, nowUtc: t0).FlowDirection == BatteryFlowDirection.NoNetChange, "Uncorroborated zero must show No net change.");
+
+        // 7. EC sensors disabled
+        var pNoEc = PowerPresentationBuilder.Build(s60, cfg, nowUtc: t0, ecSensorsEnabled: false);
+        Assert(pNoEc.SourceDetail.Contains("EC sensors paused", StringComparison.OrdinalIgnoreCase), "Disabled EC must explain fallback reason.");
+    }
+
+    private static void TestSliceDSustainedMismatchTracker()
+    {
+        var tracker = new PowerClassMismatchTracker();
+        DateTimeOffset t0 = new(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        Assert(!tracker.RecordAndEvaluate(1, t0, true, "u:60"), "Sample 1 must not trigger sustained mismatch.");
+        Assert(!tracker.RecordAndEvaluate(1, t0, true, "u:60"), "Duplicate cached timestamp must not count.");
+        Assert(!tracker.RecordAndEvaluate(1, t0.AddSeconds(8), true, "u:60"), "Sample 2 (<15s) must not trigger.");
+        Assert(!tracker.RecordAndEvaluate(1, t0.AddSeconds(12), true, "u:60"), "Sample 3 at 12s (<15s) must not trigger.");
+        Assert(tracker.RecordAndEvaluate(1, t0.AddSeconds(16), true, "u:60"), ">=3 distinct samples and >=15s must trigger sustained mismatch.");
+        // Generation change resets tracker
+        Assert(!tracker.RecordAndEvaluate(2, t0.AddSeconds(20), true, "u:60"), "New connection generation must reset mismatch tracker.");
+    }
+
+    private static void TestSliceDCableComparisonSession()
+    {
+        DateTimeOffset t0 = new(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        // 1. A/B/A 60 / 100 / 60
+        var s1 = new CableComparisonSession(settleSeconds: 0, captureSeconds: 6);
+        s1.Start("Power Tray EC class", "100 W (20 V / 5 A)", "Port C1", true, t0, 1);
+        for (int i = 0; i <= 3; i++) s1.RecordSample(new(t0.AddSeconds(i * 2), 1, "usb-c", 60, 0x03, 12, true, 50, 80, "Portable", false, true), t0.AddSeconds(i * 2));
+        Assert(s1.Stage == CableComparisonStage.WaitForCableB, "Should wait for cable B after A1.");
+        s1.ConfirmReconnected(t0.AddSeconds(10), 2);
+        // Send duplicate cached timestamp -> must only count once!
+        s1.RecordSample(new(t0.AddSeconds(10), 2, "usb-c", 100, 0x07, 45, true, 50, 80, "Portable", false, true), t0.AddSeconds(10));
+        s1.RecordSample(new(t0.AddSeconds(10), 2, "usb-c", 100, 0x07, 45, true, 50, 80, "Portable", false, true), t0.AddSeconds(11));
+        s1.RecordSample(new(t0.AddSeconds(13), 2, "usb-c", 100, 0x07, 45, true, 51, 80, "Portable", false, true), t0.AddSeconds(13));
+        s1.RecordSample(new(t0.AddSeconds(16), 2, "usb-c", 100, 0x07, 45, true, 51, 80, "Portable", false, true), t0.AddSeconds(16));
+        Assert(s1.Stage == CableComparisonStage.WaitForCableA2, "Should wait for cable A2 after B.");
+        s1.ConfirmReconnected(t0.AddSeconds(20), 3);
+        for (int i = 0; i <= 3; i++) s1.RecordSample(new(t0.AddSeconds(20 + i * 2), 3, "usb-c", 60, 0x03, 12, true, 52, 80, "Portable", false, true), t0.AddSeconds(20 + i * 2));
+        var rep1 = s1.BuildReport();
+        Assert(!rep1.IsInconclusive && rep1.Headline.Contains("changed with the cable", StringComparison.OrdinalIgnoreCase), "60/100/60 must point to cable/connectors.");
+        Assert(rep1.RunB.ValidSampleCount == 3, $"Duplicate timestamp must not inflate sample count (got {rep1.RunB.ValidSampleCount}).");
+        string exp1 = s1.ExportRedactedSummary("1.2.0", "Alice", "PC-01");
+        Assert(exp1.Contains("does NOT identify cables directly", StringComparison.Ordinal) && exp1.Contains("0x03", StringComparison.Ordinal), "Export must be honest & include raw code.");
+
+        // 2. A/B/A 60 / 60 / 60
+        var s2 = new CableComparisonSession(settleSeconds: 0, captureSeconds: 4);
+        s2.Start("EC", "100 W", "", true, t0, 1);
+        for (int i = 0; i < 3; i++) s2.RecordSample(new(t0.AddSeconds(i * 2), 1, "usb-c", 60, 0x03, 10, true, 50, 80, "Portable", false, true), t0.AddSeconds(i * 2));
+        s2.ConfirmReconnected(t0.AddSeconds(10), 2);
+        for (int i = 0; i < 3; i++) s2.RecordSample(new(t0.AddSeconds(10 + i * 2), 2, "usb-c", 60, 0x03, 10, true, 50, 80, "Portable", false, true), t0.AddSeconds(10 + i * 2));
+        s2.ConfirmReconnected(t0.AddSeconds(20), 3);
+        for (int i = 0; i < 3; i++) s2.RecordSample(new(t0.AddSeconds(20 + i * 2), 3, "usb-c", 60, 0x03, 10, true, 50, 80, "Portable", false, true), t0.AddSeconds(20 + i * 2));
+        var rep2 = s2.BuildReport();
+        Assert(!rep2.IsInconclusive && rep2.Headline.Contains("All three runs reported a 60 W class", StringComparison.OrdinalIgnoreCase), "60/60/60 must suggest charger then port.");
+
+        // 3. Meter discrepancy (meter says 100W contract while EC says 60W 0x03)
+        s2.SetManualMeterReadings("A1", contractWatts: 100, liveDrawWatts: 62);
+        var repDisc = s2.BuildReport();
+        Assert(repDisc.MeterDiscrepancyFlagged && s2.ExportRedactedSummary("1.2.0").Contains("0x03", StringComparison.Ordinal), "Meter discrepancy must flag and include raw hex code.");
+
+        // 4. Interruption on source change during capture -> Inconclusive
+        var s3 = new CableComparisonSession(settleSeconds: 0, captureSeconds: 4);
+        s3.Start("EC", "100 W", "", true, t0, 1);
+        s3.RecordSample(new(t0, 1, "usb-c", 60, 0x03, 10, true, 50, 80, "Portable", false, true), t0);
+        s3.RecordSample(new(t0.AddSeconds(2), 2, "usb-c", 60, 0x03, 10, true, 50, 80, "Portable", false, true), t0.AddSeconds(2)); // gen changed!
+        Assert(s3.BuildReport().IsInconclusive && s3.BuildReport().RunA1.Interrupted, "Source change mid-run must mark interrupted & inconclusive.");
     }
 
     private static void AssertThrows<TException>(Action action) where TException : Exception

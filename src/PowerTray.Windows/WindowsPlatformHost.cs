@@ -70,8 +70,14 @@ public sealed class WindowsPlatformHost : IDisposable
             IsElevatedProcess: SystemInfo.IsProcessElevated());
     }
 
+    private long _connectionGeneration = 1;
+    public long ConnectionGeneration => Interlocked.Read(ref _connectionGeneration);
+    public PowerClassMismatchTracker MismatchTracker { get; } = new();
+
     public void HandleSuspend()
     {
+        Interlocked.Increment(ref _connectionGeneration);
+        MismatchTracker.Reset();
         ThermalFans.Suspend();
         Battery.InvalidateCache(clearCapacityHistory: true);
         Gpu.InvalidateCache(closePdh: true);
@@ -79,6 +85,8 @@ public sealed class WindowsPlatformHost : IDisposable
 
     public void HandlePowerSourceChanged()
     {
+        Interlocked.Increment(ref _connectionGeneration);
+        MismatchTracker.Reset();
         ThermalFans.InvalidateChargerCache();
         Battery.InvalidateCache(clearCapacityHistory: true);
     }
@@ -126,7 +134,8 @@ public sealed class WindowsPlatformHost : IDisposable
                 MemoryOverride: MemorySnapshot.Empty(),
                 CpuFrequencyOverride: CpuFrequencySnapshot.Empty(),
                 ThermalOverride: bgThermal,
-                CpuPowerOverride: CpuPowerSnapshot.Empty());
+                CpuPowerOverride: CpuPowerSnapshot.Empty(),
+                ConnectionGeneration: ConnectionGeneration);
         }
 
         Measurement<double> cpu = Cpu.ReadTotalUtilizationPercent();
@@ -155,7 +164,8 @@ public sealed class WindowsPlatformHost : IDisposable
             MemoryOverride: mem,
             CpuFrequencyOverride: cpuFreq,
             ThermalOverride: thermal,
-            CpuPowerOverride: cpuPower);
+            CpuPowerOverride: cpuPower,
+            ConnectionGeneration: ConnectionGeneration);
     }
 
     public SafeCoreContext BuildSafeCoreContext(

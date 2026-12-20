@@ -285,10 +285,9 @@ public sealed record CpuPowerSnapshot(
         Measurement<double>.Unavailable("RAPL Energy Meter", "W"));
 
     /// <summary>
-    /// Computes the mathematically guaranteed minimum charger input power (W) when plugged in
-    /// and NOT draining the battery: Charger >= CPU Package + Positive Battery Charge
-    /// (actual wall input is higher due to display, RAM, SSD, fans, dGPU, and conversion losses).
-    /// Returns null when unplugged or discharging so no misleading number is ever shown.
+    /// Computes a partial diagnostic sum (CPU Package + positive battery charge W) when plugged in
+    /// and NOT discharging. Excludes display, RAM, SSD, fans, dGPU, and conversion losses —
+    /// NEVER measured wall input, negotiated PD contract, or a guaranteed lower bound.
     /// </summary>
     public static double? ComputeVerifiedMinChargerDrawWatts(
         double? cpuPackageWatts,
@@ -330,7 +329,8 @@ public sealed record ThermalFanSnapshot(
     Measurement<int>? EcBatteryChargeLimitPercent = null,
     Measurement<int>? EcKeyboardBrightnessPercent = null,
     Measurement<bool>? EcLidLogoOn = null,
-    bool IsVerifiedBlade16Hid = false)
+    bool IsVerifiedBlade16Hid = false,
+    byte? EcChargerRawCode = null)
 {
     public static ThermalFanSnapshot Empty(string note = "Thermal & fan sensors unavailable.") => new(
         Measurement<int>.Unavailable("Thermal", "°C"),
@@ -510,7 +510,8 @@ public sealed record TelemetrySnapshot(
     MemorySnapshot? MemoryOverride = null,
     CpuFrequencySnapshot? CpuFrequencyOverride = null,
     ThermalFanSnapshot? ThermalOverride = null,
-    CpuPowerSnapshot? CpuPowerOverride = null)
+    CpuPowerSnapshot? CpuPowerOverride = null,
+    long ConnectionGeneration = 0)
 {
     public MemorySnapshot Memory => MemoryOverride ?? MemorySnapshot.Empty();
     public CpuFrequencySnapshot CpuFrequency => CpuFrequencyOverride ?? CpuFrequencySnapshot.Empty();
