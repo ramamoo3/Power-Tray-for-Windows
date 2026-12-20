@@ -383,7 +383,7 @@ public sealed class AdaptiveGovernor
                 targetProfile = _lastAppliedProfile ?? (source == PowerSourceKind.Battery ? config.BatteryProfile : config.UnknownExternalProfile);
                 targetReason = _lastAppliedProfile.HasValue
                     ? "Adaptive switching is off; retaining your selected profile."
-                    : "Level 1 ready — pick a mode or enable Adaptive to apply a policy.";
+                    : "Adaptive switching is off; pick a mode or enable Adaptive to apply a policy.";
             }
             else
             {
@@ -435,7 +435,7 @@ public sealed class AdaptiveGovernor
             string headline = drainStep > 0
                 ? $"{effective.DisplayName} (Constrained) — curbing CPU boost to reduce battery drain."
                 : !allowAutomaticChanges && !_lastAppliedProfile.HasValue
-                    ? "Level 1 ready — choose a mode or turn on Adaptive."
+                    ? $"Ready (suggested: {effective.DisplayName}) — pick a mode or enable Adaptive."
                     : $"{effective.DisplayName} active — {targetReason}";
 
             return new GovernorDecision(

@@ -249,6 +249,7 @@ public static class PowerPresentationBuilder
             ecWatts is <= 65 &&
             bat.SignedRateMw is { IsAvailable: true, Value: > 10_000 };
 
+        double deadbandW = onAc == true ? 0.2 : 0.05;
         if (isStale)
         {
             flow = BatteryFlowDirection.Unavailable;
@@ -267,13 +268,13 @@ public static class PowerPresentationBuilder
             batteryLabel = "Direction uncertain";
             batteryRateText = "—";
         }
-        else if (signedW!.Value > 0.05)
+        else if (signedW!.Value > deadbandW)
         {
             flow = BatteryFlowDirection.Charging;
             batteryLabel = "Battery charging";
             batteryRateText = $"+{signedW.Value:F1} W";
         }
-        else if (signedW.Value < -0.05)
+        else if (signedW.Value < -deadbandW)
         {
             flow = BatteryFlowDirection.Discharging;
             batteryLabel = onAc == true ? "Battery draining on AC" : "Battery discharging";

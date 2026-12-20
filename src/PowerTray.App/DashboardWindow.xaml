@@ -34,11 +34,11 @@
                                VerticalAlignment="Center"
                                Margin="0,0,9,0"
                                RenderOptions.BitmapScalingMode="HighQuality"/>
-                        <TextBlock Text="Power Tray" FontFamily="{StaticResource PbDisplayFont}" FontSize="15.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <TextBlock Text="Power Tray" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontLg}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     </StackPanel>
                     <TextBlock x:Name="SidebarSubtitle"
                                Text="Monitoring"
-                               FontSize="11"
+                               FontSize="{StaticResource PbFontXs}"
                                Foreground="{DynamicResource PbTextMuted}"
                                Margin="31,2,0,0"/>
                 </StackPanel>
@@ -46,7 +46,7 @@
                 <StackPanel DockPanel.Dock="Bottom" Margin="2,12,2,0">
                     <Button x:Name="SidebarVersionButton"
                             Style="{StaticResource PbChipButton}"
-                            Content="v1.2.1"
+                            Content="v1.2.2"
                             HorizontalAlignment="Stretch"
                             Margin="0,0,0,6"
                             AutomationProperties.Name="Installed version — open Settings to check for updates"
@@ -62,7 +62,7 @@
                     <RadioButton x:Name="NavOverview" Style="{StaticResource PbNavItem}" IsChecked="True" Checked="OnNavChecked" Tag="0" AutomationProperties.Name="Analytics">
                         <StackPanel Orientation="Horizontal">
                             <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbAccentBrush}" Margin="0,0,9,0">
-                                <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE9D9;" FontSize="11.5" Foreground="{DynamicResource PbAccentTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE9D9;" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbAccentTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
                             <TextBlock Text="Analytics" VerticalAlignment="Center"/>
                         </StackPanel>
@@ -71,7 +71,7 @@
                     <RadioButton x:Name="NavThermals" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="1" AutomationProperties.Name="Thermals and Fans">
                         <StackPanel Orientation="Horizontal">
                             <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbThermalBrush}" Margin="0,0,9,0">
-                                <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE9CA;" FontSize="11.5" Foreground="{DynamicResource PbThermalBadgeFg}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE9CA;" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbThermalBadgeFg}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
                             <TextBlock Text="Thermals &amp; Fans" VerticalAlignment="Center"/>
                         </StackPanel>
@@ -80,7 +80,7 @@
                     <RadioButton x:Name="NavPower" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="2" AutomationProperties.Name="Power and Modes">
                         <StackPanel Orientation="Horizontal">
                             <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbSuccessBrush}" Margin="0,0,9,0">
-                                <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE945;" FontSize="11.5" Foreground="{DynamicResource PbSuccessBadgeFg}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE945;" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbSuccessBadgeFg}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
                             <TextBlock Text="Power &amp; Modes" VerticalAlignment="Center"/>
                         </StackPanel>
@@ -89,7 +89,7 @@
                     <RadioButton x:Name="NavGpu" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="3" AutomationProperties.Name="GPU and Apps">
                         <StackPanel Orientation="Horizontal">
                             <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbIndigoBrush}" Margin="0,0,9,0">
-                                <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE7F4;" FontSize="11.5" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE7F4;" FontSize="{StaticResource PbFontSm}" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
                             <TextBlock Text="GPU &amp; Apps" VerticalAlignment="Center"/>
                         </StackPanel>
@@ -98,7 +98,7 @@
                     <RadioButton x:Name="NavBattery" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="4" AutomationProperties.Name="Battery">
                         <StackPanel Orientation="Horizontal">
                             <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbSuccessBrush}" Margin="0,0,9,0">
-                                <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE83F;" FontSize="11.5" Foreground="{DynamicResource PbSuccessBadgeFg}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE83F;" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbSuccessBadgeFg}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
                             <TextBlock Text="Battery" VerticalAlignment="Center"/>
                         </StackPanel>
@@ -107,7 +107,7 @@
                     <RadioButton x:Name="NavDiagnostics" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="5" AutomationProperties.Name="Diagnostics">
                         <StackPanel Orientation="Horizontal">
                             <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbTealBrush}" Margin="0,0,9,0">
-                                <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE9F5;" FontSize="11.5" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE9F5;" FontSize="{StaticResource PbFontSm}" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
                             <TextBlock Text="Diagnostics" VerticalAlignment="Center"/>
                         </StackPanel>
@@ -116,7 +116,7 @@
                     <RadioButton x:Name="NavSettings" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="6" AutomationProperties.Name="Settings">
                         <StackPanel Orientation="Horizontal">
                             <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbGrayBadgeBrush}" Margin="0,0,9,0">
-                                <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE713;" FontSize="11.5" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE713;" FontSize="{StaticResource PbFontSm}" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
                             <TextBlock Text="Settings" VerticalAlignment="Center"/>
                         </StackPanel>
@@ -137,7 +137,7 @@
                         CornerRadius="10"
                         Padding="13,9"
                         Margin="0,0,0,16">
-                    <TextBlock x:Name="FeedbackText" FontSize="12" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="FeedbackText" FontSize="{StaticResource PbFontSm}" TextWrapping="Wrap"/>
                 </Border>
 
                 <!-- PAGE 0: LIVE ANALYTICS -->
@@ -148,8 +148,8 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                            <TextBlock Text="Analytics" FontFamily="{StaticResource PbDisplayFont}" FontSize="26" FontWeight="Bold"/>
-                            <TextBlock x:Name="DeviceMeta" Text="Loading hardware..." FontSize="12" Foreground="{DynamicResource PbTextSecondary}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                            <TextBlock Text="Analytics" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontTitle}" FontWeight="Bold"/>
+                            <TextBlock x:Name="DeviceMeta" Text="Loading hardware..." FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" Margin="0,2,0,0" TextWrapping="Wrap"/>
                         </StackPanel>
                         <Button Grid.Column="1" Style="{StaticResource PbButton}" Content="Refresh" VerticalAlignment="Center" Click="OnRefreshClick"/>
                     </Grid>
@@ -171,17 +171,17 @@
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0" Margin="0,0,12,0">
                                         <StackPanel Orientation="Horizontal">
-                                            <TextBlock Text="Power Flow" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                            <TextBlock x:Name="OvBatPctBadge" Text=" • --%" FontSize="12" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center"/>
+                                            <TextBlock Text="Power Flow" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="OvBatPctBadge" Text=" • --%" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center"/>
                                         </StackPanel>
-                                        <TextBlock x:Name="OvPowerExplain" Text="Positive = charging, negative = discharging" FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                        <TextBlock x:Name="OvPowerExplain" Text="Positive = charging, negative = discharging" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" HorizontalAlignment="Right">
                                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                            <TextBlock x:Name="OvPowerArrow" Text="●" FontSize="14" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                            <TextBlock x:Name="OvPowerWatts" Text="-- W" FontFamily="{StaticResource PbDisplayFont}" FontSize="23" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <TextBlock x:Name="OvPowerArrow" Text="●" FontSize="{StaticResource PbFontMd}" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                            <TextBlock x:Name="OvPowerWatts" Text="-- W" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontXl}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                         </StackPanel>
-                                        <TextBlock x:Name="OvPowerRange" Text="Avg -- W • Min -- • Max --" FontSize="10" Foreground="{DynamicResource PbTextSecondary}" HorizontalAlignment="Right"/>
+                                        <TextBlock x:Name="OvPowerRange" Text="Avg -- W • Min -- • Max --" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" HorizontalAlignment="Right"/>
                                     </StackPanel>
                                 </Grid>
                                 <Border CornerRadius="8" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="96">
@@ -198,12 +198,12 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0" Margin="0,0,10,0">
-                                        <TextBlock Text="Battery Level" FontSize="13" FontWeight="SemiBold"/>
-                                        <TextBlock x:Name="OvBatTrendSub" Text="Session trend (0–100%)" FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                        <TextBlock Text="Battery Level" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="OvBatTrendSub" Text="Session trend (0–100%)" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" HorizontalAlignment="Right">
-                                        <TextBlock x:Name="OvBatBigPct" Text="--%" FontFamily="{StaticResource PbDisplayFont}" FontSize="23" FontWeight="SemiBold" Foreground="{DynamicResource PbSuccessBrush}" HorizontalAlignment="Right"/>
-                                        <TextBlock x:Name="OvBatDelta" Text="Steady" FontSize="10.5" Foreground="{DynamicResource PbTextSecondary}" HorizontalAlignment="Right"/>
+                                        <TextBlock x:Name="OvBatBigPct" Text="--%" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontXl}" FontWeight="SemiBold" Foreground="{DynamicResource PbSuccessBrush}" HorizontalAlignment="Right"/>
+                                        <TextBlock x:Name="OvBatDelta" Text="Steady" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" HorizontalAlignment="Right"/>
                                     </StackPanel>
                                 </Grid>
                                 <Border CornerRadius="8" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="96">
@@ -229,12 +229,12 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0" Margin="0,0,10,0">
-                                        <TextBlock Text="CPU" FontSize="13" FontWeight="SemiBold"/>
-                                        <TextBlock x:Name="OvCpuSub" Text="Base -- GHz" FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                        <TextBlock Text="CPU" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="OvCpuSub" Text="Base -- GHz" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" HorizontalAlignment="Right">
-                                        <TextBlock x:Name="OvCpuVal" Text="--%" FontFamily="{StaticResource PbDisplayFont}" FontSize="21" FontWeight="SemiBold" HorizontalAlignment="Right"/>
-                                        <TextBlock x:Name="OvCpuGhz" Text="-- GHz" FontSize="11.5" Foreground="{DynamicResource PbAccentBrush}" FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                                        <TextBlock x:Name="OvCpuVal" Text="--%" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontXl}" FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                                        <TextBlock x:Name="OvCpuGhz" Text="-- GHz" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbAccentBrush}" FontWeight="SemiBold" HorizontalAlignment="Right"/>
                                     </StackPanel>
                                 </Grid>
                                 <Border CornerRadius="8" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="84">
@@ -251,12 +251,12 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0" Margin="0,0,10,0">
-                                        <TextBlock Text="Memory" FontSize="13" FontWeight="SemiBold"/>
-                                        <TextBlock x:Name="OvRamSub" Text="Available -- GB" FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                        <TextBlock Text="Memory" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="OvRamSub" Text="Available -- GB" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" HorizontalAlignment="Right">
-                                        <TextBlock x:Name="OvRamVal" Text="--%" FontFamily="{StaticResource PbDisplayFont}" FontSize="21" FontWeight="SemiBold" HorizontalAlignment="Right"/>
-                                        <TextBlock x:Name="OvRamGb" Text="-- / -- GB" FontSize="11.5" Foreground="{DynamicResource PbRamBrush}" FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                                        <TextBlock x:Name="OvRamVal" Text="--%" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontXl}" FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                                        <TextBlock x:Name="OvRamGb" Text="-- / -- GB" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbRamBrush}" FontWeight="SemiBold" HorizontalAlignment="Right"/>
                                     </StackPanel>
                                 </Grid>
                                 <Border CornerRadius="8" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="84">
@@ -281,15 +281,15 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" x:Name="OvGpuCardTitle" Text="Discrete GPU" FontSize="12.5" FontWeight="SemiBold"/>
-                                    <TextBlock Grid.Column="1" x:Name="OvGpuVal" Text="Unknown" FontSize="12.5" FontWeight="SemiBold"/>
+                                    <TextBlock Grid.Column="0" x:Name="OvGpuCardTitle" Text="Discrete GPU" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
+                                    <TextBlock Grid.Column="1" x:Name="OvGpuVal" Text="Unknown" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
                                 </Grid>
-                                <TextBlock x:Name="OvGpuSub" Text="Wake-safe PnP residency" FontSize="11" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,0,0,9"/>
+                                <TextBlock x:Name="OvGpuSub" Text="Wake-safe PnP residency" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,0,0,9"/>
                                 <Grid x:Name="GpuSleepBarHost" Height="8" ClipToBounds="True" Margin="0,0,0,5">
                                     <Border CornerRadius="4" Background="{DynamicResource PbWarningSubtleBg}"/>
                                     <Border x:Name="GpuSleepBarFill" CornerRadius="4" Background="{DynamicResource PbSuccessBrush}" HorizontalAlignment="Left" Width="0"/>
                                 </Grid>
-                                <TextBlock x:Name="OvGpuResidencyText" Text="Session sleep residency: collecting..." FontSize="10.5" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="OvGpuResidencyText" Text="Session sleep residency: collecting..." FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
 
@@ -300,11 +300,11 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="Display &amp; Active Plan" FontSize="12.5" FontWeight="SemiBold"/>
-                                    <TextBlock Grid.Column="1" x:Name="OvDispVal" Text="-- Hz" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource PbAccentBrush}"/>
+                                    <TextBlock Grid.Column="0" Text="Display &amp; Active Plan" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
+                                    <TextBlock Grid.Column="1" x:Name="OvDispVal" Text="-- Hz" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold" Foreground="{DynamicResource PbAccentBrush}"/>
                                 </Grid>
-                                <TextBlock x:Name="OvDispSub" Text="Display info" FontSize="11" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,0,0,4"/>
-                                <TextBlock x:Name="OvPlanSub" Text="Windows Plan: Balanced" FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="OvDispSub" Text="Display info" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                                <TextBlock x:Name="OvPlanSub" Text="Windows Plan: Balanced" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
                     </Grid>
@@ -324,8 +324,8 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,12,0">
-                                    <TextBlock Text="Temperatures" FontSize="12.5" FontWeight="SemiBold"/>
-                                    <TextBlock x:Name="OvThermalSub" Text="Hardware sensors" FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="Temperatures" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="OvThermalSub" Text="Hardware sensors" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
                                 <TextBlock Grid.Column="1" x:Name="OvThermalVal" Text="-- °C" FontFamily="{StaticResource PbDisplayFont}" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource PbThermalBrush}" VerticalAlignment="Center"/>
                             </Grid>
@@ -338,8 +338,8 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,12,0">
-                                    <TextBlock Text="Cooling Fans" FontSize="12.5" FontWeight="SemiBold"/>
-                                    <TextBlock x:Name="OvFanSub" Text="OEM automatic control" FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="Cooling Fans" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="OvFanSub" Text="OEM automatic control" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
                                 <TextBlock Grid.Column="1" x:Name="OvFanVal" Text="-- RPM" FontFamily="{StaticResource PbDisplayFont}" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource PbFanBrush}" VerticalAlignment="Center"/>
                             </Grid>
@@ -349,10 +349,10 @@
                     <!-- Governor Summary -->
                     <Border Style="{StaticResource PbCard}">
                         <StackPanel>
-                            <TextBlock Text="Governor Status" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,5"/>
-                            <TextBlock x:Name="OvHeadline" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,4"/>
-                            <TextBlock x:Name="OvReasons" FontSize="11.5" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap"/>
-                            <TextBlock x:Name="OvWarnings" FontSize="11.5" Foreground="{DynamicResource PbWarningBrush}" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                            <TextBlock Text="Governor Status" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold" Margin="0,0,0,5"/>
+                            <TextBlock x:Name="OvHeadline" FontSize="{StaticResource PbFontSm}" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                            <TextBlock x:Name="OvReasons" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="OvWarnings" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbWarningBrush}" TextWrapping="Wrap" Margin="0,6,0,0"/>
                         </StackPanel>
                     </Border>
                 </StackPanel>
@@ -365,11 +365,11 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                            <TextBlock Text="Thermals &amp; Fans" FontFamily="{StaticResource PbDisplayFont}" FontSize="26" FontWeight="Bold"/>
-                            <TextBlock x:Name="ThStatusSub" Text="Live hardware sensors (zero GPU wake, zero kernel drivers)" FontSize="12" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                            <TextBlock Text="Thermals &amp; Fans" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontTitle}" FontWeight="Bold"/>
+                            <TextBlock x:Name="ThStatusSub" Text="Live hardware sensors (zero GPU wake, zero kernel drivers)" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                         </StackPanel>
                         <Border Grid.Column="1" VerticalAlignment="Center" Padding="11,5" CornerRadius="12" Background="{DynamicResource PbCardBg}" BorderBrush="{DynamicResource PbBorderBrush}" BorderThickness="1">
-                            <TextBlock x:Name="ThOemBadge" Text="OEM: Auto" FontSize="11.5" FontWeight="Medium" Foreground="{DynamicResource PbTextSecondary}"/>
+                            <TextBlock x:Name="ThOemBadge" Text="OEM: Auto" FontSize="{StaticResource PbFontSm}" FontWeight="Medium" Foreground="{DynamicResource PbTextSecondary}"/>
                         </Border>
                     </Grid>
 
@@ -388,12 +388,12 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0" Margin="0,0,10,0">
-                                        <TextBlock Text="CPU Temperature" FontSize="13" FontWeight="SemiBold"/>
-                                        <TextBlock x:Name="ThCpuSource" Text="Sensor: --" FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                        <TextBlock Text="CPU Temperature" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="ThCpuSource" Text="Sensor: --" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" HorizontalAlignment="Right">
-                                        <TextBlock x:Name="ThCpuVal" Text="-- °C" FontFamily="{StaticResource PbDisplayFont}" FontSize="23" FontWeight="SemiBold" Foreground="{DynamicResource PbThermalBrush}" HorizontalAlignment="Right"/>
-                                        <TextBlock x:Name="ThCpuPeak" Text="Avg -- • Peak --" FontSize="10.5" Foreground="{DynamicResource PbTextSecondary}" HorizontalAlignment="Right"/>
+                                        <TextBlock x:Name="ThCpuVal" Text="-- °C" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontXl}" FontWeight="SemiBold" Foreground="{DynamicResource PbThermalBrush}" HorizontalAlignment="Right"/>
+                                        <TextBlock x:Name="ThCpuPeak" Text="Avg -- • Peak --" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" HorizontalAlignment="Right"/>
                                     </StackPanel>
                                 </Grid>
                                 <Border CornerRadius="8" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="96">
@@ -410,12 +410,12 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0" Margin="0,0,10,0">
-                                        <TextBlock Text="GPU Temperature" FontSize="13" FontWeight="SemiBold"/>
-                                        <TextBlock x:Name="ThGpuSource" Text="Hardware GPU sensor (zero wake)" FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                        <TextBlock Text="GPU Temperature" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="ThGpuSource" Text="Hardware GPU sensor (zero wake)" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" HorizontalAlignment="Right">
-                                        <TextBlock x:Name="ThGpuVal" Text="-- °C" FontFamily="{StaticResource PbDisplayFont}" FontSize="23" FontWeight="SemiBold" Foreground="{DynamicResource PbSuccessBrush}" HorizontalAlignment="Right"/>
-                                        <TextBlock x:Name="ThGpuPeak" Text="Peak -- °C" FontSize="10.5" Foreground="{DynamicResource PbTextSecondary}" HorizontalAlignment="Right"/>
+                                        <TextBlock x:Name="ThGpuVal" Text="-- °C" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontXl}" FontWeight="SemiBold" Foreground="{DynamicResource PbSuccessBrush}" HorizontalAlignment="Right"/>
+                                        <TextBlock x:Name="ThGpuPeak" Text="Peak -- °C" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" HorizontalAlignment="Right"/>
                                     </StackPanel>
                                 </Grid>
                                 <Border CornerRadius="8" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="96">
@@ -433,12 +433,12 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock Text="Cooling Fan Speed (Dual Tachometer)" FontSize="13" FontWeight="SemiBold"/>
-                                    <TextBlock x:Name="ThFanDetail" Text="Fan 1 (CPU): -- RPM  •  Fan 2 (GPU): -- RPM" FontSize="11.5" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                    <TextBlock Text="Cooling Fan Speed (Dual Tachometer)" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="ThFanDetail" Text="Fan 1 (CPU): -- RPM  •  Fan 2 (GPU): -- RPM" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" HorizontalAlignment="Right">
-                                    <TextBlock x:Name="ThFanHeadline" Text="-- RPM" FontFamily="{StaticResource PbDisplayFont}" FontSize="23" FontWeight="SemiBold" Foreground="{DynamicResource PbFanBrush}" HorizontalAlignment="Right"/>
-                                    <TextBlock x:Name="ThFanPeak" Text="Session peak: -- RPM" FontSize="10.5" Foreground="{DynamicResource PbTextSecondary}" HorizontalAlignment="Right"/>
+                                    <TextBlock x:Name="ThFanHeadline" Text="-- RPM" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontXl}" FontWeight="SemiBold" Foreground="{DynamicResource PbFanBrush}" HorizontalAlignment="Right"/>
+                                    <TextBlock x:Name="ThFanPeak" Text="Session peak: -- RPM" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" HorizontalAlignment="Right"/>
                                 </StackPanel>
                             </Grid>
                             <Border CornerRadius="8" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="96">
@@ -456,9 +456,9 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel>
-                                    <TextBlock Text="Fan Speed &amp; OEM Chassis Control" FontSize="13.5" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Fan Speed &amp; OEM Chassis Control" FontSize="{StaticResource PbFontMd}" FontWeight="SemiBold"/>
                                     <TextBlock Text="Driverless standard-user USB HID control on verified Razer Blade 16 (0x029F). Only Auto can stop fans (0 RPM)."
-                                               FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                               FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                 </StackPanel>
                                 <Border x:Name="DashWatchdogBadgeBorder" Grid.Column="1" VerticalAlignment="Top" Padding="9,4" CornerRadius="{StaticResource PbRadiusMd}" Background="{DynamicResource PbControlBg}" BorderBrush="{DynamicResource PbBorderBrush}" BorderThickness="1">
                                     <TextBlock x:Name="DashWatchdogBadge" Text="OEM Auto (watchdog standby)" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextSecondary}"/>
@@ -488,7 +488,7 @@
                                     <ColumnDefinition Width="8"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="Manual RPM" FontSize="12" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="0" Text="Manual RPM" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center"/>
                                 <Slider x:Name="DashFanSlider"
                                         Grid.Column="2"
                                         Style="{StaticResource PbMacSlider}"
@@ -498,8 +498,8 @@
                                         VerticalAlignment="Center"
                                         AutomationProperties.Name="Preview manual fan RPM"
                                         ValueChanged="OnDashFanSliderValueChanged"/>
-                                <TextBlock x:Name="DashFanSliderValueText" Grid.Column="4" Text="Auto" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
-                                <Button x:Name="BtnDashApplyFanRpm" Grid.Column="6" Style="{StaticResource PbPrimaryButton}" Content="Apply" Padding="10,4" FontSize="11.5"
+                                <TextBlock x:Name="DashFanSliderValueText" Grid.Column="4" Text="Auto" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                <Button x:Name="BtnDashApplyFanRpm" Grid.Column="6" Style="{StaticResource PbPrimaryButton}" Content="Apply" Padding="10,4" FontSize="{StaticResource PbFontSm}"
                                         AutomationProperties.Name="Apply manual fan RPM" Click="OnDashApplyFanRpmClick"/>
                             </Grid>
 
@@ -511,9 +511,9 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Margin="0,0,16,0" VerticalAlignment="Center">
-                                    <TextBlock Text="Safe OEM Chassis Preset" FontSize="12.5" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Safe OEM Chassis Preset" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
                                     <TextBlock Text="Sets firmware Silent / Balanced / Performance with OEM Auto fan curve (Performance requires full-power AC)."
-                                               FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                               FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                                     <Button x:Name="DashBtnPresetSilent" Style="{StaticResource PbChipButton}" Content="Silent" Margin="0,0,6,0" Click="OnDashOemPresetClick" Tag="Silent"/>
@@ -532,9 +532,9 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <StackPanel Margin="0,0,16,0">
-                                <TextBlock Text="Razer Blade 16 (0x029F) Fan Controls Available" FontSize="13" FontWeight="SemiBold"/>
+                                <TextBlock Text="Razer Blade 16 (0x029F) Fan Controls Available" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
                                 <TextBlock Text="Enable opt-in USB HID controls in Settings to unlock bounded fan speed (2,000–5,000 RPM with ≥82°C watchdog auto-revert), Battery Care charge limits, and backlight controls — zero kernel drivers required."
-                                           FontSize="11.5" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                           FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                             </StackPanel>
                             <Button Grid.Column="1" Style="{StaticResource PbAccentButton}" Content="Open Settings" VerticalAlignment="Center" Click="OnOpenSettingsFromBannerClick"/>
                         </Grid>
@@ -543,16 +543,16 @@
                     <!-- Informational card on non-Razer laptops -->
                     <Border x:Name="DashFanNonRazerNote" Style="{StaticResource PbCard}" Margin="0,0,0,12" Visibility="Collapsed">
                         <StackPanel>
-                            <TextBlock Text="Hardware Fan Control Unavailable on This Laptop" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                            <TextBlock Text="Hardware Fan Control Unavailable on This Laptop" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold" Margin="0,0,0,4"/>
                             <TextBlock Text="Windows has no universal driverless API for laptop fan curves. Generic tools require unsigned or vulnerable kernel drivers (WinRing0 / PawnIO), which Power Tray refuses to ship. Direct driverless USB HID fan control is currently verified on Razer Blade 16 (2023, PID 0x029F)."
-                                       FontSize="11.5" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap"/>
+                                       FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap"/>
                         </StackPanel>
                     </Border>
 
                     <Border Style="{StaticResource PbCard}">
                         <StackPanel>
-                            <TextBlock Text="Sensor &amp; Thermal Safety" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                            <TextBlock x:Name="ThReadOnlyNote" FontSize="11.5" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap"
+                            <TextBlock Text="Sensor &amp; Thermal Safety" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                            <TextBlock x:Name="ThReadOnlyNote" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap"
                                        Text="Power Tray reads temperatures and fan speeds via standard-user APIs. Hardware thermal protection and emergency shutdown always stay under OEM firmware control."/>
                         </StackPanel>
                     </Border>
@@ -560,7 +560,7 @@
 
                 <!-- PAGE 2: POWER & MODES -->
                 <StackPanel x:Name="PagePower" Visibility="Collapsed">
-                    <TextBlock Text="Power &amp; Modes" FontFamily="{StaticResource PbDisplayFont}" FontSize="26" FontWeight="Bold" Margin="0,0,0,16"/>
+                    <TextBlock Text="Power &amp; Modes" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontTitle}" FontWeight="Bold" Margin="0,0,0,16"/>
 
                     <Border Style="{StaticResource PbCard}" Margin="0,0,0,12">
                         <StackPanel>
@@ -570,12 +570,12 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock Text="CPU Package Power (Live Hardware)" FontSize="13" FontWeight="SemiBold"/>
-                                    <TextBlock x:Name="PwCpuBreakdown" Text="Windows RAPL Energy Meter (zero kernel drivers)" FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                    <TextBlock Text="CPU Package Power (Live Hardware)" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="PwCpuBreakdown" Text="Windows RAPL Energy Meter (zero kernel drivers)" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                 </StackPanel>
                                 <StackPanel Grid.Column="1" HorizontalAlignment="Right">
-                                    <TextBlock x:Name="PwCpuWattsVal" Text="-- W" FontFamily="{StaticResource PbDisplayFont}" FontSize="23" FontWeight="SemiBold" Foreground="{DynamicResource PbAccentBrush}" HorizontalAlignment="Right"/>
-                                    <TextBlock x:Name="PwCpuRange" Text="Avg -- W • Peak -- W" FontSize="10.5" Foreground="{DynamicResource PbTextSecondary}" HorizontalAlignment="Right"/>
+                                    <TextBlock x:Name="PwCpuWattsVal" Text="-- W" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontXl}" FontWeight="SemiBold" Foreground="{DynamicResource PbAccentBrush}" HorizontalAlignment="Right"/>
+                                    <TextBlock x:Name="PwCpuRange" Text="Avg -- W • Peak -- W" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" HorizontalAlignment="Right"/>
                                 </StackPanel>
                             </Grid>
                             <Border CornerRadius="8" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="90">
@@ -592,9 +592,9 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock Text="Power Control" FontSize="13" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Power Control" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
                                     <TextBlock Text="Off keeps Power Tray in read-only monitoring. On manages a separate 'Power Tray' Windows plan."
-                                               FontSize="11.5" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                               FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
                                 <CheckBox Grid.Column="1" x:Name="PwLevel1Toggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center" Click="OnLevel1ToggleClick"/>
                             </Grid>
@@ -607,9 +607,9 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock Text="Power Strategy" FontSize="12.5" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Power Strategy" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
                                     <TextBlock Text="Duplicated scheme exposes granular EPP &amp; Boost; Balanced + Overlay tracks the Windows slider."
-                                               FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                               FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
                                 <ComboBox Grid.Column="1" x:Name="PwStrategyCombo" Style="{StaticResource PbComboBox}" Width="196" VerticalAlignment="Center" SelectionChanged="OnStrategyChanged">
                                     <ComboBoxItem Content="Duplicated Scheme" Tag="DuplicatedScheme"/>
@@ -625,26 +625,26 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock Text="Auto-switch Refresh Rate" FontSize="12.5" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Auto-switch Refresh Rate" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
                                     <TextBlock Text="Automatically drop display to 60 Hz in Eco/Portable and restore your higher refresh rate in Balanced/Compute/Performance."
-                                               FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                               FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
                                 <CheckBox Grid.Column="1" x:Name="PwAutoHzToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center" Click="OnAutoHzClick"/>
                             </Grid>
                         </StackPanel>
                     </Border>
 
-                    <TextBlock Text="Operating Profiles" FontSize="13.5" FontWeight="SemiBold" Margin="2,0,0,8"/>
+                    <TextBlock Text="Operating Profiles" FontSize="{StaticResource PbFontMd}" FontWeight="SemiBold" Margin="2,0,0,8"/>
                     <StackPanel x:Name="ProfilesListPanel"/>
                 </StackPanel>
 
                 <!-- PAGE 3: GPU & APPS -->
                 <StackPanel x:Name="PageGpu" Visibility="Collapsed">
-                    <TextBlock Text="GPU &amp; Apps" FontFamily="{StaticResource PbDisplayFont}" FontSize="26" FontWeight="Bold" Margin="0,0,0,16"/>
+                    <TextBlock Text="GPU &amp; Apps" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontTitle}" FontWeight="Bold" Margin="0,0,0,16"/>
 
                     <Border Style="{StaticResource PbCard}" Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="Graphics Adapters" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                            <TextBlock Text="Graphics Adapters" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold" Margin="0,0,0,8"/>
                             <StackPanel x:Name="GpuAdaptersPanel"/>
                         </StackPanel>
                     </Border>
@@ -652,9 +652,9 @@
                     <Border Style="{StaticResource PbCard}" Margin="0,0,0,12">
                         <StackPanel>
                             <StackPanel Margin="0,0,0,10">
-                                <TextBlock Text="Per-App Graphics Preferences" FontSize="13" FontWeight="SemiBold"/>
+                                <TextBlock Text="Per-App Graphics Preferences" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
                                 <TextBlock Text="Assign browsers and everyday tools to Power saving (integrated GPU) so your discrete GPU stays asleep."
-                                           FontSize="11.5" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,2,0,10"/>
+                                           FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,2,0,10"/>
                                 <WrapPanel Orientation="Horizontal">
                                     <Button x:Name="GpuOptimizeEverydayBtn" Style="{StaticResource PbAccentButton}" Content="Optimize Everyday Apps (iGPU)" Margin="0,0,8,4"
                                             ToolTip="Safely assigns detected browsers, Spotify, code editors, and tray helpers to Power saving (integrated GPU). Reversible via Restore changes."
@@ -671,15 +671,15 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock Text="Edit app preferences directly" FontSize="12" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Edit app preferences directly" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold"/>
                                     <TextBlock Text="Applies reversible user preferences for Win32 apps (restart the target app after changing)."
-                                               FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                               FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
                                 <CheckBox Grid.Column="1" x:Name="GpuAllowRegToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center" Click="OnAllowRegGpuClick"/>
                             </Grid>
 
                             <StackPanel x:Name="GpuAppsListPanel"/>
-                            <TextBlock FontSize="10.5" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,8,0,0"
+                            <TextBlock FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,8,0,0"
                                        Text="Microsoft Store apps (e.g. Store versions of WhatsApp or ChatGPT) are managed directly via Windows Graphics Settings above."/>
                         </StackPanel>
                     </Border>
@@ -687,7 +687,7 @@
 
                 <!-- PAGE 4: BATTERY (WITH BATTERY CARE CHARGE LIMIT) -->
                 <StackPanel x:Name="PageBattery" Visibility="Collapsed">
-                    <TextBlock Text="Battery" FontFamily="{StaticResource PbDisplayFont}" FontSize="26" FontWeight="Bold" Margin="0,0,0,16"/>
+                    <TextBlock Text="Battery" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontTitle}" FontWeight="Bold" Margin="0,0,0,16"/>
                     <Grid Margin="0,0,0,12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
@@ -702,8 +702,8 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="Live Battery Percentage" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                    <TextBlock Grid.Column="1" x:Name="BatPagePctHeader" Text="--%" FontFamily="{StaticResource PbDisplayFont}" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource PbSuccessBrush}" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="0" Text="Live Battery Percentage" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="1" x:Name="BatPagePctHeader" Text="--%" FontFamily="{StaticResource PbDisplayFont}" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource PbSuccessBrush}" VerticalAlignment="Center"/>
                                 </Grid>
                                 <Border CornerRadius="8" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="96">
                                     <local:SparklineChart x:Name="BatPctChart" MinValue="0" MaxValue="100" ShowGrid="True"/>
@@ -718,8 +718,8 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="Live Charge / Discharge Flow" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                    <TextBlock Grid.Column="1" x:Name="BatPageFlowHeader" Text="-- W" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="0" Text="Live Charge / Discharge Flow" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="1" x:Name="BatPageFlowHeader" Text="-- W" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center"/>
                                 </Grid>
                                 <Border CornerRadius="8" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="96">
                                     <local:SparklineChart x:Name="BatPowerChart" IsSignedPower="True" ShowGrid="True"/>
@@ -737,12 +737,12 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Margin="0,0,16,0">
-                                    <TextBlock Text="Battery Care (Hardware Charge Limit)" FontSize="13.5" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Battery Care (Hardware Charge Limit)" FontSize="{StaticResource PbFontMd}" FontWeight="SemiBold"/>
                                     <TextBlock x:Name="BatCareHintText" Text="Caps charging at the firmware level (50–99%) to slow battery wear while plugged in. 100% disables the limit."
-                                               FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                                               FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                 </StackPanel>
                                 <Border Grid.Column="1" Padding="10,4" CornerRadius="10" Background="{DynamicResource PbSuccessFillBrush}" VerticalAlignment="Top">
-                                    <TextBlock x:Name="BatCareStatusText" Text="EC: --" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource PbSuccessBrush}"/>
+                                    <TextBlock x:Name="BatCareStatusText" Text="EC: --" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbSuccessBrush}"/>
                                 </Border>
                             </Grid>
 
@@ -762,7 +762,7 @@
                                     <ColumnDefinition Width="12"/>
                                     <ColumnDefinition Width="86"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="Custom Cap" FontSize="12" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="0" Text="Custom Cap" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center"/>
                                 <Slider x:Name="BatCareSlider"
                                         Grid.Column="2"
                                         Style="{StaticResource PbMacSlider}"
@@ -776,7 +776,7 @@
                                         Thumb.DragCompleted="OnBatCareDragCompleted"
                                         PreviewMouseLeftButtonUp="OnBatCareMouseUp"
                                         KeyUp="OnBatCareKeyUp"/>
-                                <TextBlock x:Name="BatCareSliderValText" Grid.Column="4" Text="100% (Off)" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="BatCareSliderValText" Grid.Column="4" Text="100% (Off)" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                             </Grid>
                         </StackPanel>
                     </Border>
@@ -787,12 +787,12 @@
                     <Border Style="{StaticResource PbCard}">
                         <StackPanel>
                             <Grid Margin="0,0,0,6">
-                                <TextBlock Text="Understanding Firmware Class, Battery Flow &amp; PD Contracts" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                <Button Style="{StaticResource PbButton}" Content="Compare cables (A/B/A)…" HorizontalAlignment="Right" Padding="10,4" FontSize="11.5" Click="OnOpenCableCompareClick"/>
+                                <TextBlock Text="Understanding Firmware Class, Battery Flow &amp; PD Contracts" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                <Button Style="{StaticResource PbButton}" Content="Compare cables (A/B/A)…" HorizontalAlignment="Right" Padding="10,4" FontSize="{StaticResource PbFontSm}" Click="OnOpenCableCompareClick"/>
                             </Grid>
-                            <TextBlock FontSize="12" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap"
+                            <TextBlock FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap"
                                        Text="Three separate quantities exist: (1) EC charger class (0x078c) is a firmware table category, NOT a decoded USB-PD contract or cable identifier. (2) Battery flow (+W charging, −W draining, 0.0 W at cap or idle) is net energy entering or leaving the pack, not wall input. (3) Negotiated USB-PD voltage/current (e.g., 20 V × 5 A) and measured live wall draw require an external inline USB-C meter. A partial sum of CPU package + battery charge excludes display, RAM, SSD, fans, dGPU, and conversion losses. Sustained battery drain while plugged in automatically selects a conservative efficiency profile."/>
-                            <TextBlock FontSize="11" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,6,0,0"
+                            <TextBlock FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,6,0,0"
                                        Text="Safety note: Manual fan control is bounded (2,000–5,000 RPM) and supervised even when hidden by a monotonic watchdog (≥82°C CPU, ≥78°C GPU, or ≥10s stale sensors). Zone 1 setpoint may be raised above target by Blade 16 firmware; setpoints are never tachometer RPM. Restore changes only reverts Power Tray's recorded entries — unresolved items stay logged for retry."/>
                         </StackPanel>
                     </Border>
@@ -805,7 +805,7 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="Diagnostics" FontFamily="{StaticResource PbDisplayFont}" FontSize="26" FontWeight="Bold" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="0" Text="Diagnostics" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontTitle}" FontWeight="Bold" VerticalAlignment="Center"/>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button Style="{StaticResource PbButton}" Content="Open Logs Folder" Margin="0,0,8,0" Click="OnOpenLogsFolderClick"/>
                             <Button Style="{StaticResource PbAccentButton}" Content="Export Redacted JSON" Click="OnExportDiagnosticsClick"/>
@@ -814,30 +814,30 @@
 
                     <Border Style="{StaticResource PbCard}" Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="Capabilities &amp; Restrictions" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                            <TextBlock Text="Capabilities &amp; Restrictions" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold" Margin="0,0,0,8"/>
                             <StackPanel x:Name="CapabilitiesPanel"/>
                         </StackPanel>
                     </Border>
 
                     <Border Style="{StaticResource PbCard}" Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="Detected Software &amp; Services (Read-Only)" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                            <TextBlock Text="Detected Software &amp; Services (Read-Only)" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold" Margin="0,0,0,8"/>
                             <StackPanel x:Name="ConflictsPanel"/>
                         </StackPanel>
                     </Border>
 
                     <Border Style="{StaticResource PbCard}">
                         <StackPanel>
-                            <TextBlock Text="Recovery Journal &amp; SafeCore Log" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,6"/>
-                            <TextBlock x:Name="JournalSummaryText" FontSize="11.5" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap"/>
-                            <TextBlock x:Name="AuditLogText" FontFamily="{StaticResource PbMonoFont}" FontSize="10.5" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                            <TextBlock Text="Recovery Journal &amp; SafeCore Log" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                            <TextBlock x:Name="JournalSummaryText" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="AuditLogText" FontFamily="{StaticResource PbMonoFont}" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,8,0,0"/>
                         </StackPanel>
                     </Border>
                 </StackPanel>
 
                 <!-- PAGE 6: SETTINGS (WINDOWS 11 GROUPED SECTIONS) -->
                 <StackPanel x:Name="PageSettings" Visibility="Collapsed">
-                    <TextBlock Text="Settings" FontFamily="{StaticResource PbDisplayFont}" FontSize="26" FontWeight="Bold" Margin="0,0,0,16"/>
+                    <TextBlock Text="Settings" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontTitle}" FontWeight="Bold" Margin="0,0,0,16"/>
 
                     <!-- Group 1: Appearance -->
                     <TextBlock Text="APPEARANCE" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextMuted}" Margin="6,0,0,6"/>
@@ -848,7 +848,7 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                <TextBlock Text="Match Windows Accent Color" FontSize="12.5" FontWeight="SemiBold"/>
+                                <TextBlock Text="Match Windows Accent Color" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
                                 <TextBlock Text="On (default) matches your Windows 11 Settings accent color. Off uses Power Tray's default accessible blue accent."
                                            FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                             </StackPanel>
@@ -867,7 +867,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock Text="Hardware thermal &amp; fan sensors (read-only)" FontSize="12.5" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Hardware thermal &amp; fan sensors (read-only)" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
                                     <TextBlock Text="Reads CPU/GPU temperature, fan RPM, charger rating, and Battery Care status from Razer EC without any GPU wake."
                                                FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
@@ -883,7 +883,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock Text="Change notifications" FontSize="12.5" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Change notifications" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
                                     <TextBlock Text="Show a Windows notification when refresh rate, mode, or thermal watchdog state changes."
                                                FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
@@ -899,7 +899,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock Text="Restore original settings on exit" FontSize="12.5" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Restore original settings on exit" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
                                     <TextBlock Text="Reverts Power Tray's scheme, display, and OEM hardware changes whenever you fully quit from the tray."
                                                FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
@@ -915,7 +915,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock Text="Start with Windows (minimized)" FontSize="12.5" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Start with Windows (minimized)" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
                                     <TextBlock Text="Launches Power Tray silently to the system tray when you sign in (synced live with HKCU Run key)."
                                                FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
@@ -931,7 +931,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock Text="Save redacted diagnostic log" FontSize="12.5" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Save redacted diagnostic log" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
                                     <TextBlock Text="Records mode changes, sleep/resume, watchdog reverts, and SafeCore decisions to a 2 MB rolling log."
                                                FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
@@ -951,7 +951,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock Text="Enable audited Razer Blade 16 HID controls" FontSize="12.5" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Enable audited Razer Blade 16 HID controls" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
                                     <TextBlock Text="Off by default. Unlocks bounded fan speed (2,000–5,000 RPM with automatic ≥82°C CPU / ≥78°C GPU watchdog revert to OEM Auto), Battery Care charge limit (50–100%), keyboard backlight, lid logo, and safe OEM presets. Zero kernel drivers, zero admin, zero undervolt/overclock/BIOS writes."
                                                FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                     <TextBlock x:Name="SetOemHardwareStatusText" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" Margin="0,4,0,0"/>
@@ -971,7 +971,7 @@
                                         <ColumnDefinition Width="12"/>
                                         <ColumnDefinition Width="58"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="Keyboard Backlight" FontSize="12.5" FontWeight="Medium" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="0" Text="Keyboard Backlight" FontSize="{StaticResource PbFontBase}" FontWeight="Medium" VerticalAlignment="Center"/>
                                     <Slider x:Name="SetKbdSlider"
                                             Grid.Column="2"
                                             Style="{StaticResource PbMacSlider}"
@@ -985,7 +985,7 @@
                                             Thumb.DragCompleted="OnSetKbdDragCompleted"
                                             PreviewMouseLeftButtonUp="OnSetKbdMouseUp"
                                             KeyUp="OnSetKbdKeyUp"/>
-                                    <TextBlock x:Name="SetKbdValText" Grid.Column="4" Text="--%" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="SetKbdValText" Grid.Column="4" Text="--%" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                 </Grid>
 
                                 <Grid>
@@ -994,7 +994,7 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel>
-                                        <TextBlock Text="Lid Logo Lighting" FontSize="12.5" FontWeight="Medium"/>
+                                        <TextBlock Text="Lid Logo Lighting" FontSize="{StaticResource PbFontBase}" FontWeight="Medium"/>
                                         <TextBlock Text="Turn off the exterior Razer lid logo to save power on battery or USB-C." FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}"/>
                                     </StackPanel>
                                     <CheckBox Grid.Column="1" x:Name="SetLidLogoToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center"
@@ -1019,7 +1019,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock x:Name="SetVersionBadgeText" Text="Installed: v1.2.1" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="SetVersionBadgeText" Text="Installed: v1.2.2" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold"/>
                                     <TextBlock Text="Check GitHub for updates when opening panel or Settings (off by default, max once every 6 hours)."
                                                FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                 </StackPanel>
@@ -1054,8 +1054,8 @@
 
                     <Border Style="{StaticResource PbCard}">
                         <StackPanel>
-                            <TextBlock Text="Safety Architecture &amp; Emergency Restore" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,6"/>
-                            <TextBlock FontSize="11.5" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap"
+                            <TextBlock Text="Safety Architecture &amp; Emergency Restore" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                            <TextBlock FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap"
                                        Text="Power Tray runs strictly as a standard user — zero overclocking, undervolting, voltage control, kernel drivers (no WinRing0 / PawnIO), or BIOS modifications. Your original Balanced power plan is never modified.&#x0a;&#x0a;To restore immediately at any time: click 'Restore Defaults', run 'PowerTray.Cli.exe restore', or select 'Balanced' in Control Panel → Power Options."/>
                         </StackPanel>
                     </Border>

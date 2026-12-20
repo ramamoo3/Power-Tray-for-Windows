@@ -419,7 +419,7 @@ public partial class QuickFlyoutWindow : Window
             AutoHzToggle.IsEnabled = level1;
 
             int currentHz = snap.PrimaryDisplay?.RefreshHz ?? 0;
-            DisplayHzLabel.Text = currentHz > 0 ? $"Refresh rate" : "Refresh rate";
+            DisplayHzLabel.Text = "Refresh rate";
             RefreshHzChips(currentHz, level1);
 
             if (!AdapterCombo.IsDropDownOpen)

@@ -3,6 +3,14 @@
 All notable changes to **Power Tray for Windows** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.2.2] — 2026-12-20
+
+### Fixed & Improved (Live CTO/CDO Audit Batch)
+- **Battery Care (`0x0792`) Read-Back Diagnostics & Poll Window:** Extended single-write confirmation polling from `8 × 250 ms` (`2 s`) to `16 × 250 ms` (`4 s`) in `Win32ThermalFanReader.TrySetBatteryChargeLimit` and logged the exact raw `0x0792` hex reply byte and parsed value on mismatch to diagnose Blade 16 BIOS `2.02` lag or EC rejection.
+- **AC Trickle Deadband:** Widened the AC-attached `PowerPresentation` deadband from `±0.05 W` to `±0.2 W` (while keeping `±0.05 W` on battery) so tiny `-0.1 W` ADC jitter at steady charge no longer triggers a red `"Battery draining on AC"` alert.
+- **Honest Level 1 Idle Headline:** Updated `AdaptiveGovernor` so when `Power control` is on with `Adaptive` off and no profile pinned yet, the headline explicitly states the suggested profile (`"Ready (suggested: Portable) — pick a mode or enable Adaptive."`).
+- **Dashboard Typography Tokenization & Cleanup:** Replaced all leftover half-pixel and sub-11 px font sizes (`10`, `10.5`, `11.5`, `12.5`, `13.5`, `15.5`, `17`, `21`, `23`) in `DashboardWindow.xaml` with whole-pixel `PbFont*` tokens, and removed a redundant ternary in `QuickFlyoutWindow.xaml.cs`.
+
 ## [1.2.1] — 2026-12-20
 
 ### Fixed & Improved (Tray Dashboard UX Polish)

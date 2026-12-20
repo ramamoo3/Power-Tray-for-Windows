@@ -628,30 +628,45 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
                 return false;
             }
 
-            // Write 0x0712 ONCE, then poll 0x0792 up to 8 x 250ms (0x029F can lag 1-2s before showing new limit).
+            // Write 0x0712 ONCE, then poll 0x0792 up to 16 x 250ms (4s — 0x029F BIOS 2.02 can lag >2s before latching).
             byte wireByte = RazerEcProtocol.EncodeBatteryCareByte(percent);
             if (!TrySendAuditedWrite(RazerAuditedWriteCommand.SetBatteryCareLimit, new byte[] { wireByte }, out error))
             {
                 return false;
             }
 
-            for (int read = 0; read < 8; read++)
+            byte? lastRaw = null;
+            int? lastParsed = null;
+            for (int read = 0; read < 16; read++)
             {
                 if (read > 0) Thread.Sleep(250);
                 if (TrySendReadOnlyQuery(RazerReadOnlyCommand.GetBatteryCareLimit, new byte[] { 0 }, out byte[] args) &&
-                    args.Length >= 1 &&
-                    RazerEcProtocol.TryParseBatteryCareByte(args[0], out int readPct) &&
-                    readPct == percent)
+                    args.Length >= 1)
                 {
-                    _cachedBatteryLimitPct = percent;
-                    _oemStaticCacheValid = true;
-                    _cachedOemReadUtc = DateTimeOffset.UtcNow;
-                    InvalidateSnapshotCache();
-                    return true;
+                    lastRaw = args[0];
+                    if (RazerEcProtocol.TryParseBatteryCareByte(args[0], out int readPct))
+                    {
+                        lastParsed = readPct;
+                        if (readPct == percent)
+                        {
+                            _cachedBatteryLimitPct = percent;
+                            _oemStaticCacheValid = true;
+                            _cachedOemReadUtc = DateTimeOffset.UtcNow;
+                            InvalidateSnapshotCache();
+                            return true;
+                        }
+                    }
+                    else
+                    {
+                        lastParsed = null;
+                    }
                 }
             }
 
-            error = $"Battery Care limit {percent}% was written but 0x0792 read-back did not confirm it within 2s.";
+            string diag = lastRaw.HasValue
+                ? $"last raw 0x{lastRaw.Value:X2}, parsed {(lastParsed.HasValue ? $"{lastParsed.Value}%" : "invalid")}"
+                : "no readable 0x0792 reply";
+            error = $"Battery Care limit {percent}% was written but 0x0792 read-back did not confirm it within 4s ({diag}).";
             return false;
         }
     }
