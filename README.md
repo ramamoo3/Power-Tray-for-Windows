@@ -14,6 +14,21 @@
   </p>
 </div>
 
+<table align="center">
+  <tr>
+    <td align="center" valign="middle">
+      <img src="assets/screenshots/tray-control-center-expanded.png" alt="Power Tray macOS Control Center Tray Popover" width="290" />
+    </td>
+    <td align="center" valign="middle">
+      <img src="assets/screenshots/dashboard-analytics.png" alt="Power Tray Live Analytics Dashboard" width="600" />
+    </td>
+  </tr>
+  <tr>
+    <td align="center"><sub><strong>System Tray Control Center</strong> (Live telemetry, inline Hz pills, Fan Speed &amp; Battery Care drawer)</sub></td>
+    <td align="center"><sub><strong>System Settings Dashboard</strong> (macOS Sequoia HIG • Zero GPU wake • Live RAPL &amp; VRAM attribution)</sub></td>
+  </tr>
+</table>
+
 ---
 
 ## Why Power Tray for Windows?
@@ -35,6 +50,7 @@ High-performance Windows laptops (gaming laptops and mobile workstations with HX
 
 ## Table of Contents
 
+- [Screenshots & Visual Tour](#screenshots--visual-tour)
 - [Key Features Built (v1.1.0)](#key-features-built-v110)
 - [Hardware Safety & Privilege Model](#hardware-safety--privilege-model)
 - [System Architecture](#system-architecture)
@@ -48,6 +64,78 @@ High-performance Windows laptops (gaming laptops and mobile workstations with HX
 - [What We've Built vs. Public Roadmap](#what-weve-built-vs-public-roadmap)
 - [Contributing & Security](#contributing--security)
 - [License & Acknowledgments](#license--acknowledgments)
+
+---
+
+## Screenshots & Visual Tour
+
+*Captured directly from a live `v1.1.0` installation on Windows 11 x64 (`RenderMode.SoftwareOnly`, zero desktop bleed, personal paths redacted automatically).*
+
+### System Tray Control Center
+
+<table>
+  <tr>
+    <th align="center" width="50%">Compact Everyday Popover</th>
+    <th align="center" width="50%">Expanded Hardware Drawer (Opt-In `0x029F`)</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="assets/screenshots/tray-control-center.png" alt="Compact System Tray Control Center Popover" width="340" /><br/>
+      <sub>Live Power Flow, CPU/RAPL watts, Memory, wake-safe dGPU state, inline <code>60 Hz / 240 Hz</code> pills, Thermals, Fans, segmented Mode bar, Adaptive &amp; Auto-Hz toggles, and charger detection.</sub>
+    </td>
+    <td align="center">
+      <img src="assets/screenshots/tray-control-center-expanded.png" alt="Expanded System Tray Control Center with Fan Speed and Battery Care Drawer" width="340" /><br/>
+      <sub>One click on the Cooling Fans tile reveals bounded Fan Speed controls (<code>2,000–5,000 RPM</code> + <code>Watchdog ≥82°C</code> badge), Battery Care presets (<code>60% / 80% / 100%</code>), keyboard backlight slider, and lid logo toggle.</sub>
+    </td>
+  </tr>
+</table>
+
+### macOS System Settings Dashboard
+
+<table>
+  <tr>
+    <th align="center" width="50%">Analytics (Live Telemetry)</th>
+    <th align="center" width="50%">Thermals &amp; Fans (Watchdog + Presets)</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="assets/screenshots/dashboard-analytics.png" alt="Analytics Dashboard" width="100%" /><br/>
+      <sub>Live signed Power Flow, Battery Level trend, RAPL CPU package watts, RAM, dGPU sleep residency &amp; VRAM holder attribution, Display Hz, and active plan summary.</sub>
+    </td>
+    <td align="center">
+      <img src="assets/screenshots/dashboard-thermals.png" alt="Thermals and Fans Dashboard" width="100%" /><br/>
+      <sub>Dual EC CPU/GPU temperature graphs, dual-fan tachometer chart, and opt-in Fan Speed &amp; Safe OEM Chassis Control guarded by the <code>≥82°C CPU / ≥78°C GPU</code> thermal watchdog.</sub>
+    </td>
+  </tr>
+  <tr>
+    <th align="center">Power &amp; Modes</th>
+    <th align="center">GPU &amp; Apps (Wake-Culprit Detection)</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="assets/screenshots/dashboard-power.png" alt="Power and Modes Dashboard" width="100%" /><br/>
+      <sub>Live Windows Energy Meter (RAPL) wattage graph, Power Control &amp; Strategy toggles, Auto-switch Refresh Rate, and uncapped-clock operating profiles (<code>MaxProcessorPercent = 100%</code>).</sub>
+    </td>
+    <td align="center">
+      <img src="assets/screenshots/dashboard-gpu.png" alt="GPU and Apps Dashboard" width="100%" /><br/>
+      <sub>D0-only live VRAM &amp; exact process attribution exposing hidden apps keeping the discrete GPU awake, plus one-click <em>Optimize Everyday Apps (iGPU)</em> with automatic path redaction.</sub>
+    </td>
+  </tr>
+  <tr>
+    <th align="center">Battery &amp; Battery Care</th>
+    <th align="center">Settings (Grouped macOS Controls)</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="assets/screenshots/dashboard-battery.png" alt="Battery and Battery Care Dashboard" width="100%" /><br/>
+      <sub>Live battery percentage &amp; signed charge/discharge flow charts, hardware Battery Care charge limit (<code>50–100%</code> on verified <code>0x029F</code>), voltage, capacities, and health estimate.</sub>
+    </td>
+    <td align="center">
+      <img src="assets/screenshots/dashboard-settings.png" alt="Settings Dashboard" width="100%" /><br/>
+      <sub>Grouped Appearance (Apple Blue vs. Windows Accent), Telemetry &amp; Startup (synced live with <code>HKCU\...\Run</code>), opt-in OEM Hardware Controls (OFF by default), and emergency restore info.</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
