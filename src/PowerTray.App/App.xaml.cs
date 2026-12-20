@@ -12,6 +12,7 @@ public partial class App : System.Windows.Application
 {
     private Mutex? _singleInstanceMutex;
     private EventWaitHandle? _activateEvent;
+    private EventWaitHandle? _requestExitEvent;
     private ManualResetEventSlim? _shutdownSignal;
     private Thread? _activateListenerThread;
 
@@ -48,6 +49,7 @@ public partial class App : System.Windows.Application
 
         string mutexName = $"Local\\PowerTray.SingleInstance.{Environment.UserName}";
         string activateName = $"Local\\PowerTray.Activate.{Environment.UserName}";
+        string requestExitName = $"Local\\PowerTray.RequestExit.{Environment.UserName}";
         _singleInstanceMutex = new Mutex(initiallyOwned: true, mutexName, out bool isNewInstance);
         if (!isNewInstance)
         {
@@ -70,7 +72,7 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        StartSingleInstanceListener(activateName);
+        StartSingleInstanceListener(activateName, requestExitName);
 
         DispatcherUnhandledException += OnDispatcherUnhandledException;
 
@@ -104,22 +106,36 @@ public partial class App : System.Windows.Application
         }
     }
 
-    private void StartSingleInstanceListener(string activateName)
+    private void StartSingleInstanceListener(string activateName, string requestExitName)
     {
         try
         {
             _activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, activateName);
+            _requestExitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, requestExitName);
             _shutdownSignal = new ManualResetEventSlim(false);
             _activateListenerThread = new Thread(() =>
             {
-                WaitHandle[] handles = { _activateEvent, _shutdownSignal.WaitHandle };
+                WaitHandle[] handles = { _activateEvent, _requestExitEvent, _shutdownSignal.WaitHandle };
                 while (!_exiting)
                 {
                     try
                     {
                         int signaled = WaitHandle.WaitAny(handles);
-                        if (signaled != 0 || _exiting) break;
-                        Dispatcher.BeginInvoke(ShowQuickFlyout);
+                        if (_exiting) break;
+                        if (signaled == 0)
+                        {
+                            Dispatcher.BeginInvoke(ShowQuickFlyout);
+                        }
+                        else if (signaled == 1)
+                        {
+                            // Narrow same-user graceful shutdown request for installers/updaters.
+                            // Never force-exits if fan Auto confirmation fails.
+                            Dispatcher.BeginInvoke(() => ExitApplicationCore(interactive: false, forceExitWithPending: false));
+                        }
+                        else
+                        {
+                            break;
+                        }
                     }
                     catch
                     {
@@ -600,13 +616,30 @@ public partial class App : System.Windows.Application
             }
             else
             {
-                try
+                if (!forceExitWithPending)
                 {
-                    _ = ctrl.Shutdown(performRestoreIfConfigured: true, forceExitWithRecoveryPending: true);
+                    var shutdownTask = Task.Run(() => ctrl.Shutdown(performRestoreIfConfigured: true, forceExitWithRecoveryPending: false));
+                    var completed = await Task.WhenAny(shutdownTask, Task.Delay(TimeSpan.FromSeconds(8)));
+                    AppController.ShutdownAttemptResult res = completed == shutdownTask
+                        ? await shutdownTask
+                        : new AppController.ShutdownAttemptResult(false, true, "Timed out confirming fans returned to OEM Auto.");
+                    if (!res.CanExit)
+                    {
+                        _exiting = false;
+                        UpdateTrayVisuals();
+                        return;
+                    }
                 }
-                catch
+                else
                 {
-                    // Best effort on forced session end; durable journal remains for next startup.
+                    try
+                    {
+                        _ = ctrl.Shutdown(performRestoreIfConfigured: true, forceExitWithRecoveryPending: true);
+                    }
+                    catch
+                    {
+                        // Best effort on forced session end; durable journal remains for next startup.
+                    }
                 }
             }
         }
@@ -649,6 +682,7 @@ public partial class App : System.Windows.Application
         _currentTrayIconHandle = null;
 
         _activateEvent?.Dispose();
+        _requestExitEvent?.Dispose();
         _shutdownSignal?.Dispose();
         _singleInstanceMutex?.Dispose();
         Shutdown();
