@@ -478,6 +478,8 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
             IsVerifiedBlade16Hid: true);
     }
 
+    public RazerHidWriteResult LastFanWriteResult { get; private set; } = RazerHidWriteResult.Ok();
+
     public bool TrySetFanAuto(RazerSafePerfPreset perfPreset, out string error)
     {
         lock (_lock)
@@ -485,24 +487,19 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
             error = string.Empty;
             if (_disposed || !EnsureHidControlHandle())
             {
-                error = "Razer Blade 16 (0x029F) HID control interface is unavailable.";
+                LastFanWriteResult = RazerHidWriteResult.Fail(
+                    RazerHidFailureKind.Unavailable,
+                    null,
+                    "Razer Blade 16 (0x029F) HID control interface is unavailable.");
+                error = LastFanWriteResult.ErrorMessage;
                 return false;
             }
 
-            foreach (byte zone in new byte[] { 1, 2 })
+            RazerHidWriteResult result = RazerBlade16FanTransaction.SetFanAuto(new HidExchangeAdapter(this), perfPreset);
+            LastFanWriteResult = result;
+            if (!result.Succeeded)
             {
-                if (!TrySendAuditedWrite(
-                    RazerAuditedWriteCommand.SetPerfAndFanMode,
-                    new byte[] { 0x01, zone, (byte)perfPreset, 0x00 },
-                    out error))
-                {
-                    return false;
-                }
-            }
-
-            if (!ConfirmPerfAndFanModeCore(perfPreset.ToString(), "Auto"))
-            {
-                error = $"EC did not confirm {perfPreset} + Auto mode on read-back.";
+                error = result.ErrorMessage;
                 return false;
             }
 
@@ -516,71 +513,75 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
         lock (_lock)
         {
             error = string.Empty;
-            if (rpm is < RazerEcProtocol.Blade16MinManualRpm or > RazerEcProtocol.Blade16MaxManualRpm ||
-                rpm % RazerEcProtocol.Blade16RpmStep != 0)
-            {
-                error = $"Manual fan RPM must be {RazerEcProtocol.Blade16MinManualRpm}–{RazerEcProtocol.Blade16MaxManualRpm} RPM in {RazerEcProtocol.Blade16RpmStep} RPM steps.";
-                return false;
-            }
-
             if (_disposed || !EnsureHidControlHandle())
             {
-                error = "Razer Blade 16 (0x029F) HID control interface is unavailable.";
+                LastFanWriteResult = RazerHidWriteResult.Fail(
+                    RazerHidFailureKind.Unavailable,
+                    null,
+                    "Razer Blade 16 (0x029F) HID control interface is unavailable.");
+                error = LastFanWriteResult.ErrorMessage;
                 return false;
             }
 
-            // Use Balanced (0) + Manual (1) — Custom (4) enforces a 3800 RPM floor on 0x029F.
-            foreach (byte zone in new byte[] { 1, 2 })
+            RazerHidWriteResult result = RazerBlade16FanTransaction.SetFanManualRpm(new HidExchangeAdapter(this), rpm);
+            LastFanWriteResult = result;
+            if (!result.Succeeded)
             {
-                if (!TrySendAuditedWrite(
-                    RazerAuditedWriteCommand.SetPerfAndFanMode,
-                    new byte[] { 0x01, zone, (byte)RazerSafePerfPreset.Balanced, 0x01 },
-                    out error))
-                {
-                    return false;
-                }
-            }
-
-            if (!ConfirmPerfAndFanModeCore("Balanced", "Manual"))
-            {
-                error = "EC did not confirm Balanced + Manual fan mode on read-back.";
-                return false;
-            }
-
-            byte rpmWire = (byte)(rpm / RazerEcProtocol.Blade16RpmStep);
-            foreach (byte zone in new byte[] { 1, 2 })
-            {
-                if (!TrySendAuditedWrite(
-                    RazerAuditedWriteCommand.SetFanManualRpm,
-                    new byte[] { 0x00, zone, rpmWire },
-                    out error))
-                {
-                    return false;
-                }
-            }
-
-            bool confirmed = false;
-            for (int attempt = 0; attempt < 2; attempt++)
-            {
-                if (attempt > 0) Thread.Sleep(200);
-                if (TrySendReadOnlyQuery(RazerReadOnlyCommand.GetFanSetpoint, new byte[] { 0, 2, 0 }, out byte[] spArgs) &&
-                    RazerEcProtocol.TryParseFanSetpointRpm(spArgs, expectedZone: 2, out int readRpm) &&
-                    readRpm == rpm)
-                {
-                    confirmed = true;
-                    break;
-                }
-            }
-
-            if (!confirmed)
-            {
-                error = $"Fan setpoint {rpm:N0} RPM was sent but Zone 2 read-back did not confirm it.";
+                error = result.ErrorMessage;
                 return false;
             }
 
             InvalidateSnapshotCache();
             return true;
         }
+    }
+
+    private sealed class HidExchangeAdapter : IRazerHidExchange
+    {
+        private readonly Win32ThermalFanReader _owner;
+        public HidExchangeAdapter(Win32ThermalFanReader owner) => _owner = owner;
+        public bool IsAvailable => !_owner._disposed && _owner._hidHandle is { IsInvalid: false, IsClosed: false };
+
+        public RazerHidWriteResult WriteAudited(RazerAuditedWriteCommand command, byte[] args, byte? zone)
+        {
+            if (_owner.TrySendAuditedWrite(command, args, out string err))
+            {
+                return RazerHidWriteResult.Ok();
+            }
+
+            RazerHidFailureKind kind = err.Contains("busy", StringComparison.OrdinalIgnoreCase)
+                ? RazerHidFailureKind.Timeout
+                : command == RazerAuditedWriteCommand.SetPerfAndFanMode
+                    ? RazerHidFailureKind.ModeWriteFailed
+                    : RazerHidFailureKind.SetpointWriteFailed;
+            return RazerHidWriteResult.Fail(kind, zone, err);
+        }
+
+        public bool TryQueryReadOnly(
+            RazerReadOnlyCommand command,
+            byte[] args,
+            byte? zone,
+            out byte[] replyArgs,
+            out RazerHidFailureKind failureKind,
+            out string error)
+        {
+            if (_owner.TrySendReadOnlyQuery(command, args, out replyArgs))
+            {
+                failureKind = RazerHidFailureKind.None;
+                error = string.Empty;
+                return true;
+            }
+
+            failureKind = !IsAvailable
+                ? RazerHidFailureKind.Disconnected
+                : command == RazerReadOnlyCommand.GetPerfAndFanMode
+                    ? RazerHidFailureKind.ModeReadBackFailed
+                    : RazerHidFailureKind.SetpointReadBackFailed;
+            error = $"EC read-back failed for 0x{(ushort)command:X4}" + (zone.HasValue ? $" (Zone {zone.Value})." : ".");
+            return false;
+        }
+
+        public void DelayMs(int ms) => Thread.Sleep(ms);
     }
 
     public bool TrySetBatteryChargeLimit(int percent, out string error)
@@ -782,28 +783,6 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
         enabled = false;
         return TrySendReadOnlyQuery(RazerReadOnlyCommand.GetLidLogoPower, new byte[] { 1, 4, 0 }, out byte[] args) &&
             RazerEcProtocol.TryParseLidLogoPower(args, out enabled);
-    }
-
-    private bool ConfirmPerfAndFanModeCore(string expectedPerf, string expectedFan)
-    {
-        for (int attempt = 0; attempt < 2; attempt++)
-        {
-            if (attempt > 0) Thread.Sleep(200);
-            if (TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPerfAndFanMode, new byte[] { 0, 1, 0, 0 }, out byte[] z1) &&
-                TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPerfAndFanMode, new byte[] { 0, 2, 0, 0 }, out byte[] z2))
-            {
-                var (p1, f1) = RazerEcProtocol.ParsePerfAndFanMode(z1);
-                var (p2, f2) = RazerEcProtocol.ParsePerfAndFanMode(z2);
-                if (string.Equals(p1, expectedPerf, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(p2, expectedPerf, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(f1, expectedFan, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(f2, expectedFan, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-        }
-        return false;
     }
 
     private void InvalidateSnapshotCache()

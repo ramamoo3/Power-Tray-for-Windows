@@ -12,6 +12,18 @@ public sealed class SystemClock : IClock
     public DateTimeOffset UtcNow => DateTimeOffset.UtcNow;
 }
 
+public interface IMonotonicClock
+{
+    double ElapsedSeconds { get; }
+}
+
+public sealed class StopwatchMonotonicClock : IMonotonicClock
+{
+    private static readonly long StartTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+    public double ElapsedSeconds =>
+        (System.Diagnostics.Stopwatch.GetTimestamp() - StartTimestamp) / (double)System.Diagnostics.Stopwatch.Frequency;
+}
+
 public interface ISystemInfoReader
 {
     HardwareFingerprint ReadFingerprint();

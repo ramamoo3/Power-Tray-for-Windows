@@ -150,6 +150,17 @@ internal static class Program
         Run("[Slice A] Interrupted PendingOemFanManual recovers to Auto even on unreadable journal live check", TestSliceAInterruptedFanAndUnreadableLiveEmergency);
         Run("[Slice A] SafeExecutor refuses inventing Balanced overlay when TryReadPowerModeOverlays fails", TestSliceANoInventedOverlayOriginal);
 
+        // 16. Slice B — Supervised Fan Coordinator & Verified Both-Zone HID Transaction Tests
+        Run("[Slice B] RazerBlade16FanTransaction rejects failure at every zone write/read-back & allows EC-raised Zone 1", TestSliceBFanTransactionEveryStage);
+        Run("[Slice B] FanControlCoordinator sends zero manual writes when pre-write journal fails", TestSliceBZeroWritesOnJournalFail);
+        Run("[Slice B] FanControlCoordinator reports Failed even on rolled-back write & enters RecoveryPending when Auto fails", TestSliceBFailWithRollbackAndRecoveryPending);
+        Run("[Slice B] FanControlCoordinator bounded backoff 1,2,4,8,15s & exact notification dedup (2 fails then success)", TestSliceBBackoffAndNotificationDedup);
+        Run("[Slice B] OemThermalWatchdog monotonic bounds: CPU 81/82, GPU 77/78, stale 9.9/10s, single missing sensor & cached repaint", TestSliceBMonotonicWatchdogBoundaries);
+        Run("[Slice B] FanControlCoordinator suspend/resume invalidates samples, blocks manual during recovery & quiesces cleanly", TestSliceBSuspendResumeAndQuiesce);
+        Run("[Slice B] FanControlCoordinator preserves supervision on failed replacement & failed preset change", TestSliceBFailedReplacementAndPresetKeepsSupervision);
+        Run("[Slice B] SafeExecutor.SetOemFanManualRpm triggers Auto rollback when post-write journal commit fails", TestSliceBCommitFailureTriggersAuto);
+        Run("[Slice B] FanControlCoordinator rejects stale manual completion after emergency Auto", TestSliceBStaleCompletionCannotOverwriteAuto);
+
         Console.WriteLine(new string('-', 64));
         Console.WriteLine($"TOTAL: {_passed} passed, {_failed} failed");
         return _failed == 0 ? 0 : 1;
@@ -2378,6 +2389,422 @@ internal static class Program
         public bool TrySetPowerModeOverlays(WindowsPowerModeOverlay acOverlay, WindowsPowerModeOverlay dcOverlay, out string error) => _inner.TrySetPowerModeOverlays(acOverlay, dcOverlay, out error);
         public bool TryReadPowerModeOverlays(out WindowsPowerModeOverlay? acOverlay, out WindowsPowerModeOverlay? dcOverlay) { acOverlay = null; dcOverlay = null; return false; }
         public bool VerifyPolicyApplied(Guid schemeGuid, ProfilePolicy expectedPolicy, out string details, ProfilePolicy? expectedDcPolicy = null) => _inner.VerifyPolicyApplied(schemeGuid, expectedPolicy, out details, expectedDcPolicy);
+    }
+
+    private sealed class FakeRazerHidExchange : IRazerHidExchange
+    {
+        public bool IsAvailable { get; set; } = true;
+        public int FailWriteStep { get; set; } = -1;
+        public RazerHidFailureKind FailWriteKind { get; set; } = RazerHidFailureKind.None;
+        public int FailQueryStep { get; set; } = -1;
+        public int Zone1SetpointRpm { get; set; } = -1; // -1 => mirror last written
+        public int Zone2SetpointRpm { get; set; } = -1;
+        public string Zone1Perf { get; set; } = "Balanced";
+        public string Zone2Perf { get; set; } = "Balanced";
+        public string Zone1Fan { get; set; } = "Auto";
+        public string Zone2Fan { get; set; } = "Auto";
+        public int WriteCalls { get; private set; }
+        public int QueryCalls { get; private set; }
+        private int _writtenZ1Rpm;
+        private int _writtenZ2Rpm;
+
+        public RazerHidWriteResult WriteAudited(RazerAuditedWriteCommand command, byte[] args, byte? zone)
+        {
+            WriteCalls++;
+            if (WriteCalls == FailWriteStep)
+            {
+                return RazerHidWriteResult.Fail(FailWriteKind, zone, $"Injected write failure at step {WriteCalls}.");
+            }
+
+            if (command == RazerAuditedWriteCommand.SetPerfAndFanMode)
+            {
+                string perf = args[2] == 0 ? "Balanced" : args[2] == 2 ? "Performance" : "Silent";
+                string fan = args[3] == 0 ? "Auto" : "Manual";
+                if (args[1] == 1) { Zone1Perf = perf; Zone1Fan = fan; }
+                else { Zone2Perf = perf; Zone2Fan = fan; }
+            }
+            else if (command == RazerAuditedWriteCommand.SetFanManualRpm)
+            {
+                if (args[1] == 1) _writtenZ1Rpm = args[2] * 100;
+                else _writtenZ2Rpm = args[2] * 100;
+            }
+            return RazerHidWriteResult.Ok();
+        }
+
+        public bool TryQueryReadOnly(
+            RazerReadOnlyCommand command,
+            byte[] args,
+            byte? zone,
+            out byte[] replyArgs,
+            out RazerHidFailureKind failureKind,
+            out string error)
+        {
+            QueryCalls++;
+            if (QueryCalls == FailQueryStep)
+            {
+                replyArgs = Array.Empty<byte>();
+                failureKind = RazerHidFailureKind.Timeout;
+                error = $"Injected query failure at step {QueryCalls}.";
+                return false;
+            }
+
+            failureKind = RazerHidFailureKind.None;
+            error = string.Empty;
+            if (command == RazerReadOnlyCommand.GetPerfAndFanMode)
+            {
+                string p = args[1] == 1 ? Zone1Perf : Zone2Perf;
+                string f = args[1] == 1 ? Zone1Fan : Zone2Fan;
+                byte pb = p == "Balanced" ? (byte)0 : p == "Performance" ? (byte)2 : (byte)5;
+                byte fb = f == "Auto" ? (byte)0 : (byte)1;
+                replyArgs = new byte[] { 0, args[1], pb, fb };
+                return true;
+            }
+
+            if (command == RazerReadOnlyCommand.GetFanSetpoint)
+            {
+                int rpm = args[1] == 1
+                    ? (Zone1SetpointRpm >= 0 ? Zone1SetpointRpm : _writtenZ1Rpm)
+                    : (Zone2SetpointRpm >= 0 ? Zone2SetpointRpm : _writtenZ2Rpm);
+                replyArgs = new byte[] { 0, args[1], (byte)(rpm / 100) };
+                return true;
+            }
+
+            replyArgs = Array.Empty<byte>();
+            return false;
+        }
+
+        public void DelayMs(int ms) { }
+    }
+
+    private static void TestSliceBFanTransactionEveryStage()
+    {
+        // Write step 1 (mode Z1) fails
+        var f1 = new FakeRazerHidExchange { FailWriteStep = 1 };
+        var r1 = RazerBlade16FanTransaction.SetFanManualRpm(f1, 2400);
+        Assert(!r1.Succeeded && r1.FailureKind == RazerHidFailureKind.ModeWriteFailed && r1.FailedZone == 1, "Mode Z1 failure expected.");
+
+        // Write step 2 (mode Z2) fails
+        var f2 = new FakeRazerHidExchange { FailWriteStep = 2 };
+        var r2 = RazerBlade16FanTransaction.SetFanManualRpm(f2, 2400);
+        Assert(!r2.Succeeded && r2.FailureKind == RazerHidFailureKind.ModeWriteFailed && r2.FailedZone == 2, "Mode Z2 failure expected.");
+
+        // Write step 3 (setpoint Z1) fails
+        var f3 = new FakeRazerHidExchange { FailWriteStep = 3 };
+        var r3 = RazerBlade16FanTransaction.SetFanManualRpm(f3, 2400);
+        Assert(!r3.Succeeded && r3.FailureKind == RazerHidFailureKind.SetpointWriteFailed && r3.FailedZone == 1, "Setpoint Z1 failure expected.");
+
+        // Write step 4 (setpoint Z2) fails
+        var f4 = new FakeRazerHidExchange { FailWriteStep = 4 };
+        var r4 = RazerBlade16FanTransaction.SetFanManualRpm(f4, 2400);
+        Assert(!r4.Succeeded && r4.FailureKind == RazerHidFailureKind.SetpointWriteFailed && r4.FailedZone == 2, "Setpoint Z2 failure expected.");
+
+        // Zone 2 setpoint read-back mismatch
+        var f5 = new FakeRazerHidExchange { Zone2SetpointRpm = 2000 };
+        var r5 = RazerBlade16FanTransaction.SetFanManualRpm(f5, 2400);
+        Assert(!r5.Succeeded && r5.FailureKind == RazerHidFailureKind.SetpointReadBackFailed && r5.FailedZone == 2, "Zone 2 mismatch must fail.");
+
+        // Zone 1 setpoint below target (cut-off write) MUST fail
+        var f6 = new FakeRazerHidExchange { Zone1SetpointRpm = 2000 };
+        var r6 = RazerBlade16FanTransaction.SetFanManualRpm(f6, 2400);
+        Assert(!r6.Succeeded && r6.FailureKind == RazerHidFailureKind.SetpointReadBackFailed && r6.FailedZone == 1, "Zone 1 below target must fail.");
+
+        // Documented 0x029F quirk: EC raises Zone 1 above target (3500 >= 2400) while Zone 2 == 2400 -> SUCCEEDS!
+        var f7 = new FakeRazerHidExchange { Zone1SetpointRpm = 3500 };
+        var r7 = RazerBlade16FanTransaction.SetFanManualRpm(f7, 2400);
+        Assert(r7.Succeeded, "EC-raised Zone 1 setpoint above requested RPM must pass when Zone 2 matches.");
+    }
+
+    private static void TestSliceBZeroWritesOnJournalFail()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var faulty = new FaultyJournalFileOps { FailWrite = true };
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"), faulty);
+            var oem = new MockRazerOemControlBackend();
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader(), oem);
+            var clock = new MockClock();
+            var mono = new MockMonotonicClock();
+            var coord = new FanControlCoordinator(exec, new OemThermalWatchdog(mono), clock, mono);
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+
+            var res = coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true);
+            Assert(!res.Succeeded && oem.WriteCount == 0, "Zero manual writes may be sent if pre-write persistence fails.");
+            Assert(coord.GetStatus().State == FanControlState.NoManualRequest, "State must remain NoManualRequest.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private sealed class ScriptedOemBackend : IRazerOemControlBackend
+    {
+        public bool IsVerifiedBlade16Available { get; set; } = true;
+        public int AutoFailRemaining { get; set; }
+        public bool FailManual { get; set; }
+        public int ManualWrites { get; private set; }
+        public int AutoWrites { get; private set; }
+        public string FanMode { get; set; } = "Auto";
+        public RazerSafePerfPreset Perf { get; set; } = RazerSafePerfPreset.Balanced;
+
+        public bool TrySetFanAuto(RazerSafePerfPreset perfPreset, out string error)
+        {
+            AutoWrites++;
+            if (AutoFailRemaining > 0)
+            {
+                AutoFailRemaining--;
+                error = "Simulated EC Auto failure.";
+                return false;
+            }
+            FanMode = "Auto";
+            Perf = perfPreset;
+            error = string.Empty;
+            return true;
+        }
+
+        public bool TrySetFanManualRpm(int rpm, out string error)
+        {
+            ManualWrites++;
+            if (FailManual)
+            {
+                FanMode = "Manual"; // simulate partial write leaving EC in Manual!
+                error = "Simulated partial manual write failure.";
+                return false;
+            }
+            FanMode = "Manual";
+            error = string.Empty;
+            return true;
+        }
+
+        public bool TrySetBatteryChargeLimit(int percent, out string error) { error = string.Empty; return true; }
+        public bool TrySetKeyboardBrightness(int percent, out string error) { error = string.Empty; return true; }
+        public bool TrySetLidLogoPower(bool enabled, out string error) { error = string.Empty; return true; }
+        public bool TryReadBatteryChargeLimit(out int percent) { percent = 100; return true; }
+        public bool TryReadKeyboardBrightness(out int percent) { percent = 50; return true; }
+        public bool TryReadLidLogoPower(out bool enabled) { enabled = true; return true; }
+        public bool TryReadPerfAndFanMode(out string? perfMode, out string? fanMode) { perfMode = Perf.ToString(); fanMode = FanMode; return true; }
+    }
+
+    private static void TestSliceBFailWithRollbackAndRecoveryPending()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var oem = new ScriptedOemBackend { FailManual = true, AutoFailRemaining = 0 };
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader(), oem);
+            var clock = new MockClock();
+            var mono = new MockMonotonicClock();
+            var coord = new FanControlCoordinator(exec, new OemThermalWatchdog(mono), clock, mono);
+            var notifications = new List<(string Title, string Body)>();
+            coord.NotificationRequested += (t, b) => notifications.Add((t, b));
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+
+            // Case 1: manual write fails, immediate Auto rollback succeeds -> STILL reported as Failed!
+            var r1 = coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true);
+            Assert(!r1.Succeeded && r1.RolledBack, "Failed manual request must still return Failed even when Auto rollback succeeded.");
+            Assert(coord.GetStatus().State == FanControlState.AutoConfirmed && notifications.Count == 0, "Rolled-back manual failure should settle in AutoConfirmed with zero false notifications.");
+
+            // Case 2: manual write fails AND immediate Auto rollback fails -> RecoveryPending + single entry notification!
+            oem.AutoFailRemaining = 1;
+            var r2 = coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true);
+            Assert(!r2.Succeeded && !r2.RolledBack, "Failed rollback must report RolledBack=false.");
+            Assert(coord.GetStatus().State == FanControlState.RecoveryPending, "Unconfirmed rollback must enter RecoveryPending.");
+            Assert(coord.GetStatus().BlocksManualRequests, "RecoveryPending must block new manual requests.");
+            Assert(journal.ReadDetailed().Data.HasFanSafetyObligation, "Durable fan obligation must stay persisted.");
+            var blocked = coord.RequestManualRpm(2600, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true);
+            Assert(!blocked.Succeeded && oem.ManualWrites == 2, "New manual requests must be blocked in RecoveryPending.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestSliceBBackoffAndNotificationDedup()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var oem = new ScriptedOemBackend { AutoFailRemaining = 2 };
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader(), oem);
+            var clock = new MockClock();
+            var mono = new MockMonotonicClock();
+            var coord = new FanControlCoordinator(exec, new OemThermalWatchdog(mono), clock, mono);
+            var notes = new List<(string Title, string Body)>();
+            coord.NotificationRequested += (t, b) => notes.Add((t, b));
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+
+            Assert(coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true).Succeeded, "Manual apply failed.");
+
+            // Watchdog trips at CPU 82C -> Auto attempt #1 fails (schedules +1s)
+            var t1 = coord.EvaluateTelemetryTick(2400, 2400, 82, mono.ElapsedSeconds, 50, mono.ElapsedSeconds, true, clock.UtcNow);
+            Assert(t1 is { Succeeded: false }, "Attempt 1 must fail.");
+            Assert(coord.GetStatus().State == FanControlState.RecoveryPending && notes.Count == 1, "Entry notification must fire ONCE.");
+            Assert(notes[0].Title.Contains("Unconfirmed", StringComparison.OrdinalIgnoreCase), "Must NOT announce success on failed Auto.");
+
+            // Before +1s backoff expires -> must NOT retry early
+            mono.AdvanceSeconds(0.5); clock.Advance(TimeSpan.FromSeconds(0.5));
+            Assert(coord.EvaluateTelemetryTick(2400, 2400, 80, mono.ElapsedSeconds, 50, mono.ElapsedSeconds, true, clock.UtcNow) is null, "Must respect 1s backoff.");
+
+            // At +1s -> Auto attempt #2 fails (schedules +2s), notification NOT duplicated
+            mono.AdvanceSeconds(0.6); clock.Advance(TimeSpan.FromSeconds(0.6));
+            var t2 = coord.EvaluateTelemetryTick(2400, 2400, 80, mono.ElapsedSeconds, 50, mono.ElapsedSeconds, true, clock.UtcNow);
+            Assert(t2 is { Succeeded: false } && notes.Count == 1, "Second failure must NOT duplicate notification.");
+
+            // Before +2s -> held back
+            mono.AdvanceSeconds(1.5); clock.Advance(TimeSpan.FromSeconds(1.5));
+            Assert(coord.EvaluateTelemetryTick(2400, 2400, 80, mono.ElapsedSeconds, 50, mono.ElapsedSeconds, true, clock.UtcNow) is null, "Must respect 2s backoff.");
+
+            // At +2s -> Auto attempt #3 succeeds -> AutoConfirmed + single resolved notification!
+            mono.AdvanceSeconds(0.6); clock.Advance(TimeSpan.FromSeconds(0.6));
+            var t3 = coord.EvaluateTelemetryTick(2400, 2400, 80, mono.ElapsedSeconds, 50, mono.ElapsedSeconds, true, clock.UtcNow);
+            Assert(t3 is { Succeeded: true }, "Attempt 3 should succeed.");
+            Assert(coord.GetStatus().State == FanControlState.AutoConfirmed, "Must settle in AutoConfirmed.");
+            Assert(notes.Count == 2 && notes[1].Title.Contains("Returned", StringComparison.OrdinalIgnoreCase), "Resolved notification must fire ONCE after success.");
+            Assert(!journal.ReadDetailed().Data.HasFanSafetyObligation, "Journal fan obligation must clear after confirmed Auto.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestSliceBMonotonicWatchdogBoundaries()
+    {
+        var mono = new MockMonotonicClock();
+        var clock = new MockClock();
+        var wd = new OemThermalWatchdog(mono);
+        wd.SetManualFan(2400, clock.UtcNow, mono.ElapsedSeconds);
+
+        // CPU 81 / GPU 77 OK; CPU 82 or GPU 78 triggers
+        Assert(!wd.EvaluateMonotonic(mono.ElapsedSeconds, clock.UtcNow, 81, mono.ElapsedSeconds, 77, mono.ElapsedSeconds, true).MustRevertToAuto, "81/77 must stay allowed.");
+        Assert(wd.EvaluateMonotonic(mono.ElapsedSeconds, clock.UtcNow, 82, mono.ElapsedSeconds, 70, mono.ElapsedSeconds, true).MustRevertToAuto, "CPU 82 must revert.");
+        Assert(wd.EvaluateMonotonic(mono.ElapsedSeconds, clock.UtcNow, 70, mono.ElapsedSeconds, 78, mono.ElapsedSeconds, true).MustRevertToAuto, "GPU 78 must revert.");
+
+        // Stale boundary: cached timestamp stays 0.0 even while now advances to 9.9 then 10.0
+        double capturedAt = mono.ElapsedSeconds;
+        mono.AdvanceSeconds(9.9);
+        Assert(!wd.EvaluateMonotonic(mono.ElapsedSeconds, clock.UtcNow, 55, capturedAt, 45, capturedAt, true).MustRevertToAuto, "9.9s stale must not revert yet.");
+        mono.AdvanceSeconds(0.1);
+        Assert(wd.EvaluateMonotonic(mono.ElapsedSeconds, clock.UtcNow, 55, capturedAt, 45, capturedAt, true).MustRevertToAuto, "10.0s cached repaint MUST revert.");
+
+        // Single missing sensor (CPU fresh, GPU missing >= 10s) MUST revert!
+        double tNow = mono.ElapsedSeconds;
+        Assert(wd.EvaluateMonotonic(tNow, clock.UtcNow, 55, tNow, null, null, true).MustRevertToAuto, "Missing GPU sensor >=10s must revert even when CPU is fresh.");
+    }
+
+    private static void TestSliceBSuspendResumeAndQuiesce()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var oem = new ScriptedOemBackend();
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader(), oem);
+            var mono = new MockMonotonicClock();
+            var clock = new MockClock();
+            var coord = new FanControlCoordinator(exec, new OemThermalWatchdog(mono), clock, mono);
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+
+            Assert(coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true).Succeeded, "Manual apply failed.");
+            var sus = coord.HandleSuspend();
+            Assert(sus is { Succeeded: true } && coord.GetStatus().State == FanControlState.AutoConfirmed, "Suspend must revert manual fans to Auto.");
+
+            // Quiesce blocks any post-shutdown manual writes (zero post-disposal I/O)
+            int writesBefore = oem.ManualWrites;
+            coord.QuiesceNewManualWrites();
+            var afterQuiesce = coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true);
+            Assert(!afterQuiesce.Succeeded && oem.ManualWrites == writesBefore, "Quiesced coordinator must send zero manual writes.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestSliceBFailedReplacementAndPresetKeepsSupervision()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var oem = new ScriptedOemBackend();
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader(), oem);
+            var mono = new MockMonotonicClock();
+            var clock = new MockClock();
+            var coord = new FanControlCoordinator(exec, new OemThermalWatchdog(mono), clock, mono);
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+
+            Assert(coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true).Succeeded, "Initial manual apply failed.");
+            // Pre-check SafeCore rejection on replacement (e.g. out-of-range RPM 1000) MUST retain 2400 RPM supervision!
+            var bad = coord.RequestManualRpm(1000, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true);
+            Assert(!bad.Succeeded && coord.GetStatus().State == FanControlState.ManualConfirmed && coord.GetStatus().ConfirmedRpm == 2400,
+                "Rejected replacement must preserve existing 2400 RPM supervision.");
+
+            // Failed preset change (Performance on USB-C) must NOT clear manual supervision!
+            var badPreset = coord.ApplySafePerfPreset(RazerSafePerfPreset.Performance, ctx);
+            Assert(!badPreset.Succeeded && coord.GetStatus().State == FanControlState.ManualConfirmed,
+                "Failed preset switch must retain manual supervision.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestSliceBCommitFailureTriggersAuto()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            // Write #1 + #2 = pre-write journal + backup; Write #3 = post-write commit -> fail!
+            var faulty = new FaultyJournalFileOps { FailWriteAfterSuccessCount = 2 };
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"), faulty);
+            var oem = new ScriptedOemBackend();
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader(), oem);
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+
+            var res = exec.SetOemFanManualRpm(2400, ctx, 55, 44);
+            Assert(!res.Succeeded && oem.AutoWrites >= 1, "Journal commit failure after manual write must trigger immediate Auto revert.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestSliceBStaleCompletionCannotOverwriteAuto()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            using var enteredWrite = new ManualResetEventSlim(false);
+            using var releaseWrite = new ManualResetEventSlim(false);
+            var oem = new BlockingOemBackend(enteredWrite, releaseWrite);
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader(), oem);
+            var mono = new MockMonotonicClock();
+            var clock = new MockClock();
+            var coord = new FanControlCoordinator(exec, new OemThermalWatchdog(mono), clock, mono);
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+
+            var manualTask = Task.Run(() => coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true));
+            Assert(enteredWrite.Wait(TimeSpan.FromSeconds(5)), "Manual apply never reached backend.");
+
+            // Emergency Auto fires concurrently and finishes while manual is still returning!
+            var autoTask = Task.Run(() => coord.RequestAutoRevert("Emergency CPU 82C."));
+            // Release manual slightly later
+            Thread.Sleep(50);
+            releaseWrite.Set();
+            var manualRes = manualTask.Result;
+            var autoRes = autoTask.Result;
+            Assert(autoRes.Succeeded, $"Emergency Auto should succeed: {autoRes.Message}");
+            Assert(!manualRes.Succeeded, "Superseded stale manual completion must NOT report success over emergency Auto.");
+            Assert(coord.GetStatus().State == FanControlState.AutoConfirmed, "Final state must stay AutoConfirmed.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private sealed class BlockingOemBackend : IRazerOemControlBackend
+    {
+        private readonly ManualResetEventSlim _entered;
+        private readonly ManualResetEventSlim _release;
+        public BlockingOemBackend(ManualResetEventSlim entered, ManualResetEventSlim release) { _entered = entered; _release = release; }
+        public bool IsVerifiedBlade16Available => true;
+        public bool TrySetFanAuto(RazerSafePerfPreset perfPreset, out string error) { error = string.Empty; return true; }
+        public bool TrySetFanManualRpm(int rpm, out string error) { _entered.Set(); _release.Wait(); error = string.Empty; return true; }
+        public bool TrySetBatteryChargeLimit(int percent, out string error) { error = string.Empty; return true; }
+        public bool TrySetKeyboardBrightness(int percent, out string error) { error = string.Empty; return true; }
+        public bool TrySetLidLogoPower(bool enabled, out string error) { error = string.Empty; return true; }
+        public bool TryReadBatteryChargeLimit(out int percent) { percent = 100; return true; }
+        public bool TryReadKeyboardBrightness(out int percent) { percent = 50; return true; }
+        public bool TryReadLidLogoPower(out bool enabled) { enabled = true; return true; }
+        public bool TryReadPerfAndFanMode(out string? perfMode, out string? fanMode) { perfMode = "Balanced"; fanMode = "Auto"; return true; }
     }
 
     private static void AssertThrows<TException>(Action action) where TException : Exception

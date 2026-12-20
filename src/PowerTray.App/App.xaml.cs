@@ -537,14 +537,79 @@ public partial class App : System.Windows.Application
 
     private void OnSessionEnding(object sender, SessionEndingCancelEventArgs e)
     {
-        // Mark clean shutdown on Windows restart/logoff so normal reboots never trigger CrashGuard safe mode.
-        ExitApplication();
+        // Windows restart/logoff is non-interactive — force bounded fan release attempt and keep journal if unconfirmed.
+        ExitApplicationCore(interactive: false, forceExitWithPending: true);
     }
 
     private void ExitApplication()
     {
+        ExitApplicationCore(interactive: true, forceExitWithPending: false);
+    }
+
+    private async void ExitApplicationCore(bool interactive, bool forceExitWithPending)
+    {
         if (_exiting) return;
         _exiting = true;
+
+        AppController? ctrl = _controller;
+        if (ctrl is not null)
+        {
+            if (interactive)
+            {
+                // Run shutdown off the UI dispatcher with a bounded wait so callbacks cannot deadlock.
+                var shutdownTask = Task.Run(() => ctrl.Shutdown(performRestoreIfConfigured: true, forceExitWithRecoveryPending: forceExitWithPending));
+                var completed = await Task.WhenAny(shutdownTask, Task.Delay(TimeSpan.FromSeconds(8)));
+                AppController.ShutdownAttemptResult result;
+                if (completed == shutdownTask)
+                {
+                    result = await shutdownTask;
+                }
+                else
+                {
+                    result = new AppController.ShutdownAttemptResult(false, true, "Timed out confirming fans returned to OEM Auto.");
+                }
+
+                if (!result.CanExit && !forceExitWithPending)
+                {
+                    _exiting = false;
+                    MessageBoxResult choice = System.Windows.MessageBox.Show(
+                        $"Power Tray could not confirm that fans returned to OEM Auto.\n\nDetails: {result.ErrorMessage}\n\n" +
+                        "Yes = Retry returning fans to Auto now (recommended)\n" +
+                        "No = Exit anyway with recovery pending (fans may stay in manual mode until next start/reboot; Power Tray will retry at startup)\n" +
+                        "Cancel = Stay running in the tray",
+                        "Power Tray — Fan Auto Unconfirmed",
+                        MessageBoxButton.YesNoCancel,
+                        MessageBoxImage.Warning,
+                        MessageBoxResult.Yes);
+
+                    if (choice == MessageBoxResult.Yes)
+                    {
+                        ExitApplicationCore(interactive: true, forceExitWithPending: false);
+                    }
+                    else if (choice == MessageBoxResult.No)
+                    {
+                        ExitApplicationCore(interactive: true, forceExitWithPending: true);
+                    }
+                    else
+                    {
+                        UpdateTrayVisuals();
+                        if (_flyout is { IsVisible: true }) _flyout.RefreshView();
+                    }
+                    return;
+                }
+            }
+            else
+            {
+                try
+                {
+                    _ = ctrl.Shutdown(performRestoreIfConfigured: true, forceExitWithRecoveryPending: true);
+                }
+                catch
+                {
+                    // Best effort on forced session end; durable journal remains for next startup.
+                }
+            }
+        }
 
         _shutdownSignal?.Set();
         if (_activateListenerThread is { IsAlive: true })
@@ -562,11 +627,11 @@ public partial class App : System.Windows.Application
         _bgTrimTimer?.Dispose();
         _bgTrimTimer = null;
 
-        if (_controller is not null)
+        if (ctrl is not null)
         {
-            _controller.StateUpdated -= OnStateUpdated;
-            _controller.NotificationRequested -= OnNotificationRequested;
-            _controller.ThemePreferenceChanged -= OnThemePreferenceChanged;
+            ctrl.StateUpdated -= OnStateUpdated;
+            ctrl.NotificationRequested -= OnNotificationRequested;
+            ctrl.ThemePreferenceChanged -= OnThemePreferenceChanged;
         }
 
         _flyout?.Close();
@@ -583,7 +648,6 @@ public partial class App : System.Windows.Application
         _currentTrayIconHandle?.Dispose();
         _currentTrayIconHandle = null;
 
-        _controller?.Shutdown(performRestoreIfConfigured: true);
         _activateEvent?.Dispose();
         _shutdownSignal?.Dispose();
         _singleInstanceMutex?.Dispose();

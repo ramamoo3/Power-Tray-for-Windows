@@ -7,4 +7,8 @@
   <ItemGroup>
     <ProjectReference Include="..\PowerTray.Core\PowerTray.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="PowerTray.Windows" />
+    <InternalsVisibleTo Include="PowerTray.Tests" />
+  </ItemGroup>
 </Project>

@@ -12,6 +12,13 @@ public sealed class MockClock : IClock
     public void Advance(TimeSpan delta) => UtcNow += delta;
 }
 
+public sealed class MockMonotonicClock : IMonotonicClock
+{
+    public double ElapsedSeconds { get; set; }
+    public void Advance(TimeSpan delta) => ElapsedSeconds += delta.TotalSeconds;
+    public void AdvanceSeconds(double seconds) => ElapsedSeconds += seconds;
+}
+
 public sealed class MockSystemInfoReader : ISystemInfoReader
 {
     public HardwareFingerprint Fingerprint { get; set; } = new(

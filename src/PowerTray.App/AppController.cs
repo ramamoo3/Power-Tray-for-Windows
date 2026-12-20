@@ -2,6 +2,7 @@ using System.IO;
 using System.Text.Json;
 using Microsoft.Win32;
 using PowerTray.Core;
+using PowerTray.Platform;
 using PowerTray.Safety;
 using PowerTray.Windows;
 
@@ -16,6 +17,8 @@ internal sealed class AppController : IDisposable
 {
     private readonly WindowsPlatformHost _host = new();
     private readonly DiagnosticLogger _logger = new();
+    private readonly StopwatchMonotonicClock _monoClock = new();
+    private readonly FanControlCoordinator _fanCoordinator;
     private readonly object _workLock = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly AutoResetEvent _wakeSignal = new(false);
@@ -23,6 +26,10 @@ internal sealed class AppController : IDisposable
     private readonly Thread _workerThread;
 
     private DateTimeOffset _lastConflictCheckUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset? _lastCpuCapturedUtc;
+    private double? _lastCpuSampleMono;
+    private DateTimeOffset? _lastGpuCapturedUtc;
+    private double? _lastGpuSampleMono;
     private volatile bool _isSuspended;
     private volatile bool _isSessionLocked;
     private volatile bool _isUiVisible;
@@ -53,7 +60,9 @@ internal sealed class AppController : IDisposable
     public event Action? ThemePreferenceChanged;
 
     public bool IsVerifiedBlade16Hid => _host.ThermalFans.IsVerifiedBlade16Available || Snapshot.Thermal.IsVerifiedBlade16Hid;
-    public int? ActiveManualFanRpm => _host.ThermalWatchdog.ActiveManualFanRpm;
+    public int? ActiveManualFanRpm => _fanCoordinator.GetStatus().ConfirmedRpm;
+    public FanControlStatus FanStatus => _fanCoordinator.GetStatus();
+    public bool HasPendingFanRecovery => _fanCoordinator.GetStatus().NeedsRecoveryAction || CachedJournal.HasFanSafetyObligation;
 
     internal static bool ReadStartWithWindowsRegistry()
     {
@@ -77,6 +86,15 @@ internal sealed class AppController : IDisposable
 
     public AppController()
     {
+        _fanCoordinator = new FanControlCoordinator(_host.Executor, _host.ThermalWatchdog, _host.Clock, _monoClock);
+        _fanCoordinator.NotificationRequested += (title, body) =>
+        {
+            if (Config?.NotifyOnChange == true || title.Contains("Unconfirmed", StringComparison.OrdinalIgnoreCase))
+            {
+                NotificationRequested?.Invoke(title, body);
+            }
+        };
+
         CachedCrashGuard = _host.CrashGuard.MarkSessionStart();
         CrashSafeModeTriggered = CachedCrashGuard.SafeModeTriggered;
 
@@ -126,10 +144,12 @@ internal sealed class AppController : IDisposable
             if (!startupRestore.IsComplete)
             {
                 Config.AdaptiveEnabled = false;
+                _fanCoordinator.SeedFromJournal(afterRead.Data);
                 SetBanner($"Recovery pending ({startupRestore.PendingCount} item(s)). Click Restore to retry.", isSuccess: false);
             }
             else if (!startupRestore.IsVerifiedNoOp)
             {
+                _fanCoordinator.SyncAfterRestore(afterRead.Data, fanWasVerifiedAuto: startupRestore.Resources.Any(r => r.ResourceId == "RestoreOemFanManual" && r.IsResolved));
                 SetBanner("Recovered interrupted settings from previous session.", isSuccess: true);
             }
         }
@@ -162,7 +182,7 @@ internal sealed class AppController : IDisposable
 
     private int ComputePollIntervalSeconds()
     {
-        if (_isUiVisible)
+        if (_isUiVisible || _fanCoordinator.GetStatus().State == FanControlState.RecoveryPending)
         {
             return Config.ActivePollIntervalSeconds;
         }
@@ -280,11 +300,11 @@ internal sealed class AppController : IDisposable
                 {
                     if (!_disposed)
                     {
-                        if (_host.ThermalWatchdog.ActiveManualFanRpm.HasValue)
+                        OperationResult? fanRes = _fanCoordinator.HandleSuspend();
+                        if (fanRes is not null)
                         {
-                            _host.Executor.EmergencyRevertFanToAuto("System sleep safety revert — fans returned to OEM Auto.");
-                            _host.ThermalWatchdog.ClearManualFan();
                             CachedJournal = _host.Journal.Load();
+                            _logger.Log("OEM_FAN", $"Suspend Auto revert (ok={fanRes.Succeeded}): {fanRes.Message}", Config.PersistDiagnosticLogs);
                         }
                         _host.HandleSuspend();
                     }
@@ -296,17 +316,21 @@ internal sealed class AppController : IDisposable
         if (mode == PowerModes.Resume)
         {
             _isSuspended = false;
+            _lastCpuCapturedUtc = null;
+            _lastCpuSampleMono = null;
+            _lastGpuCapturedUtc = null;
+            _lastGpuSampleMono = null;
             _logger.Log("POWER", "System resumed from sleep — refreshing inventory and governor.", Config.PersistDiagnosticLogs);
             Task.Run(() =>
             {
                 lock (_workLock)
                 {
                     if (_disposed || _isSuspended) return;
-                    if (_host.ThermalWatchdog.ActiveManualFanRpm.HasValue)
+                    OperationResult? fanRes = _fanCoordinator.HandleResume();
+                    if (fanRes is not null)
                     {
-                        _host.Executor.EmergencyRevertFanToAuto("System resume safety revert — fans returned to OEM Auto.");
-                        _host.ThermalWatchdog.ClearManualFan();
                         CachedJournal = _host.Journal.Load();
+                        _logger.Log("OEM_FAN", $"Resume Auto revert (ok={fanRes.Succeeded}): {fanRes.Message}", Config.PersistDiagnosticLogs);
                     }
                     _host.Governor.Reset();
                     RefreshInventoryLocked();
@@ -383,25 +407,23 @@ internal sealed class AppController : IDisposable
 
         Snapshot = _host.CollectTelemetry(Config, suspended: _isSuspended, displayOff: _isSessionLocked, scope: scope);
         History.Add(Snapshot);
+        UpdateMonotonicThermalTimestamps(Snapshot);
 
-        if (_host.ThermalWatchdog.ActiveManualFanRpm.HasValue)
+        if (_fanCoordinator.IsSupervisionActive)
         {
-            WatchdogVerdict verdict = _host.ThermalWatchdog.Evaluate(
-                _host.Clock.UtcNow,
-                Snapshot.Thermal.CpuTempC.IsAvailable ? Snapshot.Thermal.CpuTempC.Value : null,
-                Snapshot.Thermal.GpuTempC.IsAvailable ? Snapshot.Thermal.GpuTempC.Value : null,
-                Config.EnableReadOnlyEcSensors);
-            if (verdict.MustRevertToAuto)
+            int? fan1 = Snapshot.Thermal.Fan1Rpm.IsAvailable ? Snapshot.Thermal.Fan1Rpm.Value : null;
+            int? fan2 = Snapshot.Thermal.Fan2Rpm.IsAvailable ? Snapshot.Thermal.Fan2Rpm.Value : null;
+            int? cpuC = Snapshot.Thermal.CpuTempC.IsAvailable ? Snapshot.Thermal.CpuTempC.Value : null;
+            int? gpuC = Snapshot.Thermal.GpuTempC.IsAvailable ? Snapshot.Thermal.GpuTempC.Value : null;
+            OperationResult? fanTickRes = _fanCoordinator.EvaluateTelemetryTick(
+                fan1, fan2, cpuC, _lastCpuSampleMono, gpuC, _lastGpuSampleMono, Config.EnableReadOnlyEcSensors, _host.Clock.UtcNow);
+            if (fanTickRes is not null)
             {
-                OperationResult revertRes = _host.Executor.EmergencyRevertFanToAuto(verdict.Reason!);
-                _host.ThermalWatchdog.ClearManualFan();
-                CachedJournal = _host.Journal.Load();
-                _logger.Log("THERMAL_WATCHDOG", $"{verdict.Reason} (ok={revertRes.Succeeded})", Config.PersistDiagnosticLogs);
-                SetBanner(verdict.Reason, isSuccess: false);
-                if (Config.NotifyOnChange)
-                {
-                    NotificationRequested?.Invoke("Thermal Watchdog — Fans Returned to Auto", verdict.Reason!);
-                }
+                JournalReadResult jAfter = _host.Journal.ReadDetailed();
+                CachedJournalStatus = jAfter.Status;
+                CachedJournal = jAfter.Data;
+                _logger.Log("THERMAL_WATCHDOG", $"{fanTickRes.Message} (ok={fanTickRes.Succeeded})", Config.PersistDiagnosticLogs);
+                SetBanner(fanTickRes.Succeeded ? fanTickRes.Message : $"Fan Auto unconfirmed — Retry: {fanTickRes.Message}", isSuccess: false);
             }
         }
 
@@ -460,11 +482,14 @@ internal sealed class AppController : IDisposable
                 {
                     Config.AdaptiveEnabled = false;
                     Config.ManualPinnedProfile = null;
-                    if (_host.ThermalWatchdog.ActiveManualFanRpm.HasValue)
+                    if (_fanCoordinator.IsSupervisionActive)
                     {
-                        _host.Executor.EmergencyRevertFanToAuto("Power Control paused — fans returned to OEM Auto.");
-                        _host.ThermalWatchdog.ClearManualFan();
+                        OperationResult revertRes = _fanCoordinator.RequestAutoRevert("Power Control paused — fans returned to OEM Auto.", RazerSafePerfPreset.Balanced, isEmergency: true);
                         CachedJournal = _host.Journal.Load();
+                        if (!revertRes.Succeeded)
+                        {
+                            SetBanner($"Fan Auto unconfirmed — Retry: {revertRes.Message}", isSuccess: false);
+                        }
                     }
                 }
                 else
@@ -761,11 +786,14 @@ internal sealed class AppController : IDisposable
             {
                 if (_disposed) return;
                 Config.EnableReadOnlyEcSensors = enabled;
-                if (!enabled && _host.ThermalWatchdog.ActiveManualFanRpm.HasValue)
+                if (!enabled && _fanCoordinator.IsSupervisionActive)
                 {
-                    _host.Executor.EmergencyRevertFanToAuto("EC sensors disabled — fans returned to OEM Auto.");
-                    _host.ThermalWatchdog.ClearManualFan();
+                    OperationResult revertRes = _fanCoordinator.RequestAutoRevert("EC sensors disabled — fans returned to OEM Auto.", RazerSafePerfPreset.Balanced, isEmergency: true);
                     CachedJournal = _host.Journal.Load();
+                    if (!revertRes.Succeeded)
+                    {
+                        SetBanner($"Fan Auto unconfirmed — Retry: {revertRes.Message}", isSuccess: false);
+                    }
                 }
                 _host.ConfigStore.Save(Config);
                 Capabilities = _host.EvaluateCapabilities(Config, Inventory);
@@ -882,11 +910,14 @@ internal sealed class AppController : IDisposable
             lock (_workLock)
             {
                 if (_disposed) return;
-                if (!enabled && _host.ThermalWatchdog.ActiveManualFanRpm.HasValue)
+                if (!enabled && _fanCoordinator.IsSupervisionActive)
                 {
-                    _host.Executor.EmergencyRevertFanToAuto("OEM HID controls disabled — fans returned to OEM Auto.");
-                    _host.ThermalWatchdog.ClearManualFan();
+                    OperationResult revertRes = _fanCoordinator.RequestAutoRevert("OEM HID controls disabled — fans returned to OEM Auto.", RazerSafePerfPreset.Balanced, isEmergency: true);
                     CachedJournal = _host.Journal.Load();
+                    if (!revertRes.Succeeded)
+                    {
+                        SetBanner($"Fan Auto unconfirmed — Retry: {revertRes.Message}", isSuccess: false);
+                    }
                 }
                 Config.AllowAuditedOemHidControls = enabled;
                 _host.ConfigStore.Save(Config);
@@ -926,15 +957,14 @@ internal sealed class AppController : IDisposable
             {
                 if (_disposed) return;
                 Snapshot = _host.CollectTelemetry(Config, scope: TelemetryPollScope.FullUiVisible);
+                UpdateMonotonicThermalTimestamps(Snapshot);
                 SafeCoreContext ctx = _host.BuildSafeCoreContext(Config, Snapshot, isExplicitUserAction: true);
-                OperationResult res = _host.Executor.SetOemFanAuto(ctx);
-                if (res.Succeeded)
-                {
-                    _host.ThermalWatchdog.ClearManualFan();
-                }
-                CachedJournal = _host.Journal.Load();
+                OperationResult res = _fanCoordinator.RequestAutoRevert("Fans returned to OEM Auto.", targetPreset: null, isEmergency: false, userCtx: ctx);
+                JournalReadResult jRead = _host.Journal.ReadDetailed();
+                CachedJournalStatus = jRead.Status;
+                CachedJournal = jRead.Data;
                 _logger.Log(res.Succeeded ? "OEM_FAN" : "OEM_FAN_DENY", res.Message, Config.PersistDiagnosticLogs);
-                SetBanner(res.Message, isSuccess: res.Succeeded);
+                SetBanner(res.Succeeded ? res.Message : $"Fan Auto unconfirmed — Retry: {res.Message}", isSuccess: res.Succeeded);
                 RefreshTickLocked(evaluateAndApply: false);
             }
         });
@@ -948,15 +978,15 @@ internal sealed class AppController : IDisposable
             {
                 if (_disposed) return;
                 Snapshot = _host.CollectTelemetry(Config, scope: TelemetryPollScope.FullUiVisible);
+                UpdateMonotonicThermalTimestamps(Snapshot);
                 int? cpuC = Snapshot.Thermal.CpuTempC.IsAvailable ? Snapshot.Thermal.CpuTempC.Value : null;
                 int? gpuC = Snapshot.Thermal.GpuTempC.IsAvailable ? Snapshot.Thermal.GpuTempC.Value : null;
                 SafeCoreContext ctx = _host.BuildSafeCoreContext(Config, Snapshot, isExplicitUserAction: true);
-                OperationResult res = _host.Executor.SetOemFanManualRpm(rpm, ctx, cpuC, gpuC);
-                if (res.Succeeded)
-                {
-                    _host.ThermalWatchdog.SetManualFan(rpm, _host.Clock.UtcNow);
-                }
-                CachedJournal = _host.Journal.Load();
+                OperationResult res = _fanCoordinator.RequestManualRpm(
+                    rpm, ctx, cpuC, _lastCpuSampleMono, gpuC, _lastGpuSampleMono, Config.EnableReadOnlyEcSensors);
+                JournalReadResult jRead = _host.Journal.ReadDetailed();
+                CachedJournalStatus = jRead.Status;
+                CachedJournal = jRead.Data;
                 _logger.Log(res.Succeeded ? "OEM_FAN" : "OEM_FAN_DENY", $"Manual {rpm} RPM: {res.Message}", Config.PersistDiagnosticLogs);
                 SetBanner(res.Message, isSuccess: res.Succeeded);
                 RefreshTickLocked(evaluateAndApply: false);
@@ -972,13 +1002,12 @@ internal sealed class AppController : IDisposable
             {
                 if (_disposed) return;
                 Snapshot = _host.CollectTelemetry(Config, scope: TelemetryPollScope.FullUiVisible);
+                UpdateMonotonicThermalTimestamps(Snapshot);
                 SafeCoreContext ctx = _host.BuildSafeCoreContext(Config, Snapshot, isExplicitUserAction: true);
-                OperationResult res = _host.Executor.SetOemPerfPreset(preset, ctx);
-                if (res.Succeeded)
-                {
-                    _host.ThermalWatchdog.ClearManualFan();
-                }
-                CachedJournal = _host.Journal.Load();
+                OperationResult res = _fanCoordinator.ApplySafePerfPreset(preset, ctx);
+                JournalReadResult jRead = _host.Journal.ReadDetailed();
+                CachedJournalStatus = jRead.Status;
+                CachedJournal = jRead.Data;
                 _logger.Log(res.Succeeded ? "OEM_PERF" : "OEM_PERF_DENY", $"OEM preset {preset}: {res.Message}", Config.PersistDiagnosticLogs);
                 SetBanner(res.Message, isSuccess: res.Succeeded);
                 RefreshTickLocked(evaluateAndApply: false);
@@ -1058,10 +1087,8 @@ internal sealed class AppController : IDisposable
                 CachedJournalStatus = afterRead.Status;
                 CachedJournal = afterRead.Data;
 
-                if (afterRead.IsReadable && !afterRead.Data.HasFanSafetyObligation)
-                {
-                    _host.ThermalWatchdog.ClearManualFan();
-                }
+                bool fanVerified = summary.Resources.Any(r => r.ResourceId is "RestoreOemFanManual" or "RestoreOemFan" && r.IsResolved);
+                _fanCoordinator.SyncAfterRestore(afterRead.Data, fanWasVerifiedAuto: fanVerified || (afterRead.IsReadable && !afterRead.Data.HasFanSafetyObligation));
 
                 _logger.Log("RESTORE",
                     $"RestoreAll complete={summary.IsComplete} pending={summary.PendingCount}: {string.Join(" | ", summary.Resources.Select(r => $"{r.ResourceId}={r.Outcome}"))}",
@@ -1117,14 +1144,93 @@ internal sealed class AppController : IDisposable
         });
     }
 
-    public void Shutdown(bool performRestoreIfConfigured)
+    private void UpdateMonotonicThermalTimestamps(TelemetrySnapshot snap)
     {
-        if (_disposed) return;
-        _disposed = true;
+        double nowMono = _monoClock.ElapsedSeconds;
+        if (snap.Thermal.CpuTempC.IsAvailable &&
+            (!_lastCpuCapturedUtc.HasValue || snap.Thermal.CpuTempC.TimestampUtc > _lastCpuCapturedUtc.Value))
+        {
+            _lastCpuCapturedUtc = snap.Thermal.CpuTempC.TimestampUtc;
+            _lastCpuSampleMono = nowMono;
+        }
+        if (snap.Thermal.GpuTempC.IsAvailable &&
+            (!_lastGpuCapturedUtc.HasValue || snap.Thermal.GpuTempC.TimestampUtc > _lastGpuCapturedUtc.Value))
+        {
+            _lastGpuCapturedUtc = snap.Thermal.GpuTempC.TimestampUtc;
+            _lastGpuSampleMono = nowMono;
+        }
+    }
 
-        _statusChangeDebounceTimer.Dispose();
-        _cts.Cancel();
-        try { _wakeSignal.Set(); } catch { }
+    public sealed record ShutdownAttemptResult(bool CanExit, bool FanRecoveryPending, string? ErrorMessage);
+
+    public ShutdownAttemptResult Shutdown(bool performRestoreIfConfigured, bool forceExitWithRecoveryPending = false)
+    {
+        if (_disposed) return new ShutdownAttemptResult(true, false, null);
+
+        // 1. Quiesce new manual writes FIRST while HID transport & watchdog are still alive.
+        _fanCoordinator.QuiesceNewManualWrites();
+
+        bool fanFailed = false;
+        string? fanErr = null;
+        bool routineRestoreFailed = false;
+
+        lock (_workLock)
+        {
+            // 2. Release manual fan control INDEPENDENTLY of Config.RestoreOnFullExit.
+            if (_fanCoordinator.IsSupervisionActive || CachedJournal.HasFanSafetyObligation)
+            {
+                OperationResult fanRes = _fanCoordinator.RequestAutoRevert(
+                    "Application exit safety release — fans returned to OEM Auto.",
+                    RazerSafePerfPreset.Balanced,
+                    isEmergency: true);
+                JournalReadResult jAfterFan = _host.Journal.ReadDetailed();
+                CachedJournalStatus = jAfterFan.Status;
+                CachedJournal = jAfterFan.Data;
+
+                if (!fanRes.Succeeded || !fanRes.WasVerifiedByReadBack || jAfterFan.Data.HasFanSafetyObligation)
+                {
+                    fanFailed = true;
+                    fanErr = fanRes.Message;
+                    if (!forceExitWithRecoveryPending)
+                    {
+                        SetBanner($"Fan Auto unconfirmed — Retry: {fanErr}", isSuccess: false);
+                        StateUpdated?.Invoke();
+                        return new ShutdownAttemptResult(CanExit: false, FanRecoveryPending: true, ErrorMessage: fanErr);
+                    }
+                }
+            }
+
+            // 3. Stop background polling now that fan safety attempt finished (or user explicitly chose exit-with-recovery-pending).
+            _disposed = true;
+            _statusChangeDebounceTimer.Dispose();
+            _cts.Cancel();
+            try { _wakeSignal.Set(); } catch { }
+
+            if (performRestoreIfConfigured && Config.RestoreOnFullExit)
+            {
+                RestoreSummary summary = _host.Executor.RestoreAllDetailed();
+                LastRestoreSummary = summary;
+                routineRestoreFailed = !summary.IsComplete;
+                if (!summary.IsComplete && !forceExitWithRecoveryPending && summary.HasSafetyFailure)
+                {
+                    _logger.Log("SHUTDOWN", $"Exit continuing with unresolved recovery (pending={summary.PendingCount}).", Config.PersistDiagnosticLogs);
+                }
+            }
+            else if (!fanFailed)
+            {
+                _host.Executor.TryMarkRetainedOnCleanExit(out _);
+            }
+
+            if (!fanFailed && !routineRestoreFailed)
+            {
+                _host.CrashGuard.MarkCleanExit();
+                _logger.Log("SHUTDOWN", $"Clean shutdown (restoreIfConfigured={performRestoreIfConfigured && Config.RestoreOnFullExit}).", Config.PersistDiagnosticLogs);
+            }
+            else
+            {
+                _logger.Log("SHUTDOWN", $"Shutdown with unresolved recovery obligation (fanFailed={fanFailed}, routineFailed={routineRestoreFailed}).", Config.PersistDiagnosticLogs);
+            }
+        }
 
         if (_workerThread.IsAlive)
         {
@@ -1133,19 +1239,13 @@ internal sealed class AppController : IDisposable
 
         lock (_workLock)
         {
-            if (performRestoreIfConfigured && Config.RestoreOnFullExit && _host.Journal.Load().HasAnyRecordedChanges)
-            {
-                _host.Executor.RestoreAll();
-            }
-
-            _logger.Log("SHUTDOWN", $"Clean shutdown (restoreIfConfigured={performRestoreIfConfigured && Config.RestoreOnFullExit}).", Config.PersistDiagnosticLogs);
-            _host.CrashGuard.MarkCleanExit();
             _host.Dispose();
         }
 
         _wakeSignal.Dispose();
         _cts.Dispose();
+        return new ShutdownAttemptResult(true, fanFailed, fanErr);
     }
 
-    public void Dispose() => Shutdown(performRestoreIfConfigured: false);
+    public void Dispose() => _ = Shutdown(performRestoreIfConfigured: false, forceExitWithRecoveryPending: true);
 }

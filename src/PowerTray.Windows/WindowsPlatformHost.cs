@@ -99,7 +99,7 @@ public sealed class WindowsPlatformHost : IDisposable
 
         if (scope == TelemetryPollScope.BackgroundMinimal)
         {
-            ThermalFanSnapshot bgThermal = ThermalWatchdog.ActiveManualFanRpm.HasValue
+            ThermalFanSnapshot bgThermal = ThermalWatchdog.IsSupervisionActive
                 ? ThermalFans.ReadWatchdogTemperaturesOnly(config.EnableReadOnlyEcSensors)
                 : ThermalFans.ReadChargerOnlyCached(config.EnableReadOnlyEcSensors);
             IReadOnlyList<GpuAdapterInfo> bgGpus = config.AdaptiveEnabled
