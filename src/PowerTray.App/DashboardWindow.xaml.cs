@@ -441,6 +441,12 @@ public partial class DashboardWindow : Window
                 DashWatchdogBadge.Foreground = green;
                 DashWatchdogBadgeBorder.Background = (Brush)FindResource("PbSuccessFillBrush");
             }
+            else if (isManual)
+            {
+                DashWatchdogBadge.Text = "EC Manual (not supervised by Power Tray)";
+                DashWatchdogBadge.Foreground = amber;
+                DashWatchdogBadgeBorder.Background = (Brush)FindResource("PbWarningSubtleBg");
+            }
             else
             {
                 DashWatchdogBadge.Text = oemReady

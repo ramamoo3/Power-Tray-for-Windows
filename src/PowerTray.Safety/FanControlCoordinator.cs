@@ -187,6 +187,19 @@ public sealed class FanControlCoordinator
         }
     }
 
+    /// <summary>
+    /// Clears shutdown quiesce ONLY when the user explicitly cancels exit to stay running in the tray.
+    /// Does NOT clear RecoveryPending or unconfirmed manual fan supervision — manual RPM writes remain
+    /// blocked until OEM Auto is confirmed.
+    /// </summary>
+    public void ResumeAfterCancelledShutdown()
+    {
+        lock (_stateLock)
+        {
+            _quiesced = false;
+        }
+    }
+
     public OperationResult RequestManualRpm(
         int rpm,
         SafeCoreContext ctx,

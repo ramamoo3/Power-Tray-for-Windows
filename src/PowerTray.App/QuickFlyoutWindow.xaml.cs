@@ -84,6 +84,7 @@ public partial class QuickFlyoutWindow : Window
                 {
                     _profilesExpanded = false;
                     ProfileSelectorPanel.Visibility = Visibility.Collapsed;
+                    BtnChangeProfile.Content = "Change profile";
                     args.Handled = true;
                 }
                 else if (_detailsExpanded)
@@ -349,6 +350,8 @@ public partial class QuickFlyoutWindow : Window
                 OemWriteControlsPanel.Visibility = verified029F && oemOptIn ? Visibility.Visible : Visibility.Collapsed;
                 OemUnlockButton.Visibility = verified029F && !oemOptIn ? Visibility.Visible : Visibility.Collapsed;
 
+                bool ecIsManual = th.EcFanMode.IsAvailable &&
+                    string.Equals(th.EcFanMode.Value, "Manual", StringComparison.OrdinalIgnoreCase);
                 FanControlStatus fsBadge = _controller.FanStatus;
                 if (fsBadge.NeedsRecoveryAction)
                 {
@@ -361,6 +364,12 @@ public partial class QuickFlyoutWindow : Window
                     FlyoutWatchdogBadgeText.Text = "Watchdog active (≥82°C CPU / ≥78°C GPU / ≥10s stale)";
                     FlyoutWatchdogBadgeText.Foreground = green;
                     FlyoutWatchdogBadgeBorder.Background = (Brush)FindResource("PbSuccessFillBrush");
+                }
+                else if (ecIsManual)
+                {
+                    FlyoutWatchdogBadgeText.Text = "EC Manual (not supervised by Power Tray)";
+                    FlyoutWatchdogBadgeText.Foreground = amber;
+                    FlyoutWatchdogBadgeBorder.Background = (Brush)FindResource("PbWarningSubtleBg");
                 }
                 else
                 {

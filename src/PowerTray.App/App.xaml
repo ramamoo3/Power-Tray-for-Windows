@@ -33,15 +33,17 @@
         <SolidColorBrush x:Key="PbErrorFillBrush" Color="#32FF453A"/>
         <SolidColorBrush x:Key="PbSuccessBrush" Color="#30D158"/>
         <SolidColorBrush x:Key="PbSuccessFillBrush" Color="#3230D158"/>
+        <SolidColorBrush x:Key="PbSuccessBadgeFg" Color="#111113"/>
         <SolidColorBrush x:Key="PbRamBrush" Color="#CF7AFF"/>
         <SolidColorBrush x:Key="PbRamFillBrush" Color="#30BF5AF2"/>
         <SolidColorBrush x:Key="PbThermalBrush" Color="#FFB340"/>
         <SolidColorBrush x:Key="PbThermalFillBrush" Color="#30FF9F0A"/>
+        <SolidColorBrush x:Key="PbThermalBadgeFg" Color="#111113"/>
         <SolidColorBrush x:Key="PbFanBrush" Color="#64D2FF"/>
         <SolidColorBrush x:Key="PbFanFillBrush" Color="#3064D2FF"/>
-        <SolidColorBrush x:Key="PbIndigoBrush" Color="#5E5CE6"/>
-        <SolidColorBrush x:Key="PbTealBrush" Color="#00829E"/>
-        <SolidColorBrush x:Key="PbGrayBadgeBrush" Color="#636366"/>
+        <SolidColorBrush x:Key="PbIndigoBrush" Color="#4E4CCC"/>
+        <SolidColorBrush x:Key="PbTealBrush" Color="#007B96"/>
+        <SolidColorBrush x:Key="PbGrayBadgeBrush" Color="#5E5E63"/>
         <SolidColorBrush x:Key="PbChartBg" Color="#222225"/>
         <SolidColorBrush x:Key="PbChartGrid" Color="#18FFFFFF"/>
         <SolidColorBrush x:Key="PbComboPopupBg" Color="#2E2E32"/>

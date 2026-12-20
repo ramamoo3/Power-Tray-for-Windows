@@ -61,6 +61,7 @@ internal static class ThemeManager
             // Semantic status colors (Dark, >= 4.5:1 on #2C2C2F card)
             SetBrush(res, "PbSuccessBrush", Color.FromRgb(0x30, 0xD1, 0x58));
             SetBrush(res, "PbSuccessFillBrush", Color.FromArgb(0x32, 0x30, 0xD1, 0x58));
+            SetBrush(res, "PbSuccessBadgeFg", Color.FromRgb(0x11, 0x11, 0x13));
             SetBrush(res, "PbWarningBrush", Color.FromRgb(0xFF, 0xB3, 0x40));
             SetBrush(res, "PbWarningSubtleBg", Color.FromRgb(0x3A, 0x30, 0x1E));
             SetBrush(res, "PbErrorBrush", Color.FromRgb(0xFF, 0x6B, 0x63));
@@ -69,11 +70,12 @@ internal static class ThemeManager
             SetBrush(res, "PbRamFillBrush", Color.FromArgb(0x30, 0xBF, 0x5A, 0xF2));
             SetBrush(res, "PbThermalBrush", Color.FromRgb(0xFF, 0xB3, 0x40));
             SetBrush(res, "PbThermalFillBrush", Color.FromArgb(0x30, 0xFF, 0x9F, 0x0A));
+            SetBrush(res, "PbThermalBadgeFg", Color.FromRgb(0x11, 0x11, 0x13));
             SetBrush(res, "PbFanBrush", Color.FromRgb(0x64, 0xD2, 0xFF));
             SetBrush(res, "PbFanFillBrush", Color.FromArgb(0x30, 0x64, 0xD2, 0xFF));
-            SetBrush(res, "PbIndigoBrush", Color.FromRgb(0x5E, 0x5C, 0xE6));
-            SetBrush(res, "PbTealBrush", Color.FromRgb(0x00, 0x82, 0x9E));
-            SetBrush(res, "PbGrayBadgeBrush", Color.FromRgb(0x63, 0x63, 0x66));
+            SetBrush(res, "PbIndigoBrush", Color.FromRgb(0x4E, 0x4C, 0xCC));
+            SetBrush(res, "PbTealBrush", Color.FromRgb(0x00, 0x7B, 0x96));
+            SetBrush(res, "PbGrayBadgeBrush", Color.FromRgb(0x5E, 0x5E, 0x63));
             SetBrush(res, "PbChartBg", Color.FromRgb(0x22, 0x22, 0x25));
             SetBrush(res, "PbChartGrid", Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF));
             SetBrush(res, "PbComboPopupBg", Color.FromRgb(0x2E, 0x2E, 0x32));
@@ -102,6 +104,7 @@ internal static class ThemeManager
             // Semantic status colors (Light, >= 4.5:1 on #FFFFFF card)
             SetBrush(res, "PbSuccessBrush", Color.FromRgb(0x10, 0x7C, 0x10));
             SetBrush(res, "PbSuccessFillBrush", Color.FromArgb(0x24, 0x10, 0x7C, 0x10));
+            SetBrush(res, "PbSuccessBadgeFg", Color.FromRgb(0xFF, 0xFF, 0xFF));
             SetBrush(res, "PbWarningBrush", Color.FromRgb(0x9A, 0x57, 0x00));
             SetBrush(res, "PbWarningSubtleBg", Color.FromRgb(0xFF, 0xF4, 0xDC));
             SetBrush(res, "PbErrorBrush", Color.FromRgb(0xC4, 0x2B, 0x1C));
@@ -110,6 +113,7 @@ internal static class ThemeManager
             SetBrush(res, "PbRamFillBrush", Color.FromArgb(0x24, 0x7B, 0x2C, 0xB8));
             SetBrush(res, "PbThermalBrush", Color.FromRgb(0x9A, 0x57, 0x00));
             SetBrush(res, "PbThermalFillBrush", Color.FromArgb(0x24, 0x9A, 0x57, 0x00));
+            SetBrush(res, "PbThermalBadgeFg", Color.FromRgb(0xFF, 0xFF, 0xFF));
             SetBrush(res, "PbFanBrush", Color.FromRgb(0x00, 0x6C, 0x99));
             SetBrush(res, "PbFanFillBrush", Color.FromArgb(0x24, 0x00, 0x6C, 0x99));
             SetBrush(res, "PbIndigoBrush", Color.FromRgb(0x47, 0x45, 0xB5));

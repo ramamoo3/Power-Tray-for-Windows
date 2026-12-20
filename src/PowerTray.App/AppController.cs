@@ -34,6 +34,7 @@ internal sealed class AppController : IDisposable
     private int _consecutivePollErrors;
     private DateTimeOffset _lastWatchdogErrorLogUtc = DateTimeOffset.MinValue;
     private int _consecutiveWatchdogErrors;
+    private int _shutdownInFlight;
     private DateTimeOffset? _lastCpuCapturedUtc;
     private double? _lastCpuSampleMono;
     private DateTimeOffset? _lastGpuCapturedUtc;
@@ -516,7 +517,7 @@ internal sealed class AppController : IDisposable
                 OperationResult? fanRes = _fanCoordinator.HandleSuspend();
                 if (fanRes is not null)
                 {
-                    CachedJournal = _host.Journal.Load();
+                    UpdateCachedJournal(_host.Journal.ReadDetailed());
                     _logger.Log("OEM_FAN", $"Suspend Auto revert (ok={fanRes.Succeeded}): {fanRes.Message}", Config.PersistDiagnosticLogs);
                 }
                 _host.HandleSuspend();
@@ -541,7 +542,7 @@ internal sealed class AppController : IDisposable
                 OperationResult? fanRes = _fanCoordinator.HandleResume();
                 if (fanRes is not null)
                 {
-                    CachedJournal = _host.Journal.Load();
+                    UpdateCachedJournal(_host.Journal.ReadDetailed());
                     _logger.Log("OEM_FAN", $"Resume Auto revert (ok={fanRes.Succeeded}): {fanRes.Message}", Config.PersistDiagnosticLogs);
                 }
                 _host.Governor.Reset();
@@ -642,7 +643,7 @@ internal sealed class AppController : IDisposable
                 alsoApplyPreferredRefreshRate: Config.AutoSwitchRefreshRate,
                 preferredHighRefreshHz: Config.PreferredHighRefreshHz);
 
-            CachedJournal = _host.Journal.Load();
+            UpdateCachedJournal(_host.Journal.ReadDetailed());
 
             if (res.Succeeded)
             {
@@ -1199,131 +1200,161 @@ internal sealed class AppController : IDisposable
         }
     }
 
+    /// <summary>
+    /// Restores normal coordinator operation after the user explicitly cancels an exit prompt
+    /// (leaves RecoveryPending intact so manual fan writes remain blocked until Auto is confirmed).
+    /// </summary>
+    public void CancelShutdown()
+    {
+        if (!_disposed)
+        {
+            _fanCoordinator.ResumeAfterCancelledShutdown();
+            SignalWatchdog();
+        }
+    }
+
     public sealed record ShutdownAttemptResult(bool CanExit, bool FanRecoveryPending, string? ErrorMessage);
 
-    public ShutdownAttemptResult Shutdown(bool performRestoreIfConfigured, bool forceExitWithRecoveryPending = false)
+    public ShutdownAttemptResult Shutdown(
+        bool performRestoreIfConfigured,
+        bool forceExitWithRecoveryPending = false,
+        int workLockTimeoutMs = 3000)
     {
         if (_disposed) return new ShutdownAttemptResult(true, false, null);
+        if (Interlocked.CompareExchange(ref _shutdownInFlight, 1, 0) != 0)
+        {
+            return new ShutdownAttemptResult(
+                CanExit: false,
+                FanRecoveryPending: true,
+                ErrorMessage: "A previous shutdown / fan Auto-revert attempt is still waiting on hardware I/O.");
+        }
 
-        // 1. Quiesce new manual writes FIRST while HID transport & watchdog are still alive.
-        _fanCoordinator.QuiesceNewManualWrites();
-
-        bool fanFailed = false;
-        string? fanErr = null;
-        bool routineRestoreFailed = false;
-        bool workLockAcquired = Monitor.TryEnter(_workLock, TimeSpan.FromSeconds(3));
         try
         {
-            if (!workLockAcquired)
-            {
-                _logger.Log("SHUTDOWN", "Timed out waiting for background work lock (3 s); attempting direct emergency fan Auto release.", Config.PersistDiagnosticLogs);
-            }
+            // 1. Quiesce new manual writes FIRST while HID transport & watchdog are still alive.
+            _fanCoordinator.QuiesceNewManualWrites();
 
-            // 2. Release manual fan control INDEPENDENTLY of Config.RestoreOnFullExit (does NOT require _workLock).
-            if (_fanCoordinator.IsSupervisionActive || CachedJournal.HasFanSafetyObligation)
-            {
-                OperationResult fanRes = _fanCoordinator.RequestAutoRevert(
-                    "Application exit safety release — fans returned to OEM Auto.",
-                    RazerSafePerfPreset.Balanced,
-                    isEmergency: true);
-                JournalReadResult jAfterFan = _host.Journal.ReadDetailed();
-                UpdateCachedJournal(jAfterFan);
-
-                if (!fanRes.Succeeded || !fanRes.WasVerifiedByReadBack || jAfterFan.Data.HasFanSafetyObligation)
-                {
-                    fanFailed = true;
-                    fanErr = fanRes.Message;
-                    if (!forceExitWithRecoveryPending)
-                    {
-                        SetBanner($"Fan Auto unconfirmed — Retry: {fanErr}", isSuccess: false);
-                        StateUpdated?.Invoke();
-                        return new ShutdownAttemptResult(CanExit: false, FanRecoveryPending: true, ErrorMessage: fanErr);
-                    }
-                }
-            }
-
-            // 3. Stop background polling & watchdog now that fan safety attempt finished (or user chose exit-with-recovery-pending).
-            _disposed = true;
-            _statusChangeDebounceTimer.Dispose();
-            _cts.Cancel();
-            try { _wakeSignal.Set(); } catch { }
-            SignalWatchdog();
-
-            if (workLockAcquired && performRestoreIfConfigured && Config.RestoreOnFullExit)
-            {
-                RestoreSummary summary = _host.Executor.RestoreAllDetailed();
-                LastRestoreSummary = summary;
-                routineRestoreFailed = !summary.IsComplete;
-                if (!summary.IsComplete && !forceExitWithRecoveryPending && summary.HasSafetyFailure)
-                {
-                    _logger.Log("SHUTDOWN", $"Exit continuing with unresolved recovery (pending={summary.PendingCount}).", Config.PersistDiagnosticLogs);
-                }
-            }
-            else if (workLockAcquired && !fanFailed)
-            {
-                _host.Executor.TryMarkRetainedOnCleanExit(out _);
-            }
-            else if (!workLockAcquired)
-            {
-                routineRestoreFailed = performRestoreIfConfigured && Config.RestoreOnFullExit;
-            }
-
-            if (!fanFailed && !routineRestoreFailed && workLockAcquired)
-            {
-                _host.CrashGuard.MarkCleanExit();
-                _logger.Log("SHUTDOWN", $"Clean shutdown (restoreIfConfigured={performRestoreIfConfigured && Config.RestoreOnFullExit}).", Config.PersistDiagnosticLogs);
-            }
-            else
-            {
-                _logger.Log("SHUTDOWN", $"Shutdown with unresolved state (workLock={workLockAcquired}, fanFailed={fanFailed}, routineFailed={routineRestoreFailed}).", Config.PersistDiagnosticLogs);
-            }
-        }
-        finally
-        {
-            if (workLockAcquired)
-            {
-                Monitor.Exit(_workLock);
-            }
-        }
-
-        if (_watchdogThread.IsAlive)
-        {
-            _watchdogThread.Join(TimeSpan.FromSeconds(1.5));
-        }
-
-        if (_workerThread.IsAlive)
-        {
-            _workerThread.Join(TimeSpan.FromSeconds(2));
-        }
-
-        if (!_workerThread.IsAlive && !_watchdogThread.IsAlive)
-        {
-            bool disposeLock = Monitor.TryEnter(_workLock, TimeSpan.FromSeconds(1));
+            bool fanFailed = false;
+            string? fanErr = null;
+            bool routineRestoreFailed = false;
+            bool workLockAcquired = Monitor.TryEnter(_workLock, TimeSpan.FromMilliseconds(Math.Clamp(workLockTimeoutMs, 250, 5000)));
             try
             {
-                if (disposeLock)
+                if (!workLockAcquired)
                 {
-                    _host.Dispose();
+                    _logger.Log("SHUTDOWN", $"Timed out waiting for background work lock ({workLockTimeoutMs} ms); attempting direct emergency fan Auto release.", Config.PersistDiagnosticLogs);
+                }
+
+                // 2. Release manual fan control INDEPENDENTLY of Config.RestoreOnFullExit (does NOT require _workLock).
+                if (_fanCoordinator.IsSupervisionActive || CachedJournal.HasFanSafetyObligation)
+                {
+                    OperationResult fanRes = _fanCoordinator.RequestAutoRevert(
+                        "Application exit safety release — fans returned to OEM Auto.",
+                        RazerSafePerfPreset.Balanced,
+                        isEmergency: true);
+                    JournalReadResult jAfterFan = _host.Journal.ReadDetailed();
+                    UpdateCachedJournal(jAfterFan);
+
+                    if (!fanRes.Succeeded || !fanRes.WasVerifiedByReadBack || jAfterFan.Data.HasFanSafetyObligation)
+                    {
+                        fanFailed = true;
+                        fanErr = fanRes.Message;
+                        if (!forceExitWithRecoveryPending)
+                        {
+                            SetBanner($"Fan Auto unconfirmed — Retry: {fanErr}", isSuccess: false);
+                            StateUpdated?.Invoke();
+                            return new ShutdownAttemptResult(CanExit: false, FanRecoveryPending: true, ErrorMessage: fanErr);
+                        }
+                    }
+                }
+
+                // 3. Stop background polling & watchdog now that fan safety attempt finished (or user chose exit-with-recovery-pending).
+                _disposed = true;
+                _statusChangeDebounceTimer.Dispose();
+                _cts.Cancel();
+                try { _wakeSignal.Set(); } catch { }
+                SignalWatchdog();
+
+                if (workLockAcquired && performRestoreIfConfigured && Config.RestoreOnFullExit)
+                {
+                    RestoreSummary summary = _host.Executor.RestoreAllDetailed();
+                    LastRestoreSummary = summary;
+                    routineRestoreFailed = !summary.IsComplete;
+                    if (!summary.IsComplete && !forceExitWithRecoveryPending && summary.HasSafetyFailure)
+                    {
+                        _logger.Log("SHUTDOWN", $"Exit continuing with unresolved recovery (pending={summary.PendingCount}).", Config.PersistDiagnosticLogs);
+                    }
+                }
+                else if (workLockAcquired && !fanFailed)
+                {
+                    _host.Executor.TryMarkRetainedOnCleanExit(out _);
+                }
+                else if (!workLockAcquired)
+                {
+                    routineRestoreFailed = performRestoreIfConfigured && Config.RestoreOnFullExit;
+                }
+
+                if (!fanFailed && !routineRestoreFailed && workLockAcquired)
+                {
+                    _host.CrashGuard.MarkCleanExit();
+                    _logger.Log("SHUTDOWN", $"Clean shutdown (restoreIfConfigured={performRestoreIfConfigured && Config.RestoreOnFullExit}).", Config.PersistDiagnosticLogs);
+                }
+                else
+                {
+                    _logger.Log("SHUTDOWN", $"Shutdown with unresolved state (workLock={workLockAcquired}, fanFailed={fanFailed}, routineFailed={routineRestoreFailed}).", Config.PersistDiagnosticLogs);
                 }
             }
             finally
             {
-                if (disposeLock)
+                if (workLockAcquired)
                 {
                     Monitor.Exit(_workLock);
                 }
             }
 
-            _watchdogSignal.Dispose();
-            _wakeSignal.Dispose();
-            _cts.Dispose();
-        }
-        else
-        {
-            _logger.Log("SHUTDOWN", $"Skipping native host disposal because background thread did not exit in time (workerAlive={_workerThread.IsAlive}, watchdogAlive={_watchdogThread.IsAlive}).", Config.PersistDiagnosticLogs);
-        }
+            if (_watchdogThread.IsAlive)
+            {
+                _watchdogThread.Join(TimeSpan.FromSeconds(1.5));
+            }
 
-        return new ShutdownAttemptResult(true, fanFailed, fanErr);
+            if (_workerThread.IsAlive)
+            {
+                _workerThread.Join(TimeSpan.FromSeconds(2));
+            }
+
+            if (!_workerThread.IsAlive && !_watchdogThread.IsAlive)
+            {
+                bool disposeLock = Monitor.TryEnter(_workLock, TimeSpan.FromSeconds(1));
+                try
+                {
+                    if (disposeLock)
+                    {
+                        _host.Dispose();
+                    }
+                }
+                finally
+                {
+                    if (disposeLock)
+                    {
+                        Monitor.Exit(_workLock);
+                    }
+                }
+
+                _watchdogSignal.Dispose();
+                _wakeSignal.Dispose();
+                _cts.Dispose();
+            }
+            else
+            {
+                _logger.Log("SHUTDOWN", $"Skipping native host disposal because background thread did not exit in time (workerAlive={_workerThread.IsAlive}, watchdogAlive={_watchdogThread.IsAlive}).", Config.PersistDiagnosticLogs);
+            }
+
+            return new ShutdownAttemptResult(true, fanFailed, fanErr);
+        }
+        finally
+        {
+            Volatile.Write(ref _shutdownInFlight, 0);
+        }
     }
 
     public void Dispose() => _ = Shutdown(performRestoreIfConfigured: false, forceExitWithRecoveryPending: true);

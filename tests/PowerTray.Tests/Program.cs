@@ -183,6 +183,13 @@ internal static class Program
         Run("[Batch 2] ContrastMath guarantees WCAG >=4.5:1 on shipped light/dark tokens and arbitrary Windows accents", TestBatch2ContrastMathEnforcesWcagAA);
         Run("[Batch 2] All StaticResource references across XAML windows exist in App.xaml & mode selector uses RadioButtons", TestBatch2XamlResourcesAndA11yInvariants);
 
+        // 21. Pre-Install Audit Fixes — Lock Order, Shutdown Re-entry, Badges & Version Sync
+        Run("[Audit] RecoveryJournal lock order (OS mutex -> _lock) prevents AB-BA deadlock under contention", TestPreInstallJournalLockOrderNoDeadlock);
+        Run("[Audit] FanControlCoordinator.ResumeAfterCancelledShutdown keeps RecoveryPending safe & restores OEM presets", TestPreInstallCancelShutdownAllowsPresetsAgain);
+        Run("[Audit] Sidebar icon badges meet WCAG >=4.5:1 in dark/light mode & external EC Manual badges stay honest", TestPreInstallDarkSidebarBadgeContrastAndExternalManual);
+        Run("[Audit] Version 1.2.0 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestPreInstallVersionSyncedTo120);
+        Run("[Audit] Shutdown re-entry guard, journal status sync & flyout Escape button label reset", TestPreInstallShutdownAndEscapeGuards);
+
         Console.WriteLine(new string('-', 64));
         Console.WriteLine($"TOTAL: {_passed} passed, {_failed} failed");
         return _failed == 0 ? 0 : 1;
@@ -3333,6 +3340,184 @@ internal static class Program
         Assert(dash.Contains("DashWatchdogBadgeBorder", StringComparison.Ordinal) &&
                !dash.Contains("Quiet • 2,200", StringComparison.Ordinal),
             "DashboardWindow must bind live watchdog badge border and avoid misleading 'Quiet' fixed-RPM label.");
+    }
+
+    private static string FindRepoRoot()
+    {
+        var dirInfo = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dirInfo is not null)
+        {
+            if (File.Exists(Path.Combine(dirInfo.FullName, "Directory.Build.props")))
+            {
+                return dirInfo.FullName;
+            }
+            dirInfo = dirInfo.Parent;
+        }
+        throw new InvalidOperationException("Could not locate repository root.");
+    }
+
+    private static void TestPreInstallJournalLockOrderNoDeadlock()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var seed = new RecoveryJournalData
+            {
+                PowerTrayModifiedScheme = true,
+                OriginalActiveSchemeGuid = WindowsPowerGuids.BalancedScheme,
+            };
+            Assert(journal.TrySave(seed, out string seedErr), $"Seed save failed: {seedErr}");
+
+            // Simulate SafeExecutor holding OS mutex on Thread B while calling ReadDetailed() inside,
+            // concurrently with Thread A calling ReadDetailed(), TrySave(), and CanWrite() from outside!
+            var errors = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            var start = new ManualResetEventSlim(false);
+            var tasks = new List<Task>();
+
+            for (int t = 0; t < 2; t++)
+            {
+                tasks.Add(Task.Run(() =>
+                {
+                    start.Wait();
+                    for (int i = 0; i < 25; i++)
+                    {
+                        if (!journal.TryAcquireTransactionScope(TimeSpan.FromSeconds(2), out IDisposable? scope, out string lockErr, out _))
+                        {
+                            errors.Enqueue($"AcquireScope failed: {lockErr}");
+                            continue;
+                        }
+                        using (scope)
+                        {
+                            JournalReadResult r = journal.ReadDetailed();
+                            if (!r.IsReadable)
+                            {
+                                errors.Enqueue($"Inner ReadDetailed failed: {r.Status} {r.ErrorMessage}");
+                            }
+                        }
+                    }
+                }));
+            }
+
+            for (int t = 0; t < 2; t++)
+            {
+                tasks.Add(Task.Run(() =>
+                {
+                    start.Wait();
+                    for (int i = 0; i < 25; i++)
+                    {
+                        JournalReadResult r = journal.ReadDetailed();
+                        if (!r.IsReadable)
+                        {
+                            errors.Enqueue($"Outer ReadDetailed failed: {r.Status} {r.ErrorMessage}");
+                        }
+                        if (!journal.CanWrite())
+                        {
+                            errors.Enqueue("CanWrite returned false under normal contention.");
+                        }
+                    }
+                }));
+            }
+
+            start.Set();
+            Assert(Task.WhenAll(tasks).Wait(TimeSpan.FromSeconds(15)), "Concurrent journal lock-order test timed out (possible deadlock).");
+            Assert(errors.IsEmpty, $"Unexpected journal lock-order errors: {string.Join(" | ", errors.Take(5))}");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestPreInstallCancelShutdownAllowsPresetsAgain()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var mono = new MockMonotonicClock();
+            var clock = new MockClock();
+            var oem = new ScriptedOemBackend { AutoFailRemaining = 1 };
+            var exec = new SafeExecutor(new SafeCore(), new RecoveryJournal(Path.Combine(dir, "journal.json")),
+                new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader(), oem);
+            var coord = new FanControlCoordinator(exec, new OemThermalWatchdog(mono), clock, mono);
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true, FirmwareTempsFresh = true };
+
+            Assert(coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true).Succeeded, "Manual apply failed.");
+
+            // Simulate Shutdown() start -> Auto fails -> user clicks Cancel.
+            coord.QuiesceNewManualWrites();
+            OperationResult failedExit = coord.RequestAutoRevert("Exit attempt", RazerSafePerfPreset.Balanced, isEmergency: true);
+            Assert(!failedExit.Succeeded && coord.GetStatus().State == FanControlState.RecoveryPending, "Expected RecoveryPending after failed exit Auto.");
+
+            coord.ResumeAfterCancelledShutdown();
+            // Manual RPM MUST remain blocked while RecoveryPending is active!
+            OperationResult blockedManual = coord.RequestManualRpm(2600, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true);
+            Assert(!blockedManual.Succeeded, "Manual RPM must remain blocked during RecoveryPending even after CancelShutdown.");
+
+            // Once Return to Auto succeeds, safe OEM presets must work again (NOT permanently stuck in shutting-down state!).
+            OperationResult autoOk = coord.RequestAutoRevert("User retried Auto", targetPreset: null, isEmergency: false, userCtx: ctx);
+            Assert(autoOk.Succeeded, $"Retry Auto should succeed: {autoOk.Message}");
+
+            OperationResult presetOk = coord.ApplySafePerfPreset(RazerSafePerfPreset.Balanced, ctx);
+            Assert(presetOk.Succeeded, $"OEM preset must work again after cancelled exit & confirmed Auto: {presetOk.Message}");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestPreInstallDarkSidebarBadgeContrastAndExternalManual()
+    {
+        (string Name, byte BgR, byte BgG, byte BgB, byte FgR, byte FgG, byte FgB)[] badges =
+        {
+            ("Dark Thermal badge", 0xFF, 0xB3, 0x40, 0x11, 0x11, 0x13),
+            ("Dark Success badge", 0x30, 0xD1, 0x58, 0x11, 0x11, 0x13),
+            ("Dark Indigo badge", 0x4E, 0x4C, 0xCC, 0xFF, 0xFF, 0xFF),
+            ("Dark Teal badge", 0x00, 0x7B, 0x96, 0xFF, 0xFF, 0xFF),
+            ("Dark Gray badge", 0x5E, 0x5E, 0x63, 0xFF, 0xFF, 0xFF),
+            ("Light Thermal badge", 0x9A, 0x57, 0x00, 0xFF, 0xFF, 0xFF),
+            ("Light Success badge", 0x10, 0x7C, 0x10, 0xFF, 0xFF, 0xFF),
+        };
+        foreach (var b in badges)
+        {
+            double ratio = ContrastMath.ContrastRatio(b.BgR, b.BgG, b.BgB, b.FgR, b.FgG, b.FgB);
+            Assert(ratio >= 4.5, $"{b.Name} contrast {ratio:F2}:1 (< 4.5:1).");
+        }
+
+        string appDir = Path.Combine(FindRepoRoot(), "src", "PowerTray.App");
+        string dashCs = File.ReadAllText(Path.Combine(appDir, "DashboardWindow.xaml.cs"));
+        string flyoutCs = File.ReadAllText(Path.Combine(appDir, "QuickFlyoutWindow.xaml.cs"));
+        string dashXaml = File.ReadAllText(Path.Combine(appDir, "DashboardWindow.xaml"));
+        Assert(dashCs.Contains("EC Manual (not supervised by Power Tray)", StringComparison.Ordinal), "Dashboard badge must warn on external EC Manual mode.");
+        Assert(flyoutCs.Contains("EC Manual (not supervised by Power Tray)", StringComparison.Ordinal), "Flyout badge must warn on external EC Manual mode.");
+        Assert(dashXaml.Contains("PbThermalBadgeFg", StringComparison.Ordinal) &&
+               dashXaml.Contains("PbSuccessBadgeFg", StringComparison.Ordinal) &&
+               dashXaml.Contains("Foreground=\"{DynamicResource PbAccentTextBrush}\"", StringComparison.Ordinal),
+            "Sidebar badges must bind accessible foreground brushes.");
+    }
+
+    private static void TestPreInstallVersionSyncedTo120()
+    {
+        string root = FindRepoRoot();
+        Assert(AppVersionInfo.Current == "1.2.0", $"Expected AppVersionInfo.Current == '1.2.0', got '{AppVersionInfo.Current}'.");
+        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.2.0</Version>", StringComparison.Ordinal),
+            "Directory.Build.props must declare <Version>1.2.0</Version>.");
+        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.2.0\"", StringComparison.Ordinal),
+            "PowerTray.iss must define AppVersion 1.2.0.");
+        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.2.0\"", StringComparison.Ordinal),
+            "Install-PowerTray.ps1 fallback version must be 1.2.0.");
+    }
+
+    private static void TestPreInstallShutdownAndEscapeGuards()
+    {
+        string appDir = Path.Combine(FindRepoRoot(), "src", "PowerTray.App");
+        string appCs = File.ReadAllText(Path.Combine(appDir, "App.xaml.cs"));
+        string ctrlCs = File.ReadAllText(Path.Combine(appDir, "AppController.cs"));
+        string flyoutCs = File.ReadAllText(Path.Combine(appDir, "QuickFlyoutWindow.xaml.cs"));
+
+        Assert(appCs.Contains("_activeShutdownTask", StringComparison.Ordinal) &&
+               appCs.Contains("ctrl.CancelShutdown()", StringComparison.Ordinal),
+            "App.xaml.cs must guard overlapping Shutdown() calls and invoke CancelShutdown() on Cancel.");
+        Assert(ctrlCs.Contains("_shutdownInFlight", StringComparison.Ordinal) &&
+               !ctrlCs.Contains("CachedJournal = _host.Journal.Load();", StringComparison.Ordinal),
+            "AppController.cs must guard overlapping Shutdown() and always use UpdateCachedJournal(ReadDetailed()).");
+        Assert(flyoutCs.Contains("BtnChangeProfile.Content = \"Change profile\";", StringComparison.Ordinal),
+            "QuickFlyoutWindow must reset BtnChangeProfile label on Escape.");
     }
 
     private static void AssertThrows<TException>(Action action) where TException : Exception

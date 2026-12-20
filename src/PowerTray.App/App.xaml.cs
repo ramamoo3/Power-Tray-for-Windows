@@ -32,6 +32,7 @@ public partial class App : System.Windows.Application
     private QuickFlyoutWindow? _flyout;
     private DashboardWindow? _dashboard;
     private System.Threading.Timer? _bgTrimTimer;
+    private Task<AppController.ShutdownAttemptResult>? _activeShutdownTask;
     private bool _exiting;
 
     [DllImport("kernel32.dll", SetLastError = true)]
@@ -553,8 +554,23 @@ public partial class App : System.Windows.Application
 
     private void OnSessionEnding(object sender, SessionEndingCancelEventArgs e)
     {
-        // Windows restart/logoff is non-interactive — force bounded fan release attempt and keep journal if unconfirmed.
-        ExitApplicationCore(interactive: false, forceExitWithPending: true);
+        // Windows restart/logoff is non-interactive — run bounded fan release attempt inside Windows' ~5s logoff window.
+        AppController? ctrl = _controller;
+        if (ctrl is not null)
+        {
+            try
+            {
+                Task<AppController.ShutdownAttemptResult> t = _activeShutdownTask
+                    ?? Task.Run(() => ctrl.Shutdown(performRestoreIfConfigured: true, forceExitWithRecoveryPending: true, workLockTimeoutMs: 1250));
+                _activeShutdownTask = t;
+                _ = t.Wait(TimeSpan.FromSeconds(3.5));
+            }
+            catch
+            {
+                // Durable recovery journal remains for next startup.
+            }
+        }
+        ExitApplicationCore(interactive: false, forceExitWithPending: true, skipControllerShutdown: true);
     }
 
     private void ExitApplication()
@@ -562,67 +578,108 @@ public partial class App : System.Windows.Application
         ExitApplicationCore(interactive: true, forceExitWithPending: false);
     }
 
-    private async void ExitApplicationCore(bool interactive, bool forceExitWithPending)
+    private async void ExitApplicationCore(bool interactive, bool forceExitWithPending, bool skipControllerShutdown = false)
     {
         if (_exiting) return;
         _exiting = true;
 
         AppController? ctrl = _controller;
-        if (ctrl is not null)
+        if (ctrl is not null && !skipControllerShutdown)
         {
             if (interactive)
             {
-                // Run shutdown off the UI dispatcher with a bounded wait so callbacks cannot deadlock.
-                var shutdownTask = Task.Run(() => ctrl.Shutdown(performRestoreIfConfigured: true, forceExitWithRecoveryPending: forceExitWithPending));
-                var completed = await Task.WhenAny(shutdownTask, Task.Delay(TimeSpan.FromSeconds(8)));
-                AppController.ShutdownAttemptResult result;
-                if (completed == shutdownTask)
+                // Never spawn overlapping Shutdown() calls if a prior attempt is still blocked in synchronous HID I/O.
+                Task<AppController.ShutdownAttemptResult> shutdownTask;
+                bool reusingHungTask = false;
+                if (_activeShutdownTask is { IsCompleted: false } existing)
                 {
-                    result = await shutdownTask;
-                }
-                else
-                {
-                    result = new AppController.ShutdownAttemptResult(false, true, "Timed out confirming fans returned to OEM Auto.");
-                }
-
-                if (!result.CanExit && !forceExitWithPending)
-                {
-                    _exiting = false;
-                    MessageBoxResult choice = System.Windows.MessageBox.Show(
-                        $"Power Tray could not confirm that fans returned to OEM Auto.\n\nDetails: {result.ErrorMessage}\n\n" +
-                        "Yes = Retry returning fans to Auto now (recommended)\n" +
-                        "No = Exit anyway with recovery pending (fans may stay in manual mode until next start/reboot; Power Tray will retry at startup)\n" +
-                        "Cancel = Stay running in the tray",
-                        "Power Tray — Fan Auto Unconfirmed",
-                        MessageBoxButton.YesNoCancel,
-                        MessageBoxImage.Warning,
-                        MessageBoxResult.Yes);
-
-                    if (choice == MessageBoxResult.Yes)
+                    if (forceExitWithPending)
                     {
-                        ExitApplicationCore(interactive: true, forceExitWithPending: false);
-                    }
-                    else if (choice == MessageBoxResult.No)
-                    {
-                        ExitApplicationCore(interactive: true, forceExitWithPending: true);
+                        // User explicitly asked to exit while the prior shutdown is stuck in driver I/O:
+                        // skip second Shutdown() and let durable journal recover on next launch.
+                        skipControllerShutdown = true;
+                        shutdownTask = existing;
                     }
                     else
                     {
-                        UpdateTrayVisuals();
-                        if (_flyout is { IsVisible: true }) _flyout.RefreshView();
+                        reusingHungTask = true;
+                        shutdownTask = existing;
                     }
-                    return;
+                }
+                else
+                {
+                    shutdownTask = Task.Run(() => ctrl.Shutdown(performRestoreIfConfigured: true, forceExitWithRecoveryPending: forceExitWithPending));
+                    _activeShutdownTask = shutdownTask;
+                }
+
+                if (!skipControllerShutdown)
+                {
+                    var completed = await Task.WhenAny(shutdownTask, Task.Delay(TimeSpan.FromSeconds(8)));
+                    AppController.ShutdownAttemptResult result;
+                    bool timedOut = completed != shutdownTask;
+                    if (!timedOut)
+                    {
+                        _activeShutdownTask = null;
+                        result = await shutdownTask;
+                    }
+                    else
+                    {
+                        result = new AppController.ShutdownAttemptResult(false, true,
+                            reusingHungTask
+                                ? "Still waiting on the previous hardware Auto-revert call (no duplicate call started)."
+                                : "Timed out confirming fans returned to OEM Auto.");
+                    }
+
+                    if (!result.CanExit && !forceExitWithPending)
+                    {
+                        _exiting = false;
+                        MessageBoxResult choice = System.Windows.MessageBox.Show(
+                            $"Power Tray could not confirm that fans returned to OEM Auto.\n\nDetails: {result.ErrorMessage}\n\n" +
+                            "Yes = Retry / keep waiting for Auto confirmation (recommended)\n" +
+                            "No = Exit anyway with recovery pending (fans may stay in manual mode until next start/reboot; Power Tray will retry at startup)\n" +
+                            "Cancel = Stay running in the tray",
+                            "Power Tray — Fan Auto Unconfirmed",
+                            MessageBoxButton.YesNoCancel,
+                            MessageBoxImage.Warning,
+                            MessageBoxResult.Yes);
+
+                        if (choice == MessageBoxResult.Yes)
+                        {
+                            ExitApplicationCore(interactive: true, forceExitWithPending: false);
+                        }
+                        else if (choice == MessageBoxResult.No)
+                        {
+                            ExitApplicationCore(interactive: true, forceExitWithPending: true, skipControllerShutdown: timedOut);
+                        }
+                        else
+                        {
+                            if (!timedOut)
+                            {
+                                ctrl.CancelShutdown();
+                            }
+                            UpdateTrayVisuals();
+                            if (_flyout is { IsVisible: true }) _flyout.RefreshView();
+                        }
+                        return;
+                    }
                 }
             }
-            else
+            else if (!forceExitWithPending)
             {
-                if (!forceExitWithPending)
+                if (_activeShutdownTask is { IsCompleted: false })
                 {
-                    var shutdownTask = Task.Run(() => ctrl.Shutdown(performRestoreIfConfigured: true, forceExitWithRecoveryPending: false));
-                    var completed = await Task.WhenAny(shutdownTask, Task.Delay(TimeSpan.FromSeconds(8)));
-                    AppController.ShutdownAttemptResult res = completed == shutdownTask
-                        ? await shutdownTask
-                        : new AppController.ShutdownAttemptResult(false, true, "Timed out confirming fans returned to OEM Auto.");
+                    _exiting = false;
+                    UpdateTrayVisuals();
+                    return;
+                }
+
+                var shutdownTask = Task.Run(() => ctrl.Shutdown(performRestoreIfConfigured: true, forceExitWithRecoveryPending: false));
+                _activeShutdownTask = shutdownTask;
+                var completed = await Task.WhenAny(shutdownTask, Task.Delay(TimeSpan.FromSeconds(8)));
+                if (completed == shutdownTask)
+                {
+                    _activeShutdownTask = null;
+                    AppController.ShutdownAttemptResult res = await shutdownTask;
                     if (!res.CanExit)
                     {
                         _exiting = false;
@@ -632,14 +689,9 @@ public partial class App : System.Windows.Application
                 }
                 else
                 {
-                    try
-                    {
-                        _ = ctrl.Shutdown(performRestoreIfConfigured: true, forceExitWithRecoveryPending: true);
-                    }
-                    catch
-                    {
-                        // Best effort on forced session end; durable journal remains for next startup.
-                    }
+                    _exiting = false;
+                    UpdateTrayVisuals();
+                    return;
                 }
             }
         }

@@ -244,8 +244,9 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
                 return ThermalFanSnapshot.Empty(allowEcHid ? "Thermal reader closed." : "EC sensors disabled.");
             }
 
+            bool busBusy = false;
             if (EnsureHidControlHandle() &&
-                TrySendReadOnlyQuery(RazerReadOnlyCommand.GetEcTemperatures, new byte[] { 0, 0, 0 }, out byte[] tempArgs) &&
+                TrySendReadOnlyQuery(RazerReadOnlyCommand.GetEcTemperatures, new byte[] { 0, 0, 0 }, out byte[] tempArgs, out busBusy) &&
                 RazerEcProtocol.TryParseEcTemperatures(tempArgs, out int? cpuC, out int? gpuC))
             {
                 _consecutiveFailures = 0;
@@ -266,8 +267,12 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
                 };
             }
 
-            RegisterFailure(DateTimeOffset.UtcNow);
-            return ThermalFanSnapshot.Empty("Watchdog EC temperature query failed.");
+            // Do not trip the 30 s UI backoff on brief cross-process mutex contention.
+            if (!busBusy)
+            {
+                RegisterFailure(DateTimeOffset.UtcNow);
+            }
+            return ThermalFanSnapshot.Empty(busBusy ? "EC bus busy; retrying watchdog sample." : "Watchdog EC temperature query failed.");
         }
     }
 
@@ -982,9 +987,13 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
         });
     }
 
-    private bool TrySendReadOnlyQuery(RazerReadOnlyCommand command, byte[] args, out byte[] responseArgs)
+    private bool TrySendReadOnlyQuery(RazerReadOnlyCommand command, byte[] args, out byte[] responseArgs) =>
+        TrySendReadOnlyQuery(command, args, out responseArgs, out _);
+
+    private bool TrySendReadOnlyQuery(RazerReadOnlyCommand command, byte[] args, out byte[] responseArgs, out bool busBusy)
     {
         responseArgs = Array.Empty<byte>();
+        busBusy = false;
         if (_hidHandle is null || _hidHandle.IsInvalid || _hidHandle.IsClosed)
         {
             return false;
@@ -1027,7 +1036,7 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
                 }
             }
             return false;
-        });
+        }, out busBusy);
 
         responseArgs = capturedArgs;
         return ok;
@@ -1101,14 +1110,21 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
         return ok;
     }
 
-    private bool WithBusLock(Func<bool> action)
+    private bool WithBusLock(Func<bool> action) => WithBusLock(action, out _);
+
+    private bool WithBusLock(Func<bool> action, out bool busBusy)
     {
+        busBusy = false;
         _ecBusMutex ??= new Mutex(initiallyOwned: false, name: "Local\\PowerTray.RazerEcHid");
         bool acquired = false;
         try
         {
             acquired = _ecBusMutex.WaitOne(250);
-            if (!acquired) return false;
+            if (!acquired)
+            {
+                busBusy = true;
+                return false;
+            }
             return action();
         }
         catch (AbandonedMutexException)

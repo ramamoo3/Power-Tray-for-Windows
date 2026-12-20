@@ -246,8 +246,8 @@ internal sealed class DiskJournalFileOps : IJournalFileOps
 /// Lock order (never invert):
 ///   1. AppController._workLock (background worker only — never UI dispatcher)
 ///   2. SafeExecutor._txLock
-///   3. RecoveryJournal._lock (never held during HID I/O or UI callbacks)
-///   4. Session-local named Mutex (Local\PowerTray.Journal.&lt;hash&gt;) for GUI/CLI serialization.
+///   3. Session-local named Mutex (Local\PowerTray.Journal.&lt;hash&gt;) for GUI/CLI serialization
+///   4. RecoveryJournal._lock (never held during OS mutex wait, HID I/O, or UI callbacks)
 ///
 /// Abandoned mutex ownership is accepted safely so an interrupted process can be reconciled on retry.
 /// </summary>
@@ -335,14 +335,14 @@ public sealed class RecoveryJournal
     /// </summary>
     public JournalReadResult ReadDetailed()
     {
-        lock (_lock)
+        if (!TryAcquireTransactionScope(DefaultCrossProcessLockTimeout, out IDisposable? scope, out string lockErr, out bool abandoned))
         {
-            if (!TryAcquireTransactionScope(DefaultCrossProcessLockTimeout, out IDisposable? scope, out string lockErr, out bool abandoned))
-            {
-                return new JournalReadResult(JournalReadStatus.IoError, new RecoveryJournalData(), lockErr);
-            }
+            return new JournalReadResult(JournalReadStatus.IoError, new RecoveryJournalData(), lockErr);
+        }
 
-            using (scope)
+        using (scope)
+        {
+            lock (_lock)
             {
                 return ReadDetailedCore(abandoned);
             }
@@ -458,15 +458,15 @@ public sealed class RecoveryJournal
 
     public bool TryClear(out string error)
     {
-        lock (_lock)
+        if (!TryAcquireTransactionScope(DefaultCrossProcessLockTimeout, out IDisposable? scope, out string lockErr, out _))
         {
-            if (!TryAcquireTransactionScope(DefaultCrossProcessLockTimeout, out IDisposable? scope, out string lockErr, out _))
-            {
-                error = lockErr;
-                return false;
-            }
+            error = lockErr;
+            return false;
+        }
 
-            using (scope)
+        using (scope)
+        {
+            lock (_lock)
             {
                 JournalReadResult current = ReadDetailedCore(lockAbandoned: false);
                 if (!current.IsReadable)
@@ -500,15 +500,15 @@ public sealed class RecoveryJournal
         bool markCompletedClean,
         out string error)
     {
-        lock (_lock)
+        if (!TryAcquireTransactionScope(DefaultCrossProcessLockTimeout, out IDisposable? scope, out string lockErr, out _))
         {
-            if (!TryAcquireTransactionScope(DefaultCrossProcessLockTimeout, out IDisposable? scope, out string lockErr, out _))
-            {
-                error = lockErr;
-                return false;
-            }
+            error = lockErr;
+            return false;
+        }
 
-            using (scope)
+        using (scope)
+        {
+            lock (_lock)
             {
                 JournalReadResult existing = ReadDetailedCore(lockAbandoned: false);
                 if (!existing.IsReadable && !allowOverwriteOfUnreadable)
@@ -576,16 +576,13 @@ public sealed class RecoveryJournal
 
     public bool CanWrite()
     {
-        lock (_lock)
+        JournalReadResult existing = ReadDetailed();
+        if (!existing.IsReadable)
         {
-            JournalReadResult existing = ReadDetailed();
-            if (!existing.IsReadable)
-            {
-                return false;
-            }
-
-            return _fs.ProbeWrite(_path);
+            return false;
         }
+
+        return _fs.ProbeWrite(_path);
     }
 
     [Obsolete("Use TryClear(out string error) so persistence failures are never ignored.")]
