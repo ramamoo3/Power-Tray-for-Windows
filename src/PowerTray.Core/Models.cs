@@ -41,7 +41,11 @@ public sealed record GpuAdapterInfo(
     double? UtilizationPercent = null,
     double? DedicatedVramUsedMb = null,
     double? DedicatedVramTotalMb = null,
-    IReadOnlyList<string>? ActiveVramProcesses = null);
+    IReadOnlyList<string>? ActiveVramProcesses = null,
+    double? PowerWatts = null,
+    double? PowerLimitWatts = null,
+    double? PowerPercent = null,
+    int? TemperatureC = null);
 
 /// <summary>
 /// Pure classifier refining a wake-safe D0 PnP state into AwakeD0Idle vs AwakeD0Active
@@ -88,6 +92,52 @@ public sealed record DisplayModeInfo(
     int RefreshHz,
     bool IsPrimary,
     bool IsCurrent);
+
+public static class DisplayRefreshSelector
+{
+    private static readonly int[] PreferredQuickTiers = { 60, 120, 240 };
+
+    /// <summary>
+    /// Selects up to 3 clean refresh-rate chips for the single-line tray row:
+    /// prefers exact [60, 120, 240] tiers when >= 2 exist, otherwise picks [min, mid/current, max].
+    /// </summary>
+    public static int[] SelectQuickRefreshRates(IEnumerable<int> availableRates, int currentHz)
+    {
+        int[] sorted = availableRates
+            .Where(hz => hz > 0)
+            .Distinct()
+            .OrderBy(hz => hz)
+            .ToArray();
+
+        if (sorted.Length == 0)
+        {
+            return Array.Empty<int>();
+        }
+
+        int[] preferred = PreferredQuickTiers
+            .Where(tier => sorted.Contains(tier))
+            .ToArray();
+
+        if (preferred.Length >= 2)
+        {
+            return preferred;
+        }
+
+        if (sorted.Length <= 3)
+        {
+            return sorted;
+        }
+
+        int mid = sorted.Contains(currentHz) && currentHz != sorted[0] && currentHz != sorted[^1]
+            ? currentHz
+            : sorted[sorted.Length / 2];
+
+        return new[] { sorted[0], mid, sorted[^1] }
+            .Distinct()
+            .OrderBy(hz => hz)
+            .ToArray();
+    }
+}
 
 public sealed record RazerDeviceInfo(
     string DeviceId,
@@ -355,7 +405,11 @@ public sealed record TelemetryHistorySample(
     double? GpuTempC = null,
     double? FanAvgRpm = null,
     double? BatteryPercent = null,
-    double? CpuPackageWatts = null);
+    double? CpuPackageWatts = null,
+    double? GpuUtilizationPercent = null,
+    double? GpuPowerWatts = null,
+    double? GpuPowerPercent = null,
+    double? GpuVramPercent = null);
 
 /// <summary>
 /// Bounded, thread-safe in-memory rolling ring buffer for Task-Manager-style live charts.
@@ -404,7 +458,35 @@ public sealed class TelemetryHistoryBuffer
         double? batPct = snap.Battery.ChargePercent.IsAvailable ? snap.Battery.ChargePercent.Value : null;
         double? cpuPkgW = snap.CpuPower.PackageWatts.IsAvailable ? snap.CpuPower.PackageWatts.Value : null;
 
-        AddSample(new TelemetryHistorySample(snap.CapturedAtUtc, watts, cpuPct, cpuGhz, ramPct, dgpuAwake, cpuTemp, gpuTemp, fanAvg, batPct, cpuPkgW));
+        double? gpuUtil = null;
+        double? gpuPowW = null;
+        double? gpuPowPct = null;
+        double? gpuVramPct = null;
+        if (dgpu is not null)
+        {
+            if (dgpu.PowerState == GpuPowerState.SleepingD3)
+            {
+                gpuUtil = 0.0;
+                gpuPowW = 0.0;
+                gpuPowPct = 0.0;
+                gpuVramPct = 0.0;
+            }
+            else
+            {
+                gpuUtil = dgpu.UtilizationPercent;
+                gpuPowW = dgpu.PowerWatts;
+                gpuPowPct = dgpu.PowerPercent;
+                if (dgpu.DedicatedVramUsedMb is double u && dgpu.DedicatedVramTotalMb is double t && t > 0)
+                {
+                    gpuVramPct = Math.Round(Math.Clamp(u / t * 100.0, 0.0, 100.0), 1);
+                }
+            }
+        }
+
+        AddSample(new TelemetryHistorySample(
+            snap.CapturedAtUtc, watts, cpuPct, cpuGhz, ramPct, dgpuAwake,
+            cpuTemp, gpuTemp, fanAvg, batPct, cpuPkgW,
+            gpuUtil, gpuPowW, gpuPowPct, gpuVramPct));
     }
 
     public void AddSample(TelemetryHistorySample sample)

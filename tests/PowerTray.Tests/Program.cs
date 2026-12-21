@@ -188,10 +188,10 @@ internal static class Program
         Run("[Audit] RecoveryJournal lock order (OS mutex -> _lock) prevents AB-BA deadlock under contention", TestPreInstallJournalLockOrderNoDeadlock);
         Run("[Audit] FanControlCoordinator.ResumeAfterCancelledShutdown keeps RecoveryPending safe & restores OEM presets", TestPreInstallCancelShutdownAllowsPresetsAgain);
         Run("[Audit] Sidebar icon badges meet WCAG >=4.5:1 in dark/light mode & external EC Manual badges stay honest", TestPreInstallDarkSidebarBadgeContrastAndExternalManual);
-        Run("[Audit] Version 1.2.3 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestPreInstallVersionSyncedTo120);
+        Run("[Audit] Version 1.2.4 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestPreInstallVersionSyncedTo120);
         Run("[Audit] Shutdown re-entry guard, journal status sync & flyout Escape button label reset", TestPreInstallShutdownAndEscapeGuards);
         Run("[Audit] Dashboard RecoveryPending fan button gating & Flyout external EC Manual Auto chip fix", TestFinalAuditFanButtonAndAutoChipStates);
-        Run("[Audit] CHANGELOG & README document v1.2.3 release notes accurately", TestFinalAuditReleaseNotesSynced);
+        Run("[Audit] CHANGELOG & README document v1.2.4 release notes accurately", TestFinalAuditReleaseNotesSynced);
 
         // 22. Version Badge & Allowlisted SHA-256 GitHub Releases Updater
         Run("[Updater] TryParseSemVer & URL allowlists enforce strict HTTPS repo/redirect rules", TestUpdaterSemVerAndAllowlists);
@@ -200,6 +200,12 @@ internal static class Program
         Run("[Updater] ValidateZipEntriesNoSlip blocks traversal, rooted paths & missing PowerTray.exe", TestUpdaterZipSlipProtection);
         Run("[Updater] BuildUpdaterScript escapes quotes, preserves uninstaller & avoids Force kill", TestUpdaterScriptSafety);
         Run("[Updater] AutoCheckForUpdates defaults false & round-trips; UI wires version badges & safety gate", TestUpdaterConfigAndUiInvariants);
+
+        // 23. v1.2.4 — Power Breakdown, Quick Refresh Tiers, GPU/VRAM History & Wake-Safe NVML Invariants
+        Run("[v1.2.4] PowerPresentationBuilder.BuildFlowBreakdown computes honest Use/In across battery, AC charge, drain & stale", TestV124PowerFlowBreakdown);
+        Run("[v1.2.4] DisplayRefreshSelector.SelectQuickRefreshRates picks [60,120,240] with clean non-Blade fallback", TestV124QuickRefreshRateSelector);
+        Run("[v1.2.4] TelemetryHistoryBuffer records dGPU usage/power/VRAM% when awake & zeroes cleanly in SleepingD3", TestV124GpuVramHistoryRecording);
+        Run("[v1.2.4] Flyout/Dashboard XAML invariants & Win32GpuMonitor D0-only NVML shutdown guards", TestV124UiAndNvmlWakeSafetyInvariants);
 
         Console.WriteLine(new string('-', 64));
         Console.WriteLine($"TOTAL: {_passed} passed, {_failed} failed");
@@ -3515,13 +3521,13 @@ internal static class Program
     private static void TestPreInstallVersionSyncedTo120()
     {
         string root = FindRepoRoot();
-        Assert(AppVersionInfo.Current == "1.2.3", $"Expected AppVersionInfo.Current == '1.2.3', got '{AppVersionInfo.Current}'.");
-        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.2.3</Version>", StringComparison.Ordinal),
-            "Directory.Build.props must declare <Version>1.2.3</Version>.");
-        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.2.3\"", StringComparison.Ordinal),
-            "PowerTray.iss must define AppVersion 1.2.3.");
-        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.2.3\"", StringComparison.Ordinal),
-            "Install-PowerTray.ps1 fallback version must be 1.2.3.");
+        Assert(AppVersionInfo.Current == "1.2.4", $"Expected AppVersionInfo.Current == '1.2.4', got '{AppVersionInfo.Current}'.");
+        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.2.4</Version>", StringComparison.Ordinal),
+            "Directory.Build.props must declare <Version>1.2.4</Version>.");
+        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.2.4\"", StringComparison.Ordinal),
+            "PowerTray.iss must define AppVersion 1.2.4.");
+        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.2.4\"", StringComparison.Ordinal),
+            "Install-PowerTray.ps1 fallback version must be 1.2.4.");
     }
 
     private static void TestPreInstallShutdownAndEscapeGuards()
@@ -3569,12 +3575,12 @@ internal static class Program
     private static void TestFinalAuditReleaseNotesSynced()
     {
         string root = FindRepoRoot();
-        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.2.3]", StringComparison.Ordinal),
-            "CHANGELOG.md must contain [1.2.3] release notes.");
+        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.2.4]", StringComparison.Ordinal),
+            "CHANGELOG.md must contain [1.2.4] release notes.");
         string readme = File.ReadAllText(Path.Combine(root, "README.md"));
-        Assert(readme.Contains("Key Features Built (v1.2.3)", StringComparison.Ordinal) &&
-               readme.Contains("141 automated tests", StringComparison.Ordinal),
-            "README.md must reflect v1.2.3 and 141 automated tests.");
+        Assert(readme.Contains("Key Features Built (v1.2.4)", StringComparison.Ordinal) &&
+               readme.Contains("145 automated tests", StringComparison.Ordinal),
+            "README.md must reflect v1.2.4 and 145 automated tests.");
     }
 
     private static void TestUpdaterSemVerAndAllowlists()
@@ -3741,6 +3747,116 @@ internal static class Program
                 "App must trigger opt-in MaybeAutoCheckForUpdates when opening flyout/Settings.");
         }
         finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestV124PowerFlowBreakdown()
+    {
+        DateTimeOffset t0 = new(2026, 12, 21, 5, 0, 0, TimeSpan.Zero);
+        var cfg = new AppConfig();
+        var dgpuAwake = new GpuAdapterInfo("NVIDIA GeForce RTX 4080 Laptop GPU", "1.0", "NVIDIA", "PCI\\1", true, false,
+            GpuPowerState.AwakeD0Active, false, Array.Empty<string>(), 25.0, 2048, 12282, Array.Empty<string>(), 12.0, 50.0, 24.0, 54);
+        var dgpuSleep = dgpuAwake with { PowerState = GpuPowerState.SleepingD3, UtilizationPercent = null, DedicatedVramUsedMb = null, PowerWatts = null, PowerPercent = null, TemperatureC = null };
+
+        // 1. AC charging: CPU 18.0W + dGPU 12.0W = Use >=30.0W, bat +20.0W => In >=50.0W (exact identity: In - Use == Net)
+        var sChg = MakeSnapshot(t0, true, 20000) with
+        {
+            Battery = MakeSnapshot(t0, true, 20000).Battery with { HasCapacityTrend = true },
+            Gpus = new[] { dgpuAwake },
+            CpuPowerOverride = new CpuPowerSnapshot(Measurement<double>.Ok(18.0, "RAPL", MeasurementQuality.Measured, "W", t0), Measurement<double>.Unavailable("RAPL", "W"), Measurement<double>.Unavailable("RAPL", "W")),
+        };
+        var pChg = PowerPresentationBuilder.Build(sChg, cfg, nowUtc: t0);
+        var bChg = PowerPresentationBuilder.BuildFlowBreakdown(pChg, sChg);
+        Assert(bChg.ConsumptionText == "Use: ≥30.0 W" && bChg.InputText == "In: ≥50.0 W", $"AC charging breakdown mismatch: {bChg}");
+
+        // 2. AC steady with sleeping dGPU: CPU 10.0W + 0.0W = Use >=10.0W, In >=10.0W
+        var sSteady = sChg with
+        {
+            Battery = MakeSnapshot(t0, true, 0).Battery with { HasCapacityTrend = true },
+            Gpus = new[] { dgpuSleep },
+            CpuPowerOverride = new CpuPowerSnapshot(Measurement<double>.Ok(10.0, "RAPL", MeasurementQuality.Measured, "W", t0), Measurement<double>.Unavailable("RAPL", "W"), Measurement<double>.Unavailable("RAPL", "W")),
+        };
+        var pSteady = PowerPresentationBuilder.Build(sSteady, cfg, nowUtc: t0);
+        var bSteady = PowerPresentationBuilder.BuildFlowBreakdown(pSteady, sSteady);
+        Assert(bSteady.ConsumptionText == "Use: ≥10.0 W" && bSteady.InputText == "In: ≥10.0 W", $"AC steady breakdown mismatch: {bSteady}");
+
+        // 3. AC discharging with EC 60W class: In must honestly say <Use (60W class)
+        var sAcDrain = sChg with
+        {
+            Battery = MakeSnapshot(t0, true, -12000).Battery with { HasCapacityTrend = true },
+            ThermalOverride = ThermalFanSnapshot.Empty() with { EcChargerKind = "usb-c", EcChargerWatts = Measurement<int>.Ok(60, "EC", MeasurementQuality.FirmwareReported, "W", t0), EcChargerRawCode = 0x03 },
+        };
+        var pAcDrain = PowerPresentationBuilder.Build(sAcDrain, cfg, nowUtc: t0);
+        var bAcDrain = PowerPresentationBuilder.BuildFlowBreakdown(pAcDrain, sAcDrain);
+        Assert(bAcDrain.ConsumptionText == "Use: ≥30.0 W" && bAcDrain.InputText == "In: <Use (60W class)", $"AC draining breakdown mismatch: {bAcDrain}");
+
+        // 4. Battery discharging: physically measured total draw, In = 0.0 W
+        var sBat = sChg with { Battery = MakeSnapshot(t0, false, -14500).Battery with { HasCapacityTrend = true } };
+        var pBat = PowerPresentationBuilder.Build(sBat, cfg, nowUtc: t0);
+        var bBat = PowerPresentationBuilder.BuildFlowBreakdown(pBat, sBat);
+        Assert(bBat.ConsumptionText == "Use: 14.5 W" && bBat.InputText == "In: 0.0 W", $"Battery breakdown mismatch: {bBat}");
+
+        // 5. Stale AC reading: must not fabricate Input W
+        var pStale = PowerPresentationBuilder.Build(sChg, cfg, nowUtc: t0.AddMinutes(5));
+        var bStale = PowerPresentationBuilder.BuildFlowBreakdown(pStale, sChg);
+        Assert(bStale.InputText == "In: —", $"Stale reading must hide input W: {bStale}");
+    }
+
+    private static void TestV124QuickRefreshRateSelector()
+    {
+        Assert(DisplayRefreshSelector.SelectQuickRefreshRates(new[] { 60, 75, 100, 120, 240, 240 }, 60).SequenceEqual(new[] { 60, 120, 240 }),
+            "Blade 16 rates must select exactly [60, 120, 240].");
+        Assert(DisplayRefreshSelector.SelectQuickRefreshRates(new[] { 60, 144 }, 144).SequenceEqual(new[] { 60, 144 }),
+            "Non-Blade 60/144 Hz panel must keep both rates.");
+        Assert(DisplayRefreshSelector.SelectQuickRefreshRates(new[] { 60, 90, 144, 165 }, 90).SequenceEqual(new[] { 60, 90, 165 }),
+            "Multi-rate non-Blade panel must keep [min, current/mid, max].");
+        Assert(DisplayRefreshSelector.SelectQuickRefreshRates(new[] { 60 }, 60).SequenceEqual(new[] { 60 }),
+            "Single-rate panel must return [60].");
+        Assert(DisplayRefreshSelector.SelectQuickRefreshRates(Array.Empty<int>(), 0).Length == 0,
+            "Empty rate list must return empty array.");
+    }
+
+    private static void TestV124GpuVramHistoryRecording()
+    {
+        var buf = new TelemetryHistoryBuffer(10);
+        DateTimeOffset t0 = new(2026, 12, 21, 5, 0, 0, TimeSpan.Zero);
+
+        var awake = new GpuAdapterInfo("NVIDIA GeForce RTX 4080 Laptop GPU", "1.0", "NVIDIA", "PCI\\1", true, false,
+            GpuPowerState.AwakeD0Active, false, Array.Empty<string>(), 42.0, 6141, 12282, Array.Empty<string>(), 25.0, 50.0, 50.0, 61);
+        buf.Add(MakeSnapshot(t0, true, 10000) with { Gpus = new[] { awake } });
+
+        var sleep = awake with { PowerState = GpuPowerState.SleepingD3, UtilizationPercent = null, DedicatedVramUsedMb = null, PowerWatts = null, PowerPercent = null, TemperatureC = null };
+        buf.Add(MakeSnapshot(t0.AddSeconds(2), true, 15000) with { Gpus = new[] { sleep } });
+
+        var list = buf.GetSamples();
+        Assert(list.Count == 2, "Expected 2 recorded samples.");
+        Assert(list[0].GpuUtilizationPercent == 42.0 && list[0].GpuPowerWatts == 25.0 && list[0].GpuPowerPercent == 50.0 && list[0].GpuVramPercent == 50.0,
+            "Awake D0 sample must record GPU util, power W, power %, and VRAM %.");
+        Assert(list[1].GpuUtilizationPercent == 0.0 && list[1].GpuPowerWatts == 0.0 && list[1].GpuPowerPercent == 0.0 && list[1].GpuVramPercent == 0.0,
+            "SleepingD3 sample must zero GPU util, power, and VRAM % so sparklines drop cleanly.");
+    }
+
+    private static void TestV124UiAndNvmlWakeSafetyInvariants()
+    {
+        string root = FindRepoRoot();
+        string appDir = Path.Combine(root, "src", "PowerTray.App");
+        string flyoutXaml = File.ReadAllText(Path.Combine(appDir, "QuickFlyoutWindow.xaml"));
+        string dashXaml = File.ReadAllText(Path.Combine(appDir, "DashboardWindow.xaml"));
+        string gpuMonCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Windows", "Win32GpuMonitor.cs"));
+
+        Assert(flyoutXaml.Contains("x:Name=\"FlyoutGpuUsageChart\"", StringComparison.Ordinal) &&
+               flyoutXaml.Contains("x:Name=\"FlyoutVramChart\"", StringComparison.Ordinal) &&
+               flyoutXaml.Contains("x:Name=\"FlyoutPowerUseText\"", StringComparison.Ordinal) &&
+               flyoutXaml.Contains("x:Name=\"FlyoutPowerInText\"", StringComparison.Ordinal) &&
+               flyoutXaml.Contains("<StackPanel x:Name=\"DisplayHzChipsPanel\"", StringComparison.Ordinal) &&
+               !flyoutXaml.Contains("FlyoutKbdSlider", StringComparison.Ordinal),
+            "Flyout must show dGPU/VRAM charts, Use/In breakdown, single-line DisplayHzChipsPanel, and omit keyboard backlight slider.");
+        Assert(dashXaml.Contains("x:Name=\"OvPowerUseText\"", StringComparison.Ordinal) &&
+               dashXaml.Contains("x:Name=\"OvPowerInText\"", StringComparison.Ordinal),
+            "Dashboard Power Flow card must expose OvPowerUseText and OvPowerInText.");
+        Assert(gpuMonCs.Contains("CloseNvmlLocked();", StringComparison.Ordinal) &&
+               gpuMonCs.Contains("if (!anyDiscreteAwake || !includeLiveActivityWhenAwake)", StringComparison.Ordinal) &&
+               gpuMonCs.Contains("nvmlDeviceGetEnforcedPowerLimit", StringComparison.Ordinal),
+            "Win32GpuMonitor must shut down NVML whenever dGPU sleeps or live polling is off, and prefer enforced power limit.");
     }
 
     private static void AssertThrows<TException>(Action action) where TException : Exception

@@ -3,6 +3,16 @@
 All notable changes to **Power Tray for Windows** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.2.4] — 2026-12-21
+
+### Added & Improved (Live Power Breakdown, dGPU/VRAM Graphs & Compact Tray)
+- **Live Consumption (`Use`) & Input (`In`) Breakdown:** Added `PowerPresentationBuilder.BuildFlowBreakdown` and displayed small secondary `Use:` and `In:` readouts alongside the untouched cumulative `+/- W` figure on both the Dashboard Power Flow card and the Tray Flyout hero card. Shows exact `Use + Charge == In` lower bounds on AC (`≥`, RAPL CPU + D0-only NVML dGPU), `<Use` when draining on AC, and exact battery discharge draw when unplugged.
+- **Wake-Safe D0-Only NVML dGPU Power & Temp Telemetry:** Extended `Win32GpuMonitor` with a zero-dependency, `AllowUnsafeBlocks = false` `nvml.dll` reader (preferring `nvmlDeviceGetEnforcedPowerLimit` for mobile RTX GPUs on USB-C) strictly gated to confirmed-awake D0 NVIDIA GPUs while UI is visible. Calls `nvmlShutdown()` immediately on `SleepingD3`, hidden background polls, suspend, and dispose.
+- **Live dGPU & VRAM Sparklines in Tray Flyout:** Replaced the static `dGPU Awake` tile with side-by-side clickable **dGPU** (`Usage %` area + `Power %` amber line via dual-series `SparklineChart`, live wattage, and temp) and **VRAM** (`Used / Total GB`, `% used`, area sparkline) cards, plus a compact 3-column `Display | Thermals | Fans` strip.
+- **Single-Line 3-Tier Refresh Rate Row:** Added `DisplayRefreshSelector.SelectQuickRefreshRates` (prefers `60 / 120 / 240 Hz` tiers with clean fallback for non-Blade panels) and switched `DisplayHzChipsPanel` to a single-line `StackPanel` with `Auto-Hz`.
+- **Cleaner Tray Hardware Card:** Removed keyboard backlight controls from the tray flyout (kept in Dashboard → Settings) and aligned `Battery cap` (`60% / 80% / 100%`) with `Logo` on one compact row.
+- **CLI & Tests:** Appended live dGPU wattage/limit `%` to `PowerTray.Cli.exe status` and expanded the automated suite to **145 tests** covering power breakdown math, quick refresh-rate tiers, GPU/VRAM history recording (including D3 flatline), UI layout invariants, and NVML wake-safety shutdown paths.
+
 ## [1.2.3] — 2026-12-20
 
 ### Fixed & Improved (Smooth Hidden Scrolling)

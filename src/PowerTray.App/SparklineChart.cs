@@ -15,11 +15,13 @@ namespace PowerTray.App;
 public sealed class SparklineChart : FrameworkElement
 {
     private IReadOnlyList<double?> _values = Array.Empty<double?>();
+    private IReadOnlyList<double?> _secondaryValues = Array.Empty<double?>();
     private double _minValue;
     private double _maxValue = 100.0;
     private bool _isSignedPower;
     private bool _showGrid = true;
     private Brush _strokeBrush = Brushes.DodgerBlue;
+    private Brush _secondaryStrokeBrush = Brushes.Orange;
     private Brush _fillBrush = Brushes.Transparent;
     private Brush _positiveBrush = Brushes.LimeGreen;
     private Brush _positiveFillBrush = Brushes.Transparent;
@@ -31,6 +33,7 @@ public sealed class SparklineChart : FrameworkElement
     private Pen? _cachedGridPen;
     private Pen? _cachedZeroPen;
     private Pen? _cachedStrokePen;
+    private Pen? _cachedSecondaryPen;
     private Pen? _cachedPosPen;
     private Pen? _cachedNegPen;
 
@@ -62,6 +65,12 @@ public sealed class SparklineChart : FrameworkElement
     {
         get => _strokeBrush;
         set { if (!ReferenceEquals(_strokeBrush, value)) { _strokeBrush = value; _cachedStrokePen = null; InvalidateVisual(); } }
+    }
+
+    public Brush SecondaryStrokeBrush
+    {
+        get => _secondaryStrokeBrush;
+        set { if (!ReferenceEquals(_secondaryStrokeBrush, value)) { _secondaryStrokeBrush = value; _cachedSecondaryPen = null; InvalidateVisual(); } }
     }
 
     public Brush FillBrush
@@ -112,6 +121,12 @@ public sealed class SparklineChart : FrameworkElement
         InvalidateVisual();
     }
 
+    public void SetSecondaryData(IReadOnlyList<double?>? values)
+    {
+        _secondaryValues = values ?? Array.Empty<double?>();
+        InvalidateVisual();
+    }
+
     private Pen GetGridPen()
     {
         if (_cachedGridPen is null)
@@ -140,6 +155,16 @@ public sealed class SparklineChart : FrameworkElement
             if (_cachedStrokePen.CanFreeze) _cachedStrokePen.Freeze();
         }
         return _cachedStrokePen;
+    }
+
+    private Pen GetSecondaryPen()
+    {
+        if (_cachedSecondaryPen is null)
+        {
+            _cachedSecondaryPen = new Pen(_secondaryStrokeBrush, 1.5) { LineJoin = PenLineJoin.Round, StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+            if (_cachedSecondaryPen.CanFreeze) _cachedSecondaryPen.Freeze();
+        }
+        return _cachedSecondaryPen;
     }
 
     private Pen GetPosPen()
@@ -252,6 +277,55 @@ public sealed class SparklineChart : FrameworkElement
 
         dc.DrawEllipse(_fillBrush, null, points[^1], 5.0, 5.0);
         dc.DrawEllipse(_strokeBrush, null, points[^1], 2.7, 2.7);
+
+        RenderSecondaryOverlay(dc, w, h, range, slots, stepX);
+    }
+
+    private void RenderSecondaryOverlay(DrawingContext dc, double w, double h, double range, int slots, double stepX)
+    {
+        int secCount = _secondaryValues.Count;
+        if (secCount < 2) return;
+
+        int visible = Math.Min(secCount, slots);
+        int start = secCount - visible;
+
+        var geom = new StreamGeometry();
+        bool inSegment = false;
+        Point? lastPt = null;
+        using (StreamGeometryContext ctx = geom.Open())
+        {
+            for (int i = 0; i < visible; i++)
+            {
+                double? raw = _secondaryValues[start + i];
+                if (!raw.HasValue || double.IsNaN(raw.Value) || double.IsInfinity(raw.Value))
+                {
+                    inSegment = false;
+                    continue;
+                }
+
+                double x = w - ((visible - 1 - i) * stepX);
+                double norm = Math.Clamp((raw.Value - _minValue) / range, 0.0, 1.0);
+                double y = (h - 2.0) - (norm * (h - 4.0));
+                var pt = new Point(x, y);
+                if (!inSegment)
+                {
+                    ctx.BeginFigure(pt, isFilled: false, isClosed: false);
+                    inSegment = true;
+                }
+                else
+                {
+                    ctx.LineTo(pt, isStroked: true, isSmoothJoin: true);
+                }
+                lastPt = pt;
+            }
+        }
+
+        if (lastPt.HasValue)
+        {
+            geom.Freeze();
+            dc.DrawGeometry(null, GetSecondaryPen(), geom);
+            dc.DrawEllipse(_secondaryStrokeBrush, null, lastPt.Value, 2.2, 2.2);
+        }
     }
 
     private void RenderSignedPower(DrawingContext dc, double w, double h)

@@ -238,9 +238,14 @@ internal static class Program
         foreach (GpuAdapterInfo g in snap.Gpus.Where(g => g.IsDiscrete))
         {
             string util = g.UtilizationPercent.HasValue ? $" | {g.UtilizationPercent.Value:F0}%" : "";
+            string pwr = g.PowerWatts.HasValue
+                ? (g.PowerLimitWatts is > 0 && g.PowerPercent.HasValue
+                    ? $" | {g.PowerWatts.Value:F1}/{g.PowerLimitWatts.Value:F0} W ({g.PowerPercent.Value:F0}%)"
+                    : $" | {g.PowerWatts.Value:F1} W")
+                : "";
             string vram = g.DedicatedVramUsedMb.HasValue ? $" | VRAM {GpuActivityClassifier.FormatVramCompact(g.DedicatedVramUsedMb.Value, g.DedicatedVramTotalMb)}" : "";
             string holders = g.ActiveVramProcesses is { Count: > 0 } ? $" | Held by: {string.Join(", ", g.ActiveVramProcesses)}" : "";
-            Console.WriteLine($"  Discrete GPU:  {g.Name} -> {g.PowerState}{util}{vram}{holders}");
+            Console.WriteLine($"  Discrete GPU:  {g.Name} -> {g.PowerState}{util}{pwr}{vram}{holders}");
         }
         if (snap.PrimaryDisplay is not null)
         {

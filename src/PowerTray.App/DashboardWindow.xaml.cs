@@ -232,6 +232,16 @@ public partial class DashboardWindow : Window
             ? $"Avg {FormatSignedW(avgW.Value)} • Min {FormatSignedW(minW.Value)} • Max {FormatSignedW(maxW.Value)}"
             : "Collecting live samples...";
 
+        PowerFlowBreakdown flowBreakdown = PowerPresentationBuilder.BuildFlowBreakdown(pp, snap);
+        OvPowerUseText.Text = flowBreakdown.ConsumptionText;
+        OvPowerInText.Text = flowBreakdown.InputText;
+        OvPowerBreakdownPanel.ToolTip = flowBreakdown.Tooltip;
+        OvPowerInText.Foreground = flowBreakdown.InputText.StartsWith("In: <Use", StringComparison.Ordinal)
+            ? amber
+            : pp.IsOnAcPower == true && pp.FlowDirection == BatteryFlowDirection.Charging
+                ? green
+                : secondary;
+
         OvCpuVal.Text = snap.CpuUtilizationPercent.IsAvailable ? $"{snap.CpuUtilizationPercent.Value:F0}%" : "--%";
         OvCpuGhz.Text = snap.CpuFrequency.EffectiveGhz.IsAvailable
             ? $"{snap.CpuFrequency.EffectiveGhz.Value:F2} GHz" + (cpuPkgW.HasValue ? $" • {cpuPkgW.Value:F1} W" : "")
@@ -342,24 +352,30 @@ public partial class DashboardWindow : Window
 
             if (dgpu.HasAttachedDisplay)
             {
+                string pwrPart = dgpu.PowerWatts.HasValue
+                    ? (dgpu.PowerPercent.HasValue ? $" • {dgpu.PowerWatts.Value:F1} W ({dgpu.PowerPercent.Value:F0}%)" : $" • {dgpu.PowerWatts.Value:F1} W")
+                    : "";
                 string vramPart = dgpu.DedicatedVramUsedMb.HasValue
                     ? $" • VRAM {GpuActivityClassifier.FormatVramCompact(dgpu.DedicatedVramUsedMb.Value, dgpu.DedicatedVramTotalMb)}"
                     : "";
-                OvGpuSub.Text = $"External display attached to discrete GPU{vramPart}";
+                OvGpuSub.Text = $"External display attached to discrete GPU{pwrPart}{vramPart}";
             }
             else if (dgpu.PowerState == GpuPowerState.SleepingD3)
             {
                 OvGpuSub.Text = "No external display attached • Wake-safe PnP state (zero GPU polling)";
             }
-            else if (dgpu.DedicatedVramUsedMb.HasValue || dgpu.ActiveVramProcesses is { Count: > 0 })
+            else if (dgpu.DedicatedVramUsedMb.HasValue || dgpu.PowerWatts.HasValue || dgpu.ActiveVramProcesses is { Count: > 0 })
             {
+                string pwrPart = dgpu.PowerWatts.HasValue
+                    ? (dgpu.PowerPercent.HasValue ? $"{dgpu.PowerWatts.Value:F1} W ({dgpu.PowerPercent.Value:F0}%) • " : $"{dgpu.PowerWatts.Value:F1} W • ")
+                    : "";
                 string vramPart = dgpu.DedicatedVramUsedMb.HasValue
                     ? $"VRAM {GpuActivityClassifier.FormatVramCompact(dgpu.DedicatedVramUsedMb.Value, dgpu.DedicatedVramTotalMb)}"
                     : "Awake (D0)";
                 string holderPart = dgpu.ActiveVramProcesses is { Count: > 0 }
                     ? $" • Held by: {string.Join(", ", dgpu.ActiveVramProcesses)}"
-                    : " • Live DxgKrnl stats (D0 only)";
-                OvGpuSub.Text = vramPart + holderPart;
+                    : " • Live D0 stats (PDH + NVML)";
+                OvGpuSub.Text = pwrPart + vramPart + holderPart;
             }
             else
             {
@@ -576,7 +592,7 @@ public partial class DashboardWindow : Window
 
         IReadOnlyList<GpuAdapterInfo> gpus = snap.Gpus.Count > 0 ? snap.Gpus : inv.Gpus;
         string adapterKey = string.Join("|", gpus.Select(g =>
-            $"{g.Name}:{g.PowerState}:{g.HasAttachedDisplay}:{g.AttachedDisplays.Count}:{g.UtilizationPercent:F0}:{g.DedicatedVramUsedMb:F0}:{string.Join(",", g.ActiveVramProcesses ?? Array.Empty<string>())}"));
+            $"{g.Name}:{g.PowerState}:{g.HasAttachedDisplay}:{g.AttachedDisplays.Count}:{g.UtilizationPercent:F0}:{g.PowerWatts:F1}:{g.PowerPercent:F0}:{g.TemperatureC}:{g.DedicatedVramUsedMb:F0}:{string.Join(",", g.ActiveVramProcesses ?? Array.Empty<string>())}"));
         if (!string.Equals(adapterKey, _lastGpuAdaptersKey, StringComparison.Ordinal))
         {
             BuildGpuAdaptersPanel(gpus);
@@ -892,12 +908,18 @@ public partial class DashboardWindow : Window
                 : $"{g.Name}  •  {FormatGpuState(g.PowerState)}";
             sp.Children.Add(new TextBlock { Text = liveHeadline, FontSize = 12.5, FontWeight = FontWeights.SemiBold });
 
+            string pwrSeg = g.PowerWatts.HasValue
+                ? (g.PowerLimitWatts is > 0 && g.PowerPercent.HasValue
+                    ? $" • {g.PowerWatts.Value:F1}/{g.PowerLimitWatts.Value:F0} W ({g.PowerPercent.Value:F0}%)"
+                    : $" • {g.PowerWatts.Value:F1} W")
+                : "";
+            string tempSeg = g.TemperatureC.HasValue ? $" • {g.TemperatureC.Value}°C" : "";
             string vramSeg = g.DedicatedVramUsedMb.HasValue
                 ? $" • VRAM {GpuActivityClassifier.FormatVramCompact(g.DedicatedVramUsedMb.Value, g.DedicatedVramTotalMb)}"
                 : "";
             sp.Children.Add(new TextBlock
             {
-                Text = $"Driver {g.DriverVersion}{vramSeg} • {(g.HasAttachedDisplay ? "Attached display: " + string.Join(", ", g.AttachedDisplays) : "No attached display detected")}",
+                Text = $"Driver {g.DriverVersion}{pwrSeg}{tempSeg}{vramSeg} • {(g.HasAttachedDisplay ? "Attached display: " + string.Join(", ", g.AttachedDisplays) : "No attached display detected")}",
                 FontSize = 11,
                 Foreground = (Brush)FindResource("PbTextSecondary"),
                 TextWrapping = TextWrapping.Wrap,

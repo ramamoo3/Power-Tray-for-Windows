@@ -46,7 +46,7 @@
                 <StackPanel DockPanel.Dock="Bottom" Margin="2,12,2,0">
                     <Button x:Name="SidebarVersionButton"
                             Style="{StaticResource PbChipButton}"
-                            Content="v1.2.3"
+                            Content="v1.2.4"
                             HorizontalAlignment="Stretch"
                             Margin="0,0,0,6"
                             AutomationProperties.Name="Installed version — open Settings to check for updates"
@@ -182,6 +182,11 @@
                                             <TextBlock x:Name="OvPowerWatts" Text="-- W" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontXl}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                         </StackPanel>
                                         <TextBlock x:Name="OvPowerRange" Text="Avg -- W • Min -- • Max --" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" HorizontalAlignment="Right"/>
+                                        <StackPanel x:Name="OvPowerBreakdownPanel" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,2,0,0">
+                                            <TextBlock x:Name="OvPowerUseText" Text="Use: —" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}"/>
+                                            <TextBlock Text="  •  " FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}"/>
+                                            <TextBlock x:Name="OvPowerInText" Text="In: —" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}"/>
+                                        </StackPanel>
                                     </StackPanel>
                                 </Grid>
                                 <Border CornerRadius="8" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="96">
@@ -1019,7 +1024,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock x:Name="SetVersionBadgeText" Text="Installed: v1.2.3" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="SetVersionBadgeText" Text="Installed: v1.2.4" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold"/>
                                     <TextBlock Text="Check GitHub for updates when opening panel or Settings (off by default, max once every 6 hours)."
                                                FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                 </StackPanel>

@@ -89,6 +89,11 @@ public sealed class PowerClassMismatchTracker
 /// firmware EC class, expected adapter hints, staleness, and diagnostics ("Why this reading?").
 /// Used identically across QuickFlyoutWindow, DashboardWindow, tray menu/tooltip, CLI, and exports.
 /// </summary>
+public sealed record PowerFlowBreakdown(
+    string ConsumptionText,
+    string InputText,
+    string Tooltip);
+
 public sealed record PowerPresentation(
     bool? IsOnAcPower,
     string SourceHeadline,
@@ -380,6 +385,90 @@ public static class PowerPresentationBuilder
             EvidenceRows: rows,
             RecommendedNextStep: nextStep,
             ConciseSourceBadge: conciseBadge);
+    }
+
+    public static PowerFlowBreakdown BuildFlowBreakdown(PowerPresentation pp, TelemetrySnapshot snap)
+    {
+        double? cpuW = snap.CpuPower.PackageWatts.IsAvailable ? snap.CpuPower.PackageWatts.Value : null;
+        GpuAdapterInfo? dgpu = snap.Gpus.FirstOrDefault(g => g.IsDiscrete);
+        double? gpuW = dgpu switch
+        {
+            null => null,
+            { PowerWatts: double pw } => pw,
+            { PowerState: GpuPowerState.SleepingD3 } => 0.0,
+            _ => null,
+        };
+
+        double? measuredComputeW = (cpuW.HasValue || gpuW.HasValue)
+            ? (cpuW ?? 0.0) + (gpuW ?? 0.0)
+            : null;
+
+        string tooltip =
+            "Use = measured RAPL CPU package" + (gpuW.HasValue ? " + D0-only NVML dGPU" : "") +
+            " (or battery discharge when unplugged). In = Use + battery charge rate on AC.\n" +
+            "Excludes display, RAM, SSD, fans, and adapter conversion losses — actual wall draw on AC is higher than the ≥ lower bound.";
+
+        string useText;
+        string inText;
+
+        if (pp.IsOnAcPower == false)
+        {
+            inText = "In: 0.0 W";
+            if (pp.SignedBatteryWatts.HasValue && !pp.IsStale)
+            {
+                useText = $"Use: {Math.Abs(pp.SignedBatteryWatts.Value):F1} W";
+            }
+            else if (measuredComputeW.HasValue)
+            {
+                useText = $"Use: ≥{measuredComputeW.Value:F1} W";
+            }
+            else
+            {
+                useText = "Use: —";
+            }
+        }
+        else if (pp.IsOnAcPower == true)
+        {
+            if (pp.IsStale || pp.FlowDirection == BatteryFlowDirection.Uncertain)
+            {
+                useText = measuredComputeW.HasValue ? $"Use: ≥{measuredComputeW.Value:F1} W" : "Use: —";
+                inText = "In: —";
+            }
+            else if (pp.FlowDirection == BatteryFlowDirection.Discharging && pp.SignedBatteryWatts.HasValue)
+            {
+                double minUse = Math.Max(measuredComputeW ?? 0.0, Math.Abs(pp.SignedBatteryWatts.Value));
+                useText = minUse > 0 ? $"Use: ≥{minUse:F1} W" : "Use: —";
+                inText = pp.EcClassWatts.HasValue ? $"In: <Use ({pp.EcClassWatts.Value}W class)" : "In: <Use";
+            }
+            else
+            {
+                double batIn = Math.Max(0.0, pp.SignedBatteryWatts ?? 0.0);
+                if (measuredComputeW.HasValue)
+                {
+                    double comp = Math.Round(measuredComputeW.Value, 1);
+                    double minIn = Math.Round(comp + batIn, 1);
+                    useText = $"Use: ≥{comp:F1} W";
+                    inText = $"In: ≥{minIn:F1} W";
+                }
+                else if (batIn > 0.2)
+                {
+                    useText = "Use: —";
+                    inText = $"In: ≥{batIn:F1} W";
+                }
+                else
+                {
+                    useText = "Use: —";
+                    inText = pp.EcClassWatts.HasValue ? $"In: {pp.EcClassWatts.Value}W class" : "In: AC online";
+                }
+            }
+        }
+        else
+        {
+            useText = measuredComputeW.HasValue ? $"Use: ≥{measuredComputeW.Value:F1} W" : "Use: —";
+            inText = "In: —";
+        }
+
+        return new PowerFlowBreakdown(useText, inText, tooltip);
     }
 
     public static string FormatExpectedAdapterLabel(UserDeclaredAdapter adapter) => adapter switch

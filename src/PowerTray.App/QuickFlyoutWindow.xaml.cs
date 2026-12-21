@@ -29,7 +29,6 @@ public partial class QuickFlyoutWindow : Window
     private bool _updatingUi;
     private bool _whyExpanded;
     private bool _fanPreviewDirty;
-    private bool _kbdPreviewDirty;
     private bool _chartThemeApplied;
     private DateTime _lastDeactivatedUtc = DateTime.MinValue;
     private Rect? _anchoredWorkAreaDip;
@@ -311,6 +310,16 @@ public partial class QuickFlyoutWindow : Window
             SourceDetailText.Text = pp.SourceDetail;
             SourceDetailText.Foreground = pp.IsMismatchInformational ? amber : muted;
 
+            PowerFlowBreakdown flowBreakdown = PowerPresentationBuilder.BuildFlowBreakdown(pp, snap);
+            FlyoutPowerUseText.Text = flowBreakdown.ConsumptionText;
+            FlyoutPowerInText.Text = flowBreakdown.InputText;
+            FlyoutPowerBreakdownPanel.ToolTip = flowBreakdown.Tooltip;
+            FlyoutPowerInText.Foreground = flowBreakdown.InputText.StartsWith("In: <Use", StringComparison.Ordinal)
+                ? amber
+                : pp.IsOnAcPower == true && pp.FlowDirection == BatteryFlowDirection.Charging
+                    ? green
+                    : secondary;
+
             if (_whyExpanded)
             {
                 WhyDrawer.Visibility = Visibility.Visible;
@@ -338,53 +347,92 @@ public partial class QuickFlyoutWindow : Window
                 ? $"{snap.Memory.UsedGb.Value:F1} / {snap.Memory.TotalGb.Value:F0} GB"
                 : "-- / -- GB";
 
-            // 3. Always-visible 2x2 clickable glance tiles
+            // 2b. Live dGPU (Usage + Power % + Temp) & VRAM graphs (zero extra polling when sleeping D3)
             GpuAdapterInfo? dgpu = snap.Gpus.FirstOrDefault(g => g.IsDiscrete);
             if (dgpu is null)
             {
-                TileGpuName.Text = "Graphics";
-                TileGpuState.Text = "Integrated Only";
-                TileGpuDot.Fill = green;
+                FlyoutGpuRow.Visibility = Visibility.Collapsed;
             }
             else
             {
+                FlyoutGpuRow.Visibility = Visibility.Visible;
                 TileGpuName.Text = ShortenGpuName(dgpu.Name);
-                string util = dgpu.UtilizationPercent.HasValue ? $" • {dgpu.UtilizationPercent.Value:F0}%" : "";
-                TileGpuState.Text = dgpu.PowerState switch
+                FlyoutGpuUsageChart.SetData(samples.Select(s => s.GpuUtilizationPercent).ToList());
+                FlyoutGpuUsageChart.SetSecondaryData(samples.Select(s => s.GpuPowerPercent).ToList());
+                FlyoutVramChart.SetData(samples.Select(s => s.GpuVramPercent).ToList());
+
+                int? gpuTempDisplay = dgpu.TemperatureC ?? (th.GpuTempC.IsAvailable ? th.GpuTempC.Value : (int?)null);
+                string tempTag = gpuTempDisplay.HasValue ? $"{gpuTempDisplay.Value}°C" : "--°C";
+
+                if (dgpu.PowerState == GpuPowerState.SleepingD3)
                 {
-                    GpuPowerState.SleepingD3 => "Sleeping (D3)",
-                    GpuPowerState.AwakeD0Active => $"Active (D0){util}",
-                    GpuPowerState.AwakeD0Idle => $"Awake (D0){util}",
-                    GpuPowerState.DisplayRequired => "External Display",
-                    _ => "Unknown",
-                };
-                TileGpuDot.Fill = dgpu.PowerState switch
+                    TileGpuDot.Fill = green;
+                    DetailGpuUsageTempText.Text = $"0% • {tempTag}";
+                    DetailGpuPowerText.Text = "Asleep (D3) • 0 W";
+                    DetailVramStatsText.Text = dgpu.DedicatedVramTotalMb is > 0
+                        ? $"0 / {GpuActivityClassifier.FormatVramCompact(dgpu.DedicatedVramTotalMb.Value, null)}"
+                        : "0 MB";
+                    DetailVramSubText.Text = "Asleep (D3) • 0% used";
+                }
+                else
                 {
-                    GpuPowerState.SleepingD3 => green,
-                    GpuPowerState.DisplayRequired => accent,
-                    GpuPowerState.AwakeD0Active or GpuPowerState.AwakeD0Idle => amber,
-                    _ => muted,
-                };
+                    TileGpuDot.Fill = dgpu.PowerState switch
+                    {
+                        GpuPowerState.DisplayRequired => accent,
+                        GpuPowerState.AwakeD0Active or GpuPowerState.AwakeD0Idle => amber,
+                        _ => muted,
+                    };
+                    string utilStr = dgpu.UtilizationPercent.HasValue ? $"{dgpu.UtilizationPercent.Value:F0}%" : "--%";
+                    DetailGpuUsageTempText.Text = $"{utilStr} • {tempTag}";
+
+                    if (dgpu.PowerWatts.HasValue)
+                    {
+                        DetailGpuPowerText.Text = dgpu.PowerPercent.HasValue
+                            ? $"{dgpu.PowerWatts.Value:F1} W • {dgpu.PowerPercent.Value:F0}% pwr"
+                            : $"{dgpu.PowerWatts.Value:F1} W";
+                    }
+                    else
+                    {
+                        DetailGpuPowerText.Text = dgpu.PowerState == GpuPowerState.DisplayRequired
+                            ? "Ext. display • pwr --"
+                            : "D0 awake • pwr --";
+                    }
+
+                    if (dgpu.DedicatedVramUsedMb.HasValue)
+                    {
+                        DetailVramStatsText.Text = GpuActivityClassifier.FormatVramCompact(dgpu.DedicatedVramUsedMb.Value, dgpu.DedicatedVramTotalMb);
+                        if (dgpu.DedicatedVramTotalMb is double tot && tot > 0)
+                        {
+                            double pct = Math.Clamp(dgpu.DedicatedVramUsedMb.Value / tot * 100.0, 0.0, 100.0);
+                            DetailVramSubText.Text = $"{pct:F0}% used";
+                        }
+                        else
+                        {
+                            DetailVramSubText.Text = "Dedicated VRAM";
+                        }
+                    }
+                    else
+                    {
+                        DetailVramStatsText.Text = "-- / -- GB";
+                        DetailVramSubText.Text = "VRAM unavailable";
+                    }
+                }
             }
 
-            if (snap.PrimaryDisplay is not null)
-            {
-                TileDisplayValue.Text = $"{snap.PrimaryDisplay.Width}×{snap.PrimaryDisplay.Height} • {snap.PrimaryDisplay.RefreshHz} Hz";
-            }
-            else
-            {
-                TileDisplayValue.Text = "-- Hz";
-            }
+            // 3. Single-row clickable glance tiles (Display | Thermals | Fans)
+            TileDisplayValue.Text = snap.PrimaryDisplay is not null
+                ? $"{snap.PrimaryDisplay.Width}×{snap.PrimaryDisplay.Height} • {snap.PrimaryDisplay.RefreshHz} Hz"
+                : "-- Hz";
 
-            string cpuT = th.CpuTempC.IsAvailable ? $"{th.CpuTempC.Value}°C" : "--";
-            string gpuT = th.GpuTempC.IsAvailable ? $"{th.GpuTempC.Value}°C" : "--";
+            string cpuT = th.CpuTempC.IsAvailable ? $"{th.CpuTempC.Value}°" : "--°";
+            string gpuT = th.GpuTempC.IsAvailable ? $"{th.GpuTempC.Value}°C" : "--°C";
             TileThermalsLabel.Text = th.CpuTempC.IsAvailable ? "Thermals" : "Thermals (N/A)";
-            TileThermalsValue.Text = $"CPU {cpuT} • GPU {gpuT}";
+            TileThermalsValue.Text = $"{cpuT} / {gpuT}";
 
             string fanModeTag = th.EcFanMode.IsAvailable ? $" ({th.EcFanMode.Value})" : "";
             TileFansLabel.Text = $"Fans{fanModeTag}";
             TileFansValue.Text = (th.Fan1Rpm.IsAvailable || th.Fan2Rpm.IsAvailable)
-                ? $"{(th.Fan1Rpm.IsAvailable ? th.Fan1Rpm.Value.ToString("N0") : "--")} / {(th.Fan2Rpm.IsAvailable ? th.Fan2Rpm.Value.ToString("N0") : "--")} RPM"
+                ? $"{(th.Fan1Rpm.IsAvailable ? th.Fan1Rpm.Value.ToString("N0") : "--")} / {(th.Fan2Rpm.IsAvailable ? th.Fan2Rpm.Value.ToString("N0") : "--")}"
                 : "Unavailable";
 
             // 4. Always-visible Mode Selector
@@ -506,16 +554,6 @@ public partial class QuickFlyoutWindow : Window
                 BtnBat80.IsEnabled = level1;
                 BtnBat100.IsEnabled = level1;
 
-                int? kbd = th.EcKeyboardBrightnessPercent is { IsAvailable: true } k ? k.Value : null;
-                if (!_kbdPreviewDirty && kbd.HasValue)
-                {
-                    FlyoutKbdSlider.Value = kbd.Value;
-                    FlyoutKbdLabel.Text = $"Backlight • {kbd.Value}%";
-                }
-                else if (!kbd.HasValue)
-                {
-                    FlyoutKbdLabel.Text = "Backlight";
-                }
                 bool? logoOn = th.EcLidLogoOn is { IsAvailable: true } l ? l.Value : null;
                 BtnLidLogo.Content = logoOn == true ? "Logo On" : logoOn == false ? "Logo Off" : "Logo";
                 StyleChip(BtnLidLogo, logoOn == true);
@@ -552,11 +590,10 @@ public partial class QuickFlyoutWindow : Window
 
     private void RefreshHzChips(int currentHz, bool level1)
     {
-        int[] rates = _controller.Inventory.AvailablePrimaryRefreshRates
+        int[] allRates = _controller.Inventory.AvailablePrimaryRefreshRates
             .Select(m => m.RefreshHz)
-            .Distinct()
-            .OrderBy(hz => hz)
             .ToArray();
+        int[] rates = DisplayRefreshSelector.SelectQuickRefreshRates(allRates, currentHz);
 
         if (_lastHzChipsState is { } prev &&
             prev.CurrentHz == currentHz &&
@@ -572,8 +609,8 @@ public partial class QuickFlyoutWindow : Window
             var btn = new Button
             {
                 Content = $"{hz} Hz",
-                Margin = new Thickness(4, 0, 0, 0),
-                Padding = new Thickness(9, 3, 9, 3),
+                Margin = new Thickness(3, 0, 0, 0),
+                Padding = new Thickness(8, 3, 8, 3),
                 FontSize = 11,
                 IsEnabled = level1,
                 Style = (Style)FindResource(hz == currentHz ? "PbChipButtonActive" : "PbChipButton"),
@@ -590,6 +627,9 @@ public partial class QuickFlyoutWindow : Window
     {
         Brush green = (Brush)FindResource("PbSuccessBrush");
         Brush red = (Brush)FindResource("PbErrorBrush");
+        Brush amber = (Brush)FindResource("PbThermalBrush");
+        Brush fanBrush = (Brush)FindResource("PbFanBrush");
+        Brush ramBrush = (Brush)FindResource("PbRamBrush");
         Brush teal = (Brush)FindResource("PbTealBrush");
         Brush indigo = (Brush)FindResource("PbIndigoBrush");
         Brush grid = (Brush)FindResource("PbChartGrid");
@@ -623,6 +663,17 @@ public partial class QuickFlyoutWindow : Window
         FlyoutRamChart.FillBrush = MakeFill(indigo, 0x30);
         FlyoutRamChart.GridBrush = grid;
         FlyoutRamChart.ChartBackground = chartBg;
+
+        FlyoutGpuUsageChart.StrokeBrush = fanBrush;
+        FlyoutGpuUsageChart.FillBrush = (Brush)FindResource("PbFanFillBrush");
+        FlyoutGpuUsageChart.SecondaryStrokeBrush = amber;
+        FlyoutGpuUsageChart.GridBrush = grid;
+        FlyoutGpuUsageChart.ChartBackground = chartBg;
+
+        FlyoutVramChart.StrokeBrush = ramBrush;
+        FlyoutVramChart.FillBrush = (Brush)FindResource("PbRamFillBrush");
+        FlyoutVramChart.GridBrush = grid;
+        FlyoutVramChart.ChartBackground = chartBg;
     }
 
     internal static string ShortenGpuName(string name)
@@ -742,20 +793,6 @@ public partial class QuickFlyoutWindow : Window
         {
             _controller.SetOemBatteryChargeLimit(pct);
         }
-    }
-
-    private void OnFlyoutKbdSliderValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        if (_updatingUi || FlyoutKbdLabel is null) return;
-        FlyoutKbdLabel.Text = $"Backlight • {(int)Math.Round(e.NewValue)}%";
-        _kbdPreviewDirty = true;
-    }
-
-    private void OnApplyKbdClick(object sender, RoutedEventArgs e)
-    {
-        int pct = Math.Clamp((int)Math.Round(FlyoutKbdSlider.Value), 0, 100);
-        _kbdPreviewDirty = false;
-        _controller.SetOemKeyboardBrightness(pct);
     }
 
     private void OnLidLogoToggleClick(object sender, RoutedEventArgs e)

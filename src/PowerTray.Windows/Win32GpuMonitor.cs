@@ -7,12 +7,13 @@ namespace PowerTray.Windows;
 
 /// <summary>
 /// Strictly WAKE-SAFE GPU state &amp; D0-only activity monitor.
-/// Never loads NVML and never creates Direct3D/Vulkan/DXGI contexts.
+/// Never creates Direct3D/Vulkan/DXGI contexts.
 /// - Baseline D-state: PnP DEVPKEY_Device_PowerData (CM_POWER_DATA) + EnumDisplayDevicesW only.
-/// - Live utilization %, dedicated VRAM, and active VRAM-holding processes:
-///   ONLY queried via Windows DxgKrnl PDH counters WHEN CM_POWER_DATA has ALREADY confirmed
-///   the discrete GPU is awake (D0). The moment the GPU enters SleepingD3, all GPU PDH handles
-///   are closed immediately so Power Tray can NEVER wake or keep a sleeping RTX 4080 awake.
+/// - Live utilization %, dedicated VRAM, active VRAM-holding processes, and D0-only NVML power/temp:
+///   ONLY queried via Windows DxgKrnl PDH counters and nvml.dll WHEN CM_POWER_DATA has ALREADY confirmed
+///   the discrete GPU is awake (D0) and live activity polling is requested (UI visible). The moment the GPU
+///   enters SleepingD3 (or UI hides / system suspends), all PDH handles and NVML are shut down immediately
+///   so Power Tray can NEVER wake or keep a sleeping RTX 4080 awake.
 /// </summary>
 public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
 {
@@ -227,6 +228,37 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
     private bool _pdhPrimed;
     private bool _disposed;
 
+    // D0-only NVML function pointers (strictly loaded/initialized only when NVIDIA dGPU is confirmed awake in D0).
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlInitV2Fn();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlShutdownFn();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetCountV2Fn(out uint deviceCount);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetHandleByIndexV2Fn(uint index, out IntPtr device);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetPowerUsageFn(IntPtr device, out uint milliWatts);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetEnforcedPowerLimitFn(IntPtr device, out uint milliWatts);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetPowerManagementLimitFn(IntPtr device, out uint milliWatts);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetTemperatureFn(IntPtr device, uint sensorType, out uint tempC);
+
+    private IntPtr _nvmlLib;
+    private bool _nvmlLoadAttempted;
+    private bool _nvmlInitialized;
+    private IntPtr _nvmlDevice;
+    private NvmlInitV2Fn? _nvmlInit;
+    private NvmlShutdownFn? _nvmlShutdown;
+    private NvmlDeviceGetCountV2Fn? _nvmlGetCount;
+    private NvmlDeviceGetHandleByIndexV2Fn? _nvmlGetHandle;
+    private NvmlDeviceGetPowerUsageFn? _nvmlGetPowerUsage;
+    private NvmlDeviceGetEnforcedPowerLimitFn? _nvmlGetEnforcedLimit;
+    private NvmlDeviceGetPowerManagementLimitFn? _nvmlGetMgmtLimit;
+    private NvmlDeviceGetTemperatureFn? _nvmlGetTemperature;
+
     public void InvalidateCache(bool closePdh = false)
     {
         lock (_cacheLock)
@@ -240,6 +272,7 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
             lock (_pdhLock)
             {
                 ClosePdhQueryLocked();
+                CloseNvmlLocked();
                 _discreteLuidTag = null;
                 _discreteTotalVramMb = null;
                 _luidDiscoveryAttempted = false;
@@ -321,6 +354,10 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
             double? vramUsedMb = null;
             double? vramTotalMb = null;
             IReadOnlyList<string>? activeProcs = null;
+            double? powerW = null;
+            double? powerLimitW = null;
+            double? powerPct = null;
+            int? nvmlTempC = null;
 
             if (node.IsDiscrete)
             {
@@ -332,6 +369,10 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
                     {
                         (utilPct, vramUsedMb, vramTotalMb, activeProcs) = ReadDiscreteActivityWhileAwake(node.Name, primeDelayMs);
                         pState = GpuActivityClassifier.RefineAwakeState(pState, utilPct, vramUsedMb);
+                        if (IsNvidiaAdapter(node))
+                        {
+                            (powerW, powerLimitW, powerPct, nvmlTempC) = ReadNvmlPowerWhileAwake();
+                        }
                     }
                 }
             }
@@ -349,16 +390,21 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
                 UtilizationPercent: utilPct,
                 DedicatedVramUsedMb: vramUsedMb,
                 DedicatedVramTotalMb: vramTotalMb,
-                ActiveVramProcesses: activeProcs));
+                ActiveVramProcesses: activeProcs,
+                PowerWatts: powerW,
+                PowerLimitWatts: powerLimitW,
+                PowerPercent: powerPct,
+                TemperatureC: nvmlTempC));
         }
 
         // CRITICAL WAKE-SAFETY: If discrete GPU is sleeping (D3) or activity polling is off,
-        // close our GPU PDH query immediately so we hold ZERO GPU handles while it sleeps.
+        // close our GPU PDH query and shut down NVML immediately so we hold ZERO GPU handles while it sleeps.
         if (!anyDiscreteAwake || !includeLiveActivityWhenAwake)
         {
             lock (_pdhLock)
             {
                 ClosePdhQueryLocked();
+                CloseNvmlLocked();
             }
         }
 
@@ -680,6 +726,157 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
         }
     }
 
+    private static bool IsNvidiaAdapter(CachedGpuNode node) =>
+        node.Name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) ||
+        node.Name.Contains("GeForce", StringComparison.OrdinalIgnoreCase) ||
+        node.Name.Contains("RTX", StringComparison.OrdinalIgnoreCase) ||
+        node.Name.Contains("Quadro", StringComparison.OrdinalIgnoreCase) ||
+        node.Provider.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase);
+
+    private bool EnsureNvmlReadyLocked()
+    {
+        if (_disposed) return false;
+        if (_nvmlInitialized && _nvmlDevice != IntPtr.Zero) return true;
+
+        if (!_nvmlLoadAttempted)
+        {
+            _nvmlLoadAttempted = true;
+            try
+            {
+                string nvmlPath = Path.Combine(Environment.SystemDirectory, "nvml.dll");
+                if (!NativeLibrary.TryLoad(nvmlPath, out _nvmlLib))
+                {
+                    if (!NativeLibrary.TryLoad("nvml.dll", out _nvmlLib))
+                    {
+                        _nvmlLib = IntPtr.Zero;
+                        return false;
+                    }
+                }
+
+                _nvmlInit = BindNvml<NvmlInitV2Fn>(_nvmlLib, "nvmlInit_v2");
+                _nvmlShutdown = BindNvml<NvmlShutdownFn>(_nvmlLib, "nvmlShutdown");
+                _nvmlGetCount = BindNvml<NvmlDeviceGetCountV2Fn>(_nvmlLib, "nvmlDeviceGetCount_v2");
+                _nvmlGetHandle = BindNvml<NvmlDeviceGetHandleByIndexV2Fn>(_nvmlLib, "nvmlDeviceGetHandleByIndex_v2");
+                _nvmlGetPowerUsage = BindNvml<NvmlDeviceGetPowerUsageFn>(_nvmlLib, "nvmlDeviceGetPowerUsage");
+                _nvmlGetEnforcedLimit = BindNvml<NvmlDeviceGetEnforcedPowerLimitFn>(_nvmlLib, "nvmlDeviceGetEnforcedPowerLimit");
+                _nvmlGetMgmtLimit = BindNvml<NvmlDeviceGetPowerManagementLimitFn>(_nvmlLib, "nvmlDeviceGetPowerManagementLimit");
+                _nvmlGetTemperature = BindNvml<NvmlDeviceGetTemperatureFn>(_nvmlLib, "nvmlDeviceGetTemperature");
+            }
+            catch
+            {
+                _nvmlLib = IntPtr.Zero;
+                return false;
+            }
+        }
+
+        if (_nvmlLib == IntPtr.Zero || _nvmlInit is null || _nvmlGetCount is null || _nvmlGetHandle is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (!_nvmlInitialized)
+            {
+                if (_nvmlInit() != 0)
+                {
+                    return false;
+                }
+                _nvmlInitialized = true;
+            }
+
+            if (_nvmlGetCount(out uint count) != 0 || count == 0 || _nvmlGetHandle(0, out _nvmlDevice) != 0 || _nvmlDevice == IntPtr.Zero)
+            {
+                CloseNvmlLocked();
+                return false;
+            }
+
+            return true;
+        }
+        catch
+        {
+            CloseNvmlLocked();
+            return false;
+        }
+    }
+
+    private static T? BindNvml<T>(IntPtr lib, string exportName) where T : Delegate
+    {
+        return NativeLibrary.TryGetExport(lib, exportName, out IntPtr proc) && proc != IntPtr.Zero
+            ? Marshal.GetDelegateForFunctionPointer<T>(proc)
+            : null;
+    }
+
+    private (double? PowerW, double? LimitW, double? PowerPct, int? TempC) ReadNvmlPowerWhileAwake()
+    {
+        lock (_pdhLock)
+        {
+            if (!EnsureNvmlReadyLocked())
+            {
+                return (null, null, null, null);
+            }
+
+            double? powerW = null;
+            double? limitW = null;
+            double? powerPct = null;
+            int? tempC = null;
+
+            try
+            {
+                if (_nvmlGetPowerUsage is not null)
+                {
+                    int rc = _nvmlGetPowerUsage(_nvmlDevice, out uint mw);
+                    if (rc == 0)
+                    {
+                        powerW = Math.Round(mw / 1000.0, 1);
+                    }
+                    else if (rc is 15 /* GPU_IS_LOST */ or 13 /* UNINITIALIZED */)
+                    {
+                        CloseNvmlLocked();
+                        return (null, null, null, null);
+                    }
+                }
+
+                // Prefer enforced power limit first (on mobile RTX 4080 on USB-C this reports 50 W while management limit is N/A).
+                if (_nvmlGetEnforcedLimit is not null && _nvmlGetEnforcedLimit(_nvmlDevice, out uint enfMw) == 0 && enfMw > 0)
+                {
+                    limitW = Math.Round(enfMw / 1000.0, 1);
+                }
+                else if (_nvmlGetMgmtLimit is not null && _nvmlGetMgmtLimit(_nvmlDevice, out uint mgmtMw) == 0 && mgmtMw > 0)
+                {
+                    limitW = Math.Round(mgmtMw / 1000.0, 1);
+                }
+
+                if (powerW.HasValue && limitW is > 0)
+                {
+                    powerPct = Math.Round(Math.Clamp(powerW.Value / limitW.Value * 100.0, 0.0, 100.0), 1);
+                }
+
+                if (_nvmlGetTemperature is not null && _nvmlGetTemperature(_nvmlDevice, 0 /* NVML_TEMPERATURE_GPU */, out uint tc) == 0 && tc is > 0 and < 150)
+                {
+                    tempC = (int)tc;
+                }
+            }
+            catch
+            {
+                CloseNvmlLocked();
+                return (null, null, null, null);
+            }
+
+            return (powerW, limitW, powerPct, tempC);
+        }
+    }
+
+    private void CloseNvmlLocked()
+    {
+        if (_nvmlInitialized)
+        {
+            try { _nvmlShutdown?.Invoke(); } catch { }
+            _nvmlInitialized = false;
+        }
+        _nvmlDevice = IntPtr.Zero;
+    }
+
     private static List<CachedGpuNode> DiscoverStaticGpuNodes()
     {
         var driverMetadata = ReadDriverMetadataByDesc();
@@ -900,6 +1097,12 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
             if (_disposed) return;
             _disposed = true;
             ClosePdhQueryLocked();
+            CloseNvmlLocked();
+            if (_nvmlLib != IntPtr.Zero)
+            {
+                try { NativeLibrary.Free(_nvmlLib); } catch { }
+                _nvmlLib = IntPtr.Zero;
+            }
         }
     }
 }

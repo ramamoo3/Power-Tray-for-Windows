@@ -40,7 +40,7 @@
                            AutomationProperties.Name="Power Tray icon"/>
                     <TextBlock Text="Power Tray" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontMd}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     <Button x:Name="FlyoutVersionButton" Style="{StaticResource PbChipButton}"
-                            Content="v1.2.3" VerticalAlignment="Center" Margin="6,0,0,0"
+                            Content="v1.2.4" VerticalAlignment="Center" Margin="6,0,0,0"
                             Padding="6,2" MinHeight="24" MinWidth="24"
                             AutomationProperties.Name="Installed version — click to check for updates in Settings"
                             ToolTip="Click to check for updates and install latest release in Settings"
@@ -103,6 +103,11 @@
                                         <TextBlock x:Name="BatteryRateText" Text="—" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontXl}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                                     </StackPanel>
                                     <TextBlock x:Name="BatteryLabelText" Text="Battery rate unavailable" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" TextTrimming="CharacterEllipsis"/>
+                                    <StackPanel x:Name="FlyoutPowerBreakdownPanel" Orientation="Horizontal" Margin="0,1,0,0">
+                                        <TextBlock x:Name="FlyoutPowerUseText" Text="Use: —" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}"/>
+                                        <TextBlock Text="  •  " FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}"/>
+                                        <TextBlock x:Name="FlyoutPowerInText" Text="In: —" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}"/>
+                                    </StackPanel>
                                     <Grid Margin="0,3,0,0">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
@@ -150,7 +155,7 @@
                     </Border>
 
                     <!-- 2. Live CPU & Memory Graphs (Always Visible) -->
-                    <Grid Margin="0,0,0,7">
+                    <Grid Margin="0,0,0,6">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="7"/>
@@ -163,7 +168,7 @@
                                     <TextBlock Text="CPU" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextMuted}"/>
                                     <TextBlock x:Name="DetailCpuStatsText" Text="--% • -- GHz" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" HorizontalAlignment="Right" Foreground="{DynamicResource PbTextPrimary}"/>
                                 </Grid>
-                                <Border CornerRadius="{StaticResource PbRadiusSm}" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="36">
+                                <Border CornerRadius="{StaticResource PbRadiusSm}" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="34">
                                     <local:SparklineChart x:Name="FlyoutCpuChart" MinValue="0" MaxValue="100" ShowGrid="True"/>
                                 </Border>
                             </StackPanel>
@@ -175,67 +180,101 @@
                                     <TextBlock Text="Memory" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextMuted}"/>
                                     <TextBlock x:Name="DetailRamStatsText" Text="-- / -- GB" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" HorizontalAlignment="Right" Foreground="{DynamicResource PbTextPrimary}"/>
                                 </Grid>
-                                <Border CornerRadius="{StaticResource PbRadiusSm}" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="36">
+                                <Border CornerRadius="{StaticResource PbRadiusSm}" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="34">
                                     <local:SparklineChart x:Name="FlyoutRamChart" MinValue="0" MaxValue="100" ShowGrid="True"/>
                                 </Border>
                             </StackPanel>
                         </Border>
                     </Grid>
 
-                    <!-- 3. 2x2 Clickable Hardware Glance Tiles (Keyboard-Accessible Buttons) -->
-                    <Grid Margin="0,0,0,7">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="6"/>
-                            <RowDefinition Height="Auto"/>
-                        </Grid.RowDefinitions>
+                    <!-- 2b. Live dGPU (Usage + Power % + Temp) & VRAM Graphs -->
+                    <Grid x:Name="FlyoutGpuRow" Margin="0,0,0,6">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="7"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
 
-                        <Button Grid.Row="0" Grid.Column="0" Style="{StaticResource PbInteractiveTile}" Padding="10,7"
-                                AutomationProperties.Name="Open GPU and Apps tab in Dashboard" ToolTip="Open GPU &amp; Apps in Dashboard" Click="OnGpuTileClick">
-                            <StackPanel Orientation="Horizontal">
-                                <Ellipse x:Name="TileGpuDot" Width="8" Height="8" Fill="{DynamicResource PbTextMuted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                <StackPanel>
-                                    <TextBlock x:Name="TileGpuName" Text="Discrete GPU" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextTrimming="CharacterEllipsis"/>
-                                    <TextBlock x:Name="TileGpuState" Text="Unknown" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold"/>
-                                </StackPanel>
+                        <Button Grid.Column="0" Style="{StaticResource PbInteractiveTile}" Padding="10,7"
+                                AutomationProperties.Name="Open GPU and Apps tab in Dashboard"
+                                ToolTip="Fill: dGPU usage % • Line: dGPU power % of enforced limit. Click to open GPU &amp; Apps."
+                                Click="OnGpuTileClick">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,1">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse x:Name="TileGpuDot" Width="7" Height="7" Fill="{DynamicResource PbTextMuted}" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                        <TextBlock x:Name="TileGpuName" Text="Discrete GPU" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextMuted}" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                    <TextBlock Grid.Column="1" x:Name="DetailGpuUsageTempText" Text="--% • --°C" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextPrimary}"/>
+                                </Grid>
+                                <TextBlock x:Name="DetailGpuPowerText" Text="Power --" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" TextTrimming="CharacterEllipsis" Margin="0,0,0,4"/>
+                                <Border CornerRadius="{StaticResource PbRadiusSm}" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="34">
+                                    <local:SparklineChart x:Name="FlyoutGpuUsageChart" MinValue="0" MaxValue="100" ShowGrid="True"/>
+                                </Border>
                             </StackPanel>
                         </Button>
 
-                        <Button Grid.Row="0" Grid.Column="2" Style="{StaticResource PbInteractiveTile}" Padding="10,7"
+                        <Button Grid.Column="2" Style="{StaticResource PbInteractiveTile}" Padding="10,7"
+                                AutomationProperties.Name="Open VRAM and GPU details in Dashboard"
+                                ToolTip="Dedicated dGPU VRAM usage %. Click to open GPU &amp; Apps."
+                                Click="OnGpuTileClick">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,1">
+                                    <TextBlock Text="VRAM" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextMuted}"/>
+                                    <TextBlock x:Name="DetailVramStatsText" Text="-- / -- GB" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" HorizontalAlignment="Right" Foreground="{DynamicResource PbTextPrimary}"/>
+                                </Grid>
+                                <TextBlock x:Name="DetailVramSubText" Text="--% used" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextTrimming="CharacterEllipsis" Margin="0,0,0,4"/>
+                                <Border CornerRadius="{StaticResource PbRadiusSm}" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="34">
+                                    <local:SparklineChart x:Name="FlyoutVramChart" MinValue="0" MaxValue="100" ShowGrid="True"/>
+                                </Border>
+                            </StackPanel>
+                        </Button>
+                    </Grid>
+
+                    <!-- 3. Single-Row Clickable Glance Tiles (Display | Thermals | Fans) -->
+                    <Grid Margin="0,0,0,7">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="6"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="6"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <Button Grid.Column="0" Style="{StaticResource PbInteractiveTile}" Padding="9,6"
                                 AutomationProperties.Name="Open Power and Display tab in Dashboard" ToolTip="Open Power &amp; Modes in Dashboard" Click="OnDisplayTileClick">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE7F4;" FontSize="14" Foreground="{DynamicResource PbAccentBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                <StackPanel>
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,1">
+                                    <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE7F4;" FontSize="11" Foreground="{DynamicResource PbAccentBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
                                     <TextBlock Text="Display" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}"/>
-                                    <TextBlock x:Name="TileDisplayValue" Text="-- Hz" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold"/>
                                 </StackPanel>
+                                <TextBlock x:Name="TileDisplayValue" Text="-- Hz" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                             </StackPanel>
                         </Button>
 
-                        <Button Grid.Row="2" Grid.Column="0" Style="{StaticResource PbInteractiveTile}" Padding="10,7"
+                        <Button Grid.Column="2" Style="{StaticResource PbInteractiveTile}" Padding="9,6"
                                 AutomationProperties.Name="Open Thermals and Fans tab in Dashboard" ToolTip="Open Thermals &amp; Fans in Dashboard" Click="OnThermalsTileClick">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE9CA;" FontSize="14" Foreground="{DynamicResource PbThermalBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                <StackPanel>
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,1">
+                                    <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE9CA;" FontSize="11" Foreground="{DynamicResource PbThermalBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
                                     <TextBlock x:Name="TileThermalsLabel" Text="Thermals" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}"/>
-                                    <TextBlock x:Name="TileThermalsValue" Text="CPU -- • GPU --" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold"/>
                                 </StackPanel>
+                                <TextBlock x:Name="TileThermalsValue" Text="--° / --°C" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                             </StackPanel>
                         </Button>
 
-                        <Button Grid.Row="2" Grid.Column="2" Style="{StaticResource PbInteractiveTile}" Padding="10,7"
+                        <Button Grid.Column="4" Style="{StaticResource PbInteractiveTile}" Padding="9,6"
                                 AutomationProperties.Name="Open Fans section in Dashboard" ToolTip="Open Thermals &amp; Fans in Dashboard" Click="OnThermalsTileClick">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE950;" FontSize="14" Foreground="{DynamicResource PbFanBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                <StackPanel>
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,1">
+                                    <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE950;" FontSize="11" Foreground="{DynamicResource PbFanBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
                                     <TextBlock x:Name="TileFansLabel" Text="Fans" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}"/>
-                                    <TextBlock x:Name="TileFansValue" Text="-- RPM" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold"/>
                                 </StackPanel>
+                                <TextBlock x:Name="TileFansValue" Text="-- RPM" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                             </StackPanel>
                         </Button>
                     </Grid>
@@ -280,18 +319,18 @@
                     </Border>
 
                     <!-- 5. Direct Quick Controls Card (Always Visible!) -->
-                    <Border Style="{StaticResource PbCard}" Padding="11,9" Margin="0,0,0,7">
+                    <Border Style="{StaticResource PbCard}" Padding="11,8" Margin="0,0,0,7">
                         <StackPanel>
-                            <Grid Margin="0,0,0,7">
+                            <Grid Margin="0,0,0,6">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="DisplayHzLabel" Grid.Column="0" Text="Refresh rate" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                <WrapPanel x:Name="DisplayHzChipsPanel" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center"/>
-                                <TextBlock Grid.Column="2" Text="Auto-Hz" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center" Margin="10,0,6,0"/>
+                                <TextBlock x:Name="DisplayHzLabel" Grid.Column="0" Text="Refresh rate" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                <StackPanel x:Name="DisplayHzChipsPanel" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="2" Text="Auto-Hz" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center" Margin="8,0,6,0"/>
                                 <CheckBox x:Name="AutoHzToggle" Grid.Column="3" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center"
                                           AutomationProperties.Name="Auto refresh rate switching" Click="OnAutoHzToggleClick"/>
                             </Grid>
@@ -369,39 +408,20 @@
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="10"/>
                                         <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <StackPanel Grid.Column="0">
-                                        <TextBlock x:Name="FlyoutBatCapLabel" Text="Battery cap" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" Margin="0,0,0,3"/>
-                                        <StackPanel Orientation="Horizontal">
-                                            <Button x:Name="BtnBat60" Style="{StaticResource PbChipButton}" Content="60%" Padding="8,3" Margin="0,0,3,0"
-                                                    AutomationProperties.Name="Set battery charge cap to 60 percent" Click="OnBatteryCapClick" Tag="60"/>
-                                            <Button x:Name="BtnBat80" Style="{StaticResource PbChipButton}" Content="80%" Padding="8,3" Margin="0,0,3,0"
-                                                    AutomationProperties.Name="Set battery charge cap to 80 percent" Click="OnBatteryCapClick" Tag="80"/>
-                                            <Button x:Name="BtnBat100" Style="{StaticResource PbChipButton}" Content="100%" Padding="8,3"
-                                                    AutomationProperties.Name="Disable battery charge cap (100 percent)" Click="OnBatteryCapClick" Tag="100"/>
-                                        </StackPanel>
+                                    <TextBlock x:Name="FlyoutBatCapLabel" Grid.Column="0" Text="Battery cap" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button x:Name="BtnBat60" Style="{StaticResource PbChipButton}" Content="60%" Padding="8,3" Margin="0,0,4,0"
+                                                AutomationProperties.Name="Set battery charge cap to 60 percent" Click="OnBatteryCapClick" Tag="60"/>
+                                        <Button x:Name="BtnBat80" Style="{StaticResource PbChipButton}" Content="80%" Padding="8,3" Margin="0,0,4,0"
+                                                AutomationProperties.Name="Set battery charge cap to 80 percent" Click="OnBatteryCapClick" Tag="80"/>
+                                        <Button x:Name="BtnBat100" Style="{StaticResource PbChipButton}" Content="100%" Padding="8,3"
+                                                AutomationProperties.Name="Disable battery charge cap (100 percent)" Click="OnBatteryCapClick" Tag="100"/>
                                     </StackPanel>
-                                    <StackPanel Grid.Column="2">
-                                        <Grid Margin="0,0,0,3">
-                                            <TextBlock x:Name="FlyoutKbdLabel" Text="Backlight" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" VerticalAlignment="Center"/>
-                                            <Button x:Name="BtnLidLogo" Style="{StaticResource PbChipButton}" Content="Logo" Padding="8,2" FontSize="{StaticResource PbFontXs}" HorizontalAlignment="Right"
-                                                    AutomationProperties.Name="Toggle exterior lid logo lighting" Click="OnLidLogoToggleClick"/>
-                                        </Grid>
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-                                            <Slider x:Name="FlyoutKbdSlider" Style="{StaticResource PbMacSlider}" Minimum="0" Maximum="100"
-                                                    TickFrequency="5" SmallChange="5" LargeChange="20" IsSnapToTickEnabled="True"
-                                                    AutomationProperties.Name="Keyboard backlight brightness preview"
-                                                    ValueChanged="OnFlyoutKbdSliderValueChanged"/>
-                                            <Button Grid.Column="1" Style="{StaticResource PbChipButton}" Content="Set" Padding="8,3" FontSize="{StaticResource PbFontXs}" Margin="6,0,0,0"
-                                                    AutomationProperties.Name="Apply keyboard backlight brightness" Click="OnApplyKbdClick"/>
-                                        </Grid>
-                                    </StackPanel>
+                                    <Button x:Name="BtnLidLogo" Grid.Column="2" Style="{StaticResource PbChipButton}" Content="Logo" Padding="10,3" FontSize="{StaticResource PbFontXs}" VerticalAlignment="Center"
+                                            AutomationProperties.Name="Toggle exterior lid logo lighting" Click="OnLidLogoToggleClick"/>
                                 </Grid>
                             </StackPanel>
 
@@ -410,7 +430,7 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="Fan RPM, battery cap, backlight &amp; logo ready (opt-in)."
+                                <TextBlock Grid.Column="0" Text="Fan RPM, battery cap &amp; lid logo ready (opt-in)."
                                            FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,0"/>
                                 <Button x:Name="OemUnlockButton" Grid.Column="1" Style="{StaticResource PbChipButton}" Content="Enable…"
                                         Padding="10,4" FontSize="{StaticResource PbFontXs}"
