@@ -217,15 +217,18 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
     private Dictionary<string, List<string>>? _cachedAttachedDisplays;
     private DateTimeOffset _lastDisplayScanUtc = DateTimeOffset.MinValue;
 
-    // D0-only WDDM LUID & LUID-scoped PDH handles (NEVER touched when dGPU is in D3 sleep).
-    private string? _discreteLuidTag;
-    private double? _discreteTotalVramMb;
-    private bool _luidDiscoveryAttempted;
-    private IntPtr _pdhQuery;
-    private IntPtr _pdhVramCounter;
-    private IntPtr _pdhEngineCounter;
-    private IntPtr _pdhProcMemCounter;
-    private bool _pdhPrimed;
+    // D0-only WDDM LUID & LUID-scoped PDH handles keyed per discrete adapter (NEVER touched when dGPU is in non-D0 sleep).
+    private sealed class PdhAdapterQuery
+    {
+        public IntPtr Query;
+        public IntPtr VramCounter;
+        public IntPtr EngineCounter;
+        public IntPtr ProcMemCounter;
+        public bool Primed;
+    }
+
+    private readonly Dictionary<string, (string? LuidTag, double? TotalVramMb)> _luidByInstanceId = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, PdhAdapterQuery> _pdhByLuid = new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
 
     // D0-only NVML function pointers (strictly loaded/initialized only when NVIDIA dGPU is confirmed awake in D0).
@@ -238,6 +241,8 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int NvmlDeviceGetHandleByIndexV2Fn(uint index, out IntPtr device);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int NvmlDeviceGetNameFn(IntPtr device, [Out] byte[] name, uint length);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int NvmlDeviceGetPowerUsageFn(IntPtr device, out uint milliWatts);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int NvmlDeviceGetEnforcedPowerLimitFn(IntPtr device, out uint milliWatts);
@@ -249,7 +254,6 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
     private IntPtr _nvmlLib;
     private bool _nvmlLoadAttempted;
     private bool _nvmlInitialized;
-    private IntPtr _nvmlDevice;
     private NvmlInitV2Fn? _nvmlInit;
     private NvmlShutdownFn? _nvmlShutdown;
     private NvmlDeviceGetCountV2Fn? _nvmlGetCount;
@@ -286,9 +290,7 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
             {
                 ClosePdhQueryLocked();
                 CloseNvmlLocked();
-                _discreteLuidTag = null;
-                _discreteTotalVramMb = null;
-                _luidDiscoveryAttempted = false;
+                _luidByInstanceId.Clear();
             }
         }
     }
@@ -346,6 +348,8 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
         anyInvalidDevNode = false;
         var adapters = new List<GpuAdapterInfo>(nodes.Count);
         bool anyDiscreteAwake = false;
+        bool uniqueDiscrete = nodes.Count(n => n.IsDiscrete) == 1;
+        bool pollNvml = uniqueDiscrete && nodes.Count(IsNvidiaAdapter) == 1;
 
         foreach (CachedGpuNode node in nodes)
         {
@@ -357,7 +361,7 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
                 .Distinct()
                 .ToList();
 
-            GpuPowerState pState = ReadDevicePowerState(node.DevInst, attached.Count > 0 && node.IsDiscrete, out bool devNodeInvalid);
+            GpuPowerState pState = ReadDevicePowerState(node.DevInst, attached.Count > 0 && node.IsDiscrete, out bool confirmedHardwareD0, out bool devNodeInvalid);
             if (devNodeInvalid)
             {
                 anyInvalidDevNode = true;
@@ -374,15 +378,16 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
 
             if (node.IsDiscrete)
             {
-                bool confirmedAwakeD0 = pState is GpuPowerState.AwakeD0Idle or GpuPowerState.DisplayRequired;
-                if (confirmedAwakeD0)
+                // STRICT D0 GATE (F09): ONLY poll PDH/NVML when CM_POWER_DATA explicitly returned PowerDeviceD0 (1).
+                // Never poll on D1/D2/D3 or failed CM_Get_DevNode_PropertyW reads.
+                if (confirmedHardwareD0)
                 {
                     anyDiscreteAwake = true;
-                    if (includeLiveActivityWhenAwake)
+                    if (includeLiveActivityWhenAwake && uniqueDiscrete)
                     {
-                        (utilPct, vramUsedMb, vramTotalMb, activeProcs) = ReadDiscreteActivityWhileAwake(node.Name, primeDelayMs);
+                        (utilPct, vramUsedMb, vramTotalMb, activeProcs) = ReadDiscreteActivityWhileAwake(node.InstanceId, node.Name, primeDelayMs);
                         pState = GpuActivityClassifier.RefineAwakeState(pState, utilPct, vramUsedMb);
-                        if (IsNvidiaAdapter(node))
+                        if (pollNvml && IsNvidiaAdapter(node))
                         {
                             (powerW, powerLimitW, powerPct, nvmlTempC) = ReadNvmlPowerWhileAwake();
                         }
@@ -412,7 +417,7 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
 
         // CRITICAL WAKE-SAFETY: If discrete GPU is sleeping (D3) or activity polling is off,
         // close our GPU PDH query and shut down NVML immediately so we hold ZERO GPU handles while it sleeps.
-        if (!anyDiscreteAwake || !includeLiveActivityWhenAwake)
+        if (!anyDiscreteAwake || !includeLiveActivityWhenAwake || !uniqueDiscrete)
         {
             lock (_pdhLock)
             {
@@ -425,65 +430,68 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
     }
 
     private (double? UtilPct, double? VramUsedMb, double? VramTotalMb, IReadOnlyList<string>? ActiveProcs)
-        ReadDiscreteActivityWhileAwake(string discreteName, int primeDelayMs)
+        ReadDiscreteActivityWhileAwake(string instanceId, string discreteName, int primeDelayMs)
     {
         lock (_pdhLock)
         {
             if (_disposed) return (null, null, null, null);
 
-            if (_discreteLuidTag is null && !_luidDiscoveryAttempted)
+            if (!_luidByInstanceId.TryGetValue(instanceId, out var luidEntry))
             {
-                _luidDiscoveryAttempted = true;
-                (_discreteLuidTag, _discreteTotalVramMb) = TryDiscoverDiscreteAdapterLuid(discreteName);
+                luidEntry = TryDiscoverDiscreteAdapterLuid(discreteName);
+                _luidByInstanceId[instanceId] = luidEntry;
             }
 
-            if (string.IsNullOrEmpty(_discreteLuidTag))
+            string? luidTag = luidEntry.LuidTag;
+            double? totalVramMb = luidEntry.TotalVramMb;
+            if (string.IsNullOrEmpty(luidTag))
             {
-                return (null, null, _discreteTotalVramMb, null);
+                return (null, null, totalVramMb, null);
             }
 
             try
             {
-                if (_pdhQuery == IntPtr.Zero)
+                if (!_pdhByLuid.TryGetValue(luidTag, out PdhAdapterQuery? handles) || handles.Query == IntPtr.Zero)
                 {
-                    if (PdhOpenQueryW(null, IntPtr.Zero, out _pdhQuery) != 0 || _pdhQuery == IntPtr.Zero)
+                    if (PdhOpenQueryW(null, IntPtr.Zero, out IntPtr q) != 0 || q == IntPtr.Zero)
                     {
-                        _pdhQuery = IntPtr.Zero;
-                        return (null, null, _discreteTotalVramMb, null);
+                        return (null, null, totalVramMb, null);
                     }
 
-                    _ = PdhAddEnglishCounterW(_pdhQuery, $@"\GPU Adapter Memory({_discreteLuidTag}_phys_0)\Dedicated Usage", IntPtr.Zero, out _pdhVramCounter);
-                    _ = PdhAddEnglishCounterW(_pdhQuery, $@"\GPU Engine(*{_discreteLuidTag}*)\Utilization Percentage", IntPtr.Zero, out _pdhEngineCounter);
-                    _ = PdhAddEnglishCounterW(_pdhQuery, $@"\GPU Process Memory(*{_discreteLuidTag}*)\Dedicated Usage", IntPtr.Zero, out _pdhProcMemCounter);
+                    handles = new PdhAdapterQuery { Query = q };
+                    _ = PdhAddEnglishCounterW(q, $@"\GPU Adapter Memory({luidTag}_phys_0)\Dedicated Usage", IntPtr.Zero, out handles.VramCounter);
+                    _ = PdhAddEnglishCounterW(q, $@"\GPU Engine(*{luidTag}*)\Utilization Percentage", IntPtr.Zero, out handles.EngineCounter);
+                    _ = PdhAddEnglishCounterW(q, $@"\GPU Process Memory(*{luidTag}*)\Dedicated Usage", IntPtr.Zero, out handles.ProcMemCounter);
 
                     // Prime baseline for rate counters (GPU Engine % needs 2 samples; VRAM & Process Memory work on sample 1).
-                    PdhCollectQueryData(_pdhQuery);
-                    _pdhPrimed = true;
+                    PdhCollectQueryData(q);
+                    handles.Primed = true;
+                    _pdhByLuid[luidTag] = handles;
 
                     if (primeDelayMs <= 0)
                     {
-                        double? initialVram = ReadSingleCounterMb(_pdhVramCounter);
-                        var initialProcs = ReadVramHolderProcesses(_pdhProcMemCounter);
-                        return (null, initialVram, _discreteTotalVramMb, initialProcs);
+                        double? initialVram = ReadSingleCounterMb(handles.VramCounter);
+                        var initialProcs = ReadVramHolderProcesses(handles.ProcMemCounter);
+                        return (null, initialVram, totalVramMb, initialProcs);
                     }
 
                     Thread.Sleep(Math.Clamp(primeDelayMs, 50, 1000));
                 }
 
-                if (!_pdhPrimed || PdhCollectQueryData(_pdhQuery) != 0)
+                if (!handles.Primed || PdhCollectQueryData(handles.Query) != 0)
                 {
-                    return (null, null, _discreteTotalVramMb, null);
+                    return (null, null, totalVramMb, null);
                 }
 
-                double? vramMb = ReadSingleCounterMb(_pdhVramCounter);
-                double? utilPct = ReadEngineMaxUtilizationPercent(_pdhEngineCounter);
-                var holders = ReadVramHolderProcesses(_pdhProcMemCounter);
-                return (utilPct, vramMb, _discreteTotalVramMb, holders);
+                double? vramMb = ReadSingleCounterMb(handles.VramCounter);
+                double? utilPct = ReadEngineMaxUtilizationPercent(handles.EngineCounter);
+                var holders = ReadVramHolderProcesses(handles.ProcMemCounter);
+                return (utilPct, vramMb, totalVramMb, holders);
             }
             catch
             {
-                ClosePdhQueryLocked();
-                return (null, null, _discreteTotalVramMb, null);
+                ClosePdhQueryLocked(luidTag);
+                return (null, null, totalVramMb, null);
             }
         }
     }
@@ -507,6 +515,8 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
                     return (null, null);
                 }
 
+                string? vendorFallbackLuid = null;
+                double? vendorFallbackVramMb = null;
                 string? fallbackLuid = null;
                 double? fallbackVramMb = null;
 
@@ -559,23 +569,36 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
                     string luidTag = $"luid_0x{adapter.AdapterLuid.HighPart:x8}_0x{adapter.AdapterLuid.LowPart:x8}";
                     double vramMb = Math.Round(dedBytes / (1024.0 * 1024.0), 0);
 
+                    // Prefer exact/specific adapter name match first so multi-dGPU hosts bind each adapter to its own LUID (F09).
                     if (!string.IsNullOrWhiteSpace(adapterStr) &&
                         (adapterStr.Contains(discreteName, StringComparison.OrdinalIgnoreCase) ||
-                         discreteName.Contains(adapterStr, StringComparison.OrdinalIgnoreCase) ||
-                         adapterStr.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) ||
-                         adapterStr.Contains("RTX", StringComparison.OrdinalIgnoreCase) ||
-                         adapterStr.Contains("GeForce", StringComparison.OrdinalIgnoreCase) ||
-                         adapterStr.Contains("Radeon RX", StringComparison.OrdinalIgnoreCase)))
+                         discreteName.Contains(adapterStr, StringComparison.OrdinalIgnoreCase)))
                     {
                         return (luidTag, vramMb > 0 ? vramMb : null);
                     }
 
-                    // Secondary fallback: dedicated VRAM >= 1024 MB unmistakably identifies discrete GPU.
+                    if (!string.IsNullOrWhiteSpace(adapterStr) &&
+                        vendorFallbackLuid is null &&
+                        (adapterStr.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) ||
+                         adapterStr.Contains("RTX", StringComparison.OrdinalIgnoreCase) ||
+                         adapterStr.Contains("GeForce", StringComparison.OrdinalIgnoreCase) ||
+                         adapterStr.Contains("Radeon RX", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        vendorFallbackLuid = luidTag;
+                        vendorFallbackVramMb = vramMb > 0 ? vramMb : null;
+                    }
+
+                    // Secondary fallback: dedicated VRAM >= 1024 MB identifies discrete GPU.
                     if (vramMb >= 1024.0 && fallbackLuid is null)
                     {
                         fallbackLuid = luidTag;
                         fallbackVramMb = vramMb;
                     }
+                }
+
+                if (vendorFallbackLuid is not null)
+                {
+                    return (vendorFallbackLuid, vendorFallbackVramMb);
                 }
 
                 return (fallbackLuid, fallbackVramMb);
@@ -726,17 +749,29 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
         return uint.TryParse(instanceName.AsSpan(4, end - 4), out pid);
     }
 
-    private void ClosePdhQueryLocked()
+    private void ClosePdhQueryLocked(string? onlyLuidTag = null)
     {
-        if (_pdhQuery != IntPtr.Zero)
+        if (onlyLuidTag is not null)
         {
-            try { PdhCloseQuery(_pdhQuery); } catch { }
-            _pdhQuery = IntPtr.Zero;
-            _pdhVramCounter = IntPtr.Zero;
-            _pdhEngineCounter = IntPtr.Zero;
-            _pdhProcMemCounter = IntPtr.Zero;
-            _pdhPrimed = false;
+            if (_pdhByLuid.TryGetValue(onlyLuidTag, out PdhAdapterQuery? h))
+            {
+                if (h.Query != IntPtr.Zero)
+                {
+                    try { PdhCloseQuery(h.Query); } catch { }
+                }
+                _pdhByLuid.Remove(onlyLuidTag);
+            }
+            return;
         }
+
+        foreach (PdhAdapterQuery h in _pdhByLuid.Values)
+        {
+            if (h.Query != IntPtr.Zero)
+            {
+                try { PdhCloseQuery(h.Query); } catch { }
+            }
+        }
+        _pdhByLuid.Clear();
     }
 
     private static bool IsNvidiaAdapter(CachedGpuNode node) =>
@@ -746,10 +781,10 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
         node.Name.Contains("Quadro", StringComparison.OrdinalIgnoreCase) ||
         node.Provider.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase);
 
-    private bool EnsureNvmlReadyLocked()
+    private bool EnsureNvmlReadyLocked(out IntPtr deviceHandle)
     {
+        deviceHandle = IntPtr.Zero;
         if (_disposed) return false;
-        if (_nvmlInitialized && _nvmlDevice != IntPtr.Zero) return true;
 
         if (!_nvmlLoadAttempted)
         {
@@ -799,13 +834,24 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
                 _nvmlInitialized = true;
             }
 
-            if (_nvmlGetCount(out uint count) != 0 || count == 0 || _nvmlGetHandle(0, out _nvmlDevice) != 0 || _nvmlDevice == IntPtr.Zero)
+            if (_nvmlGetCount(out uint count) != 0 || count == 0)
             {
                 CloseNvmlLocked();
                 return false;
             }
 
-            return true;
+            if (count == 1)
+            {
+                if (_nvmlGetHandle(0, out deviceHandle) != 0 || deviceHandle == IntPtr.Zero)
+                {
+                    CloseNvmlLocked();
+                    return false;
+                }
+                return true;
+            }
+            // Do not enumerate handles to find a name match. Other GPUs may be asleep.
+            CloseNvmlLocked();
+            return false;
         }
         catch
         {
@@ -825,7 +871,7 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
     {
         lock (_pdhLock)
         {
-            if (!EnsureNvmlReadyLocked())
+            if (!EnsureNvmlReadyLocked(out IntPtr nvmlDevice))
             {
                 return (null, null, null, null);
             }
@@ -839,7 +885,7 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
             {
                 if (_nvmlGetPowerUsage is not null)
                 {
-                    int rc = _nvmlGetPowerUsage(_nvmlDevice, out uint mw);
+                    int rc = _nvmlGetPowerUsage(nvmlDevice, out uint mw);
                     if (rc == 0)
                     {
                         powerW = Math.Round(mw / 1000.0, 1);
@@ -852,11 +898,11 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
                 }
 
                 // Prefer enforced power limit first (on mobile RTX 4080 on USB-C this reports 50 W while management limit is N/A).
-                if (_nvmlGetEnforcedLimit is not null && _nvmlGetEnforcedLimit(_nvmlDevice, out uint enfMw) == 0 && enfMw > 0)
+                if (_nvmlGetEnforcedLimit is not null && _nvmlGetEnforcedLimit(nvmlDevice, out uint enfMw) == 0 && enfMw > 0)
                 {
                     limitW = Math.Round(enfMw / 1000.0, 1);
                 }
-                else if (_nvmlGetMgmtLimit is not null && _nvmlGetMgmtLimit(_nvmlDevice, out uint mgmtMw) == 0 && mgmtMw > 0)
+                else if (_nvmlGetMgmtLimit is not null && _nvmlGetMgmtLimit(nvmlDevice, out uint mgmtMw) == 0 && mgmtMw > 0)
                 {
                     limitW = Math.Round(mgmtMw / 1000.0, 1);
                 }
@@ -866,7 +912,7 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
                     powerPct = Math.Round(Math.Clamp(powerW.Value / limitW.Value * 100.0, 0.0, 100.0), 1);
                 }
 
-                if (_nvmlGetTemperature is not null && _nvmlGetTemperature(_nvmlDevice, 0 /* NVML_TEMPERATURE_GPU */, out uint tc) == 0 && tc is > 0 and < 150)
+                if (_nvmlGetTemperature is not null && _nvmlGetTemperature(nvmlDevice, 0 /* NVML_TEMPERATURE_GPU */, out uint tc) == 0 && tc is > 0 and < 150)
                 {
                     tempC = (int)tc;
                 }
@@ -888,7 +934,6 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
             try { _nvmlShutdown?.Invoke(); } catch { }
             _nvmlInitialized = false;
         }
-        _nvmlDevice = IntPtr.Zero;
     }
 
     private static List<CachedGpuNode> DiscoverStaticGpuNodes()
@@ -954,8 +999,12 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
         return nodes;
     }
 
-    private static GpuPowerState ReadDevicePowerState(uint devInst, bool displayRequired, out bool devNodeInvalid)
+    public static (GpuPowerState State, bool ConfirmedHardwareD0) MapDevicePowerState(int mostRecentPowerState, bool displayRequired) =>
+        GpuActivityClassifier.MapWin32DevicePowerState(mostRecentPowerState, displayRequired);
+
+    private static GpuPowerState ReadDevicePowerState(uint devInst, bool displayRequired, out bool confirmedHardwareD0, out bool devNodeInvalid)
     {
+        confirmedHardwareD0 = false;
         devNodeInvalid = false;
         try
         {
@@ -966,11 +1015,11 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
             if (probeRc is 5 or 13)
             {
                 devNodeInvalid = true;
-                return displayRequired ? GpuPowerState.DisplayRequired : GpuPowerState.Unknown;
+                return GpuPowerState.Unknown;
             }
             if (bufLen < 8 || bufLen > 256)
             {
-                return displayRequired ? GpuPowerState.DisplayRequired : GpuPowerState.Unknown;
+                return GpuPowerState.Unknown;
             }
 
             byte[] buffer = new byte[bufLen];
@@ -978,24 +1027,17 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
             if (rc is 5 or 13)
             {
                 devNodeInvalid = true;
-                return displayRequired ? GpuPowerState.DisplayRequired : GpuPowerState.Unknown;
+                return GpuPowerState.Unknown;
             }
             if (rc != 0 || propType != DevPropTypeBinary || bufLen < 8)
             {
-                return displayRequired ? GpuPowerState.DisplayRequired : GpuPowerState.Unknown;
+                return GpuPowerState.Unknown;
             }
 
             // CM_POWER_DATA: offset 0 = PD_Size (ULONG), offset 4 = PD_MostRecentPowerState (DEVICE_POWER_STATE)
-            // DEVICE_POWER_STATE: 1 = D0 (awake), 2 = D1, 3 = D2, 4 = D3 (sleeping / D3hot or D3cold).
             int mostRecent = BitConverter.ToInt32(buffer, 4);
-            return mostRecent switch
-            {
-                4 => GpuPowerState.SleepingD3,
-                1 when displayRequired => GpuPowerState.DisplayRequired,
-                1 => GpuPowerState.AwakeD0Idle,
-                2 or 3 => GpuPowerState.AwakeD0Idle,
-                _ => GpuPowerState.Unknown,
-            };
+            (GpuPowerState state, confirmedHardwareD0) = MapDevicePowerState(mostRecent, displayRequired);
+            return state;
         }
         catch
         {

@@ -24,7 +24,7 @@ public sealed class WindowsPlatformHost : IDisposable
     public Win32CpuFrequencyReader CpuFrequency { get; } = new();
     public Win32CpuPowerReader CpuPower { get; } = new();
     public Win32MemoryReader Memory { get; } = new();
-    public Win32ThermalFanReader ThermalFans { get; } = new();
+    public Win32ThermalFanReader ThermalFans { get; }
     public Win32GpuMonitor Gpu { get; } = new();
     public Win32GpuPreferenceStore GpuPreferences { get; } = new();
     public Win32DisplayBackend Display { get; } = new();
@@ -44,6 +44,10 @@ public sealed class WindowsPlatformHost : IDisposable
     public WindowsPlatformHost()
     {
         // Do NOT create files/directories on construction so `probe --read-only` leaves zero disk footprint.
+        ThermalFans = new Win32ThermalFanReader
+        {
+            OnAcPower = () => Battery.ReadBattery().IsOnAcPower is { IsAvailable: true, Value: true }
+        };
         Executor = new SafeExecutor(SafeCore, Journal, Power, Display, GpuPreferences, SystemInfo, ThermalFans);
     }
 
@@ -101,15 +105,18 @@ public sealed class WindowsPlatformHost : IDisposable
         bool suspended = false,
         bool displayOff = false,
         int cpuPowerPrimeMs = 0,
-        TelemetryPollScope scope = TelemetryPollScope.FullUiVisible)
+        TelemetryPollScope scope = TelemetryPollScope.FullUiVisible,
+        bool curveActive = false)
     {
         BatterySnapshot bat = Battery.ReadBattery();
 
         if (scope == TelemetryPollScope.BackgroundMinimal)
         {
-            ThermalFanSnapshot bgThermal = ThermalWatchdog.IsSupervisionActive
-                ? ThermalFans.ReadWatchdogTemperaturesOnly(config.EnableReadOnlyEcSensors)
-                : ThermalFans.ReadChargerOnlyCached(config.EnableReadOnlyEcSensors);
+            ThermalFanSnapshot bgThermal = curveActive
+                ? ThermalFans.ReadThermalAndFans(config.EnableReadOnlyEcSensors, requireFresh: true)
+                : ThermalWatchdog.IsSupervisionActive
+                    ? ThermalFans.ReadWatchdogTemperaturesOnly(config.EnableReadOnlyEcSensors)
+                    : ThermalFans.ReadChargerOnlyCached(config.EnableReadOnlyEcSensors);
             IReadOnlyList<GpuAdapterInfo> bgGpus;
             if (config.AdaptiveEnabled)
             {
@@ -149,7 +156,7 @@ public sealed class WindowsPlatformHost : IDisposable
         CpuFrequencySnapshot cpuFreq = CpuFrequency.ReadFrequency();
         CpuPowerSnapshot cpuPower = CpuPower.ReadCpuPower(cpuPowerPrimeMs);
         MemorySnapshot mem = Memory.ReadMemory();
-        ThermalFanSnapshot thermal = ThermalFans.ReadThermalAndFans(config.EnableReadOnlyEcSensors);
+        ThermalFanSnapshot thermal = ThermalFans.ReadThermalAndFans(config.EnableReadOnlyEcSensors, requireFresh: curveActive);
         IReadOnlyList<GpuAdapterInfo> gpus = Gpu.ReadAdaptersWakeSafe(includeLiveActivityWhenAwake: true, primeDelayMs: cpuPowerPrimeMs);
         DisplayModeInfo? primaryDisplay = Display.GetPrimaryCurrentMode();
         var (fg, hints, aiActive, heavyActive) = Workloads.ReadSignals(gpus, scanBackgroundProcesses: config.AdaptiveEnabled);
@@ -188,7 +195,6 @@ public sealed class WindowsPlatformHost : IDisposable
         IReadOnlyList<ConflictEntry> conflicts = Conflicts.DetectConflicts();
         bool activeConflict = Win32ConflictDetector.HasActivePowerControllerConflict(conflicts);
         bool fresh = snapshot.Battery.IsOnAcPower.IsFresh(Clock.UtcNow, TimeSpan.FromSeconds(config.TelemetryStaleSeconds));
-        bool firmwareTempsFresh = OemThermalWatchdog.AreFirmwareTempsFresh(snapshot.Thermal, Clock.UtcNow);
 
         return new SafeCoreContext(
             ConfiguredAccessLevel: config.AccessLevel,
@@ -202,8 +208,8 @@ public sealed class WindowsPlatformHost : IDisposable
             IsEmergencyRestore: isEmergencyRestore,
             PowerSource: snapshot.DetectedPowerSource,
             AllowAuditedOemHidControls: config.AllowAuditedOemHidControls,
-            VerifiedRazerBlade16Hid: ThermalFans.IsVerifiedBlade16Available || snapshot.Thermal.IsVerifiedBlade16Hid,
-            FirmwareTempsFresh: firmwareTempsFresh);
+            VerifiedRazerBlade16Hid: ThermalFans.IsVerifiedBlade16Available,
+            FirmwareTempsFresh: config.EnableReadOnlyEcSensors && OemThermalWatchdog.AreFirmwareTempsFresh(snapshot.Thermal, Clock.UtcNow));
     }
 
     public IReadOnlyList<CapabilityEntry> EvaluateCapabilities(AppConfig config, SystemInventory inventory)
@@ -212,9 +218,6 @@ public sealed class WindowsPlatformHost : IDisposable
         bool hasConflict = Win32ConflictDetector.HasActivePowerControllerConflict(inventory.Conflicts);
         bool hasDiscrete = inventory.Gpus.Any(g => g.IsDiscrete);
         bool hasMultipleHz = inventory.AvailablePrimaryRefreshRates.Count > 1;
-        bool hasRazer = inventory.RazerUsbDevices.Count > 0;
-        bool hasVerified029F = ThermalFans.IsVerifiedBlade16Available;
-        bool oemOptIn = config.AllowAuditedOemHidControls;
 
         return new[]
         {
@@ -250,43 +253,23 @@ public sealed class WindowsPlatformHost : IDisposable
             new CapabilityEntry("app_gpu_prefs", "Per-App GPU Preferences (HKCU)", AccessLevel.Level1WindowsSafe,
                 config.AllowRegistryGpuPreferences && level1 ? CapabilityState.SupportedVerified : CapabilityState.RequiresUserApproval,
                 "Optional reversible HKCU\\DirectX\\UserGpuPreferences editing for Win32 .exe apps; Windows Graphics Settings link always available."),
-            new CapabilityEntry("charger_ec_class", "EC Charger Category (Read-Only 0x078c)", AccessLevel.Level0Monitoring,
-                hasRazer && config.EnableReadOnlyEcSensors ? CapabilityState.SupportedVerified : CapabilityState.ReadOnly,
-                hasRazer && config.EnableReadOnlyEcSensors
-                    ? "Reads Razer EC charger table category (0x078c) as a firmware class hint — NOT a decoded USB-PD contract or live measured input."
-                    : "Expected adapter policy hint available in Details; enable read-only EC sensors to inspect 0x078c category."),
-            new CapabilityEntry("ec_readonly_sensors", "Razer EC Thermal & Fan Telemetry (Read-Only)", AccessLevel.Level0Monitoring,
-                !hasRazer ? CapabilityState.Unavailable
-                    : config.EnableReadOnlyEcSensors ? CapabilityState.SupportedVerified : CapabilityState.DisabledBySafetyPolicy,
-                hasRazer
-                    ? "Audited read-only HID GET queries (0x0d85 temp, 0x0d88 fan RPM, 0x078c charger, 0x0792 Battery Care, 0x0383 backlight, 0x0380 logo) on 0x029F. Zero GPU wake."
-                    : "No Razer 0x029F EC HID detected; falls back to Windows ACPI thermal zones."),
-            new CapabilityEntry("razer_fan_control", "Razer Fan Speed & Safe OEM Presets (0x029F HID)", AccessLevel.Level1WindowsSafe,
-                !hasVerified029F ? CapabilityState.Unavailable
-                    : !oemOptIn ? CapabilityState.RequiresUserApproval
-                        : hasConflict ? CapabilityState.ConflictingSoftwareDetected
-                            : level1 ? CapabilityState.SupportedVerified : CapabilityState.RequiresUserApproval,
-                hasVerified029F
-                    ? "Opt-in standard-user USB HID control (OEM Auto + bounded 2,000–5,000 RPM with automatic ≥82°C CPU / ≥78°C GPU watchdog revert to Auto; zero kernel drivers)."
-                    : "No verified Razer Blade 16 (2023, PID 0x029F) HID control interface detected. Generic Windows fan control requires kernel drivers (WinRing0/PawnIO), which Power Tray refuses to ship."),
-            new CapabilityEntry("razer_battery_care", "Razer Battery Care Charge Limit (50–100%)", AccessLevel.Level1WindowsSafe,
-                !hasVerified029F ? CapabilityState.Unavailable
-                    : oemOptIn && level1 ? CapabilityState.SupportedVerified : CapabilityState.RequiresUserApproval,
-                hasVerified029F
-                    ? "Opt-in hardware charge cap (0x0712/0x0792) with 50ms false-off double-read filter and read-back confirmation."
-                    : "Requires a supported vendor HID/WMI battery-threshold interface (currently verified on Razer Blade 16 0x029F)."),
-            new CapabilityEntry("razer_lighting", "Razer Keyboard Backlight & Lid Logo (0x029F HID)", AccessLevel.Level1WindowsSafe,
-                !hasVerified029F ? CapabilityState.Unavailable
-                    : oemOptIn && level1 ? CapabilityState.SupportedVerified : CapabilityState.RequiresUserApproval,
-                hasVerified029F
-                    ? "Opt-in Normal-mode brightness (0x0303/0x0383) and lid logo power (0x0300/0x0380) preserving native Fn keys."
-                    : "Requires verified Razer Blade 16 (0x029F) HID interface."),
+            new CapabilityEntry("razer_ec", "Blade 16 EC temperatures and individual fan speeds", AccessLevel.Level0Monitoring,
+                !ThermalFans.IsVerifiedBlade16Available ? CapabilityState.Unavailable :
+                config.EnableReadOnlyEcSensors ? CapabilityState.ReadOnly : CapabilityState.DisabledBySafetyPolicy,
+                "Razer Blade 16 (2023, PID 0x029F). Windows thermal zones cannot authorize a manual fan request."),
+            new CapabilityEntry("razer_fan_control", "Razer Auto, dynamic curves, manual target and OEM presets", AccessLevel.Level1WindowsSafe,
+                !ThermalFans.IsVerifiedBlade16Available ? CapabilityState.Unavailable :
+                hasConflict ? CapabilityState.ConflictingSoftwareDetected :
+                level1 && config.AllowAuditedOemHidControls && config.EnableReadOnlyEcSensors ? CapabilityState.SupportedVerified : CapabilityState.RequiresUserApproval,
+                "Attended manual sessions only. Both fan zones must confirm return to Razer Auto."),
+            new CapabilityEntry("oem_other", "Charge limits and lighting", AccessLevel.Level2OemReservedDisabled,
+                CapabilityState.DisabledBySafetyPolicy, "These controls are disabled."),
             new CapabilityEntry("cpu_exact_pl1_pl2", "Exact CPU PL1/PL2 Wattage Limits", AccessLevel.Level2OemReservedDisabled,
                 CapabilityState.DisabledBySafetyPolicy,
                 "Deferred indefinitely — avoids raw MSR writes and vulnerable kernel drivers (e.g., WinRing0)."),
             new CapabilityEntry("gpu_power_limits", "NVIDIA NVML Power Limit Writes", AccessLevel.Level2OemReservedDisabled,
                 CapabilityState.DisabledBySafetyPolicy,
-                "Excluded — NVML is not loaded so Power Tray cannot wake a sleeping discrete GPU."),
+                "GPU monitoring is read-only. Power limit changes are disabled."),
             new CapabilityEntry("voltage_oc_bios", "Undervolting, Overclocking, Voltage, BIOS/EC Flash", AccessLevel.Level2OemReservedDisabled,
                 CapabilityState.DisabledBySafetyPolicy,
                 "Permanently excluded (Level 3 does not exist in Power Tray)."),

@@ -63,6 +63,8 @@ internal static class RazerBlade16FanTransaction
                 "Razer Blade 16 (0x029F) HID control interface is unavailable.");
         }
 
+        // A fault in one zone must not prevent releasing the other zone.
+        RazerHidWriteResult? failure = null;
         foreach (byte zone in new byte[] { 1, 2 })
         {
             RazerHidWriteResult wr = exchange.WriteAudited(
@@ -74,14 +76,14 @@ internal static class RazerBlade16FanTransaction
                 RazerHidFailureKind kind = wr.FailureKind == RazerHidFailureKind.None
                     ? RazerHidFailureKind.ModeWriteFailed
                     : wr.FailureKind;
-                return RazerHidWriteResult.Fail(kind, zone, wr.ErrorMessage);
+                failure ??= RazerHidWriteResult.Fail(kind, zone, wr.ErrorMessage);
             }
         }
 
-        return ConfirmPerfAndFanMode(exchange, perfPreset.ToString(), "Auto");
+        return failure ?? ConfirmPerfAndFanMode(exchange, perfPreset.ToString(), "Auto");
     }
 
-    public static RazerHidWriteResult SetFanManualRpm(IRazerHidExchange exchange, int rpm)
+    public static RazerHidWriteResult SetFanManualRpm(IRazerHidExchange exchange, int rpm, int? previousRpm = null)
     {
         if (rpm is < RazerEcProtocol.Blade16MinManualRpm or > RazerEcProtocol.Blade16MaxManualRpm ||
             rpm % RazerEcProtocol.Blade16RpmStep != 0)
@@ -100,19 +102,22 @@ internal static class RazerBlade16FanTransaction
                 "Razer Blade 16 (0x029F) HID control interface is unavailable.");
         }
 
-        // Use Balanced (0) + Manual (1) — Custom (4) enforces a 3800 RPM floor on 0x029F.
-        foreach (byte zone in new byte[] { 1, 2 })
+        if (previousRpm is null)
         {
-            RazerHidWriteResult modeWr = exchange.WriteAudited(
-                RazerAuditedWriteCommand.SetPerfAndFanMode,
-                new byte[] { 0x01, zone, (byte)RazerSafePerfPreset.Balanced, 0x01 },
-                zone);
-            if (!modeWr.Succeeded)
+            // Use Balanced (0) + Manual (1) — Custom (4) enforces a 3800 RPM floor on 0x029F.
+            foreach (byte zone in new byte[] { 1, 2 })
             {
-                RazerHidFailureKind kind = modeWr.FailureKind == RazerHidFailureKind.None
-                    ? RazerHidFailureKind.ModeWriteFailed
-                    : modeWr.FailureKind;
-                return RazerHidWriteResult.Fail(kind, zone, modeWr.ErrorMessage);
+                RazerHidWriteResult modeWr = exchange.WriteAudited(
+                    RazerAuditedWriteCommand.SetPerfAndFanMode,
+                    new byte[] { 0x01, zone, (byte)RazerSafePerfPreset.Balanced, 0x01 },
+                    zone);
+                if (!modeWr.Succeeded)
+                {
+                    RazerHidFailureKind kind = modeWr.FailureKind == RazerHidFailureKind.None
+                        ? RazerHidFailureKind.ModeWriteFailed
+                        : modeWr.FailureKind;
+                    return RazerHidWriteResult.Fail(kind, zone, modeWr.ErrorMessage);
+                }
             }
         }
 
@@ -120,6 +125,16 @@ internal static class RazerBlade16FanTransaction
         if (!modeCheck.Succeeded)
         {
             return modeCheck;
+        }
+
+        // Dynamic updates only change setpoints. Zone 2 retains the exact last request.
+        if (previousRpm.HasValue &&
+            (!exchange.TryQueryReadOnly(RazerReadOnlyCommand.GetFanSetpoint, new byte[] { 0, 2, 0 }, 2,
+                out var prior, out _, out _) ||
+             !RazerEcProtocol.TryParseFanSetpointRpm(prior, 2, out int actual) || actual != previousRpm.Value))
+        {
+            return RazerHidWriteResult.Fail(RazerHidFailureKind.SetpointReadBackFailed, 2,
+                "Previous fan target could not be verified. Yielding control.");
         }
 
         byte rpmWire = (byte)(rpm / RazerEcProtocol.Blade16RpmStep);
@@ -184,7 +199,9 @@ internal static class RazerBlade16FanTransaction
                 continue;
             }
 
-            return RazerHidWriteResult.Ok();
+            return previousRpm.HasValue
+                ? ConfirmPerfAndFanMode(exchange, "Balanced", "Manual")
+                : RazerHidWriteResult.Ok();
         }
 
         return RazerHidWriteResult.Fail(lastKind, lastZone, lastErr);
@@ -223,9 +240,11 @@ internal static class RazerBlade16FanTransaction
                 continue;
             }
 
-            var (p1, f1) = RazerEcProtocol.ParsePerfAndFanMode(z1);
-            var (p2, f2) = RazerEcProtocol.ParsePerfAndFanMode(z2);
-            if (string.Equals(p1, expectedPerf, StringComparison.OrdinalIgnoreCase) &&
+            bool z1Valid = RazerEcProtocol.TryParsePerfAndFanMode(z1, expectedZone: 1, out string? p1, out string? f1);
+            bool z2Valid = RazerEcProtocol.TryParsePerfAndFanMode(z2, expectedZone: 2, out string? p2, out string? f2);
+            if (z1Valid &&
+                z2Valid &&
+                string.Equals(p1, expectedPerf, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(p2, expectedPerf, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(f1, expectedFan, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(f2, expectedFan, StringComparison.OrdinalIgnoreCase))
@@ -234,8 +253,8 @@ internal static class RazerBlade16FanTransaction
             }
 
             lastKind = RazerHidFailureKind.ModeReadBackFailed;
-            lastZone = null;
-            lastErr = $"EC read-back mismatch (expected {expectedPerf}/{expectedFan}; read Z1={p1 ?? "?"}/{f1 ?? "?"}, Z2={p2 ?? "?"}/{f2 ?? "?"}).";
+            lastZone = !z1Valid ? (byte)1 : !z2Valid ? (byte)2 : null;
+            lastErr = $"EC read-back mismatch (expected {expectedPerf}/{expectedFan}; read Z1={(z1Valid ? $"{p1 ?? "?"}/{f1 ?? "?"}" : "invalid-zone")}, Z2={(z2Valid ? $"{p2 ?? "?"}/{f2 ?? "?"}" : "invalid-zone")}).";
         }
 
         return RazerHidWriteResult.Fail(lastKind, lastZone, lastErr);

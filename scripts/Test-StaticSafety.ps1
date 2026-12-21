@@ -80,7 +80,6 @@ if (Test-Path -LiteralPath $srcDir) {
     }
 
     # Golden call-site allowlists across src/**/*.cs (excluding bin/obj/.git).
-    $hidAllowlist = @("src/PowerTray.Windows/Win32ThermalFanReader.cs")
     $httpAllowlist = @("src/PowerTray.Core/ReleaseUpdateService.cs")
     $nvmlAllowlist = @("src/PowerTray.Windows/Win32GpuMonitor.cs")
     $violations = @()
@@ -96,8 +95,20 @@ if (Test-Path -LiteralPath $srcDir) {
         $raw = [System.IO.File]::ReadAllText($cs.FullName)
         $code = Remove-CSharpComments -Code $raw
 
-        if ($code -match '\bHidD_SetFeature\b' -and ($hidAllowlist -notcontains $rel)) {
-            $violations += "HidD_SetFeature outside allowlist: $rel"
+        if ($code -match '\b(HidD_\w+|HidP_\w+|IOCTL_HID_\w+)\b|hid\.dll' -and
+            $rel -ne 'src/PowerTray.Windows/Win32ThermalFanReader.cs') {
+            $violations += "Native HID access outside the Blade thermal adapter: $rel"
+        }
+        if ($code -match '\bTrySendAuditedWrite\b' -and
+            $rel -notin @('src/PowerTray.Windows/Win32ThermalFanReader.cs','src/PowerTray.Windows/Win32ThermalFanReader.OemControls.cs')) {
+            $violations += "Unexpected device write path: $rel"
+        }
+        if ($rel -eq 'src/PowerTray.Windows/Win32ThermalFanReader.cs' -and
+            $code -notmatch 'if\s*\(\s*!RazerEcProtocol\.IsCoolingWrite\(command\)\s*\)') {
+            $violations += "Cooling-only write filter missing: $rel"
+        }
+        if ($rel -like 'src/PowerTray.Windows/*' -and $code -match 'RazerAuditedWriteCommand\.(SetBatteryCareLimit|SetKeyboardBrightness|SetLidLogoPower)') {
+            $violations += "Non-cooling vendor write in Windows adapter: $rel"
         }
         if ($code -match '\b(HttpClient|SocketsHttpHandler|HttpMessageInvoker)\b' -and ($httpAllowlist -notcontains $rel)) {
             $violations += "HTTP client API outside allowlist: $rel"

@@ -23,12 +23,17 @@ public sealed class RecoveryJournalData
     public WindowsPowerModeOverlay? OriginalAcOverlay { get; set; }
     public WindowsPowerModeOverlay? OriginalDcOverlay { get; set; }
     public int? OriginalPrimaryRefreshHz { get; set; }
+    public string? OriginalDisplayDeviceName { get; set; }
+    public int? OriginalDisplayWidth { get; set; }
+    public int? OriginalDisplayHeight { get; set; }
 
     /// <summary>
     /// Key = canonical .exe path, Value = exact original raw HKCU registry string
     /// (null means the value did not previously exist). Preserves extra flags like AutoHDREnable.
     /// </summary>
     public Dictionary<string, string?> OriginalGpuPreferenceRawValues { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> LastGpuPreferenceWrites { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public int? LastDisplayRefreshHz { get; set; }
 
     public bool HasPendingTransaction { get; set; }
     public string? PendingDescription { get; set; }
@@ -111,7 +116,31 @@ public sealed class RecoveryJournalData
     public RecoveryJournalData DeepCopy()
     {
         string json = JsonSerializer.Serialize(this, JsonDefaults.Options);
-        return JsonSerializer.Deserialize<RecoveryJournalData>(json, JsonDefaults.Options) ?? new RecoveryJournalData();
+        RecoveryJournalData copy = JsonSerializer.Deserialize<RecoveryJournalData>(json, JsonDefaults.Options) ?? new RecoveryJournalData();
+        copy.NormalizeCollections();
+        return copy;
+    }
+
+    internal void NormalizeCollections()
+    {
+        var normalized = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        if (OriginalGpuPreferenceRawValues is not null)
+        {
+            foreach (KeyValuePair<string, string?> kv in OriginalGpuPreferenceRawValues)
+            {
+                // Preserve the FIRST recorded original value if legacy JSON had duplicate case variants (F15).
+                if (!normalized.ContainsKey(kv.Key))
+                {
+                    normalized[kv.Key] = kv.Value;
+                }
+            }
+        }
+        OriginalGpuPreferenceRawValues = normalized;
+        var writes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (LastGpuPreferenceWrites is not null)
+            foreach (var pair in LastGpuPreferenceWrites)
+                if (normalized.ContainsKey(pair.Key)) writes[pair.Key] = pair.Value;
+        LastGpuPreferenceWrites = writes;
     }
 
     public static string ComputeDeviceIdentityKey(HardwareFingerprint fp)
@@ -353,19 +382,26 @@ public sealed class RecoveryJournal
     {
         try
         {
-            if (!_fs.Exists(_path))
-            {
-                return new JournalReadResult(JournalReadStatus.Missing, new RecoveryJournalData(), LockAbandoned: lockAbandoned);
-            }
-
+            // Open directly rather than pre-checking File.Exists() so access denials are never misclassified as Missing (F03).
             string rawJson = _fs.ReadAllText(_path);
             JournalReadResult parsed = ParseAndNormalize(rawJson, lockAbandoned);
+            if (parsed.Status == JournalReadStatus.Valid && parsed.Data.Generation < _lastObservedGeneration)
+                return new JournalReadResult(JournalReadStatus.IoError, parsed.Data,
+                    "Recovery journal predates a previously observed transaction. Changes paused.", lockAbandoned);
             if (parsed.Status == JournalReadStatus.Valid && parsed.Data.Generation > _lastObservedGeneration)
             {
                 _lastObservedGeneration = parsed.Data.Generation;
             }
 
             return parsed;
+        }
+        catch (FileNotFoundException)
+        {
+            return InspectMissingPrimaryWithCompanionBackup(lockAbandoned);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return InspectMissingPrimaryWithCompanionBackup(lockAbandoned);
         }
         catch (UnauthorizedAccessException ex)
         {
@@ -382,6 +418,64 @@ public sealed class RecoveryJournal
             return new JournalReadResult(JournalReadStatus.IoError, new RecoveryJournalData(),
                 $"Failed to read recovery journal: {ex.Message}", lockAbandoned);
         }
+    }
+
+    private JournalReadResult InspectMissingPrimaryWithCompanionBackup(bool lockAbandoned)
+    {
+        JournalReadResult NoCompanion() => _lastObservedGeneration == 0
+            ? new JournalReadResult(JournalReadStatus.Missing, new RecoveryJournalData(), LockAbandoned: lockAbandoned)
+            : new JournalReadResult(JournalReadStatus.IoError, new RecoveryJournalData(),
+                "Both previously observed recovery records are missing.", lockAbandoned);
+        string backupRaw;
+        try
+        {
+            backupRaw = _fs.ReadAllText(_backupPath);
+        }
+        catch (FileNotFoundException)
+        {
+            return NoCompanion();
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return NoCompanion();
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return new JournalReadResult(JournalReadStatus.IoError, new RecoveryJournalData(),
+                $"Primary recovery journal is missing and companion backup is inaccessible: {ex.Message}", lockAbandoned);
+        }
+        catch (IOException ex)
+        {
+            return new JournalReadResult(JournalReadStatus.IoError, new RecoveryJournalData(),
+                $"Primary recovery journal is missing and companion backup could not be read: {ex.Message}", lockAbandoned);
+        }
+        catch (Exception ex)
+        {
+            return new JournalReadResult(JournalReadStatus.IoError, new RecoveryJournalData(),
+                $"Primary recovery journal is missing and companion backup inspection failed: {ex.Message}", lockAbandoned);
+        }
+
+        JournalReadResult parsedBackup = ParseAndNormalize(backupRaw, lockAbandoned);
+        if (parsedBackup.Status != JournalReadStatus.Valid)
+        {
+            return new JournalReadResult(
+                parsedBackup.Status,
+                new RecoveryJournalData(),
+                $"Primary recovery journal is missing and companion backup is unreadable ({parsedBackup.Status}): {parsedBackup.ErrorMessage}",
+                lockAbandoned);
+        }
+        // A clean backup alone cannot prove no newer transaction was lost on a prior run.
+        if (_lastObservedGeneration > 0 && parsedBackup.Data.Generation == _lastObservedGeneration &&
+            parsedBackup.Data.CompletedClean && !parsedBackup.Data.HasAnyUnresolvedObligation)
+        {
+            return new JournalReadResult(JournalReadStatus.Missing, new RecoveryJournalData(), LockAbandoned: lockAbandoned);
+        }
+
+        return new JournalReadResult(
+            JournalReadStatus.MissingPrimaryWithBackup,
+            parsedBackup.Data,
+            "Primary journal missing. The backup may be stale or incomplete. Preserve it and reconcile before continuing.",
+            lockAbandoned);
     }
 
     /// <summary>
@@ -481,13 +575,15 @@ public sealed class RecoveryJournal
                     return true;
                 }
 
+                // Clear stale device identity on clean finalization so future OS/BIOS updates never lock out Restore (F05).
                 var clean = new RecoveryJournalData
                 {
                     SchemaVersion = RecoveryJournalData.CurrentSchemaVersion,
                     Generation = Math.Max(current.Data.Generation, _lastObservedGeneration) + 1,
                     CompletedClean = true,
                     UpdatedAtUtc = DateTimeOffset.UtcNow,
-                    DeviceIdentityKey = current.Data.DeviceIdentityKey,
+                    DeviceIdentityKey = null,
+                    HardwareFingerprint = null,
                 };
                 return TrySaveCore(clean, current, markCompletedClean: true, out error);
             }
@@ -650,7 +746,7 @@ public sealed class RecoveryJournal
                 "Recovery journal deserialized to null.", lockAbandoned);
         }
 
-        data.OriginalGpuPreferenceRawValues ??= new(StringComparer.OrdinalIgnoreCase);
+        data.NormalizeCollections();
 
         if (string.IsNullOrWhiteSpace(data.DeviceIdentityKey) && data.HardwareFingerprint is not null)
         {

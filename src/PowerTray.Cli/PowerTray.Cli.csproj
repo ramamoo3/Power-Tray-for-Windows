@@ -8,6 +8,8 @@
     <ApplicationIcon>..\..\assets\branding\powertray-icon.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Ship the same WindowsBase implementation as the tray app in the shared x64 directory. -->
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
     <ProjectReference Include="..\PowerTray.Core\PowerTray.Core.csproj" />
     <ProjectReference Include="..\PowerTray.Platform\PowerTray.Platform.csproj" />
     <ProjectReference Include="..\PowerTray.Safety\PowerTray.Safety.csproj" />

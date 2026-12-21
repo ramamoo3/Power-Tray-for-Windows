@@ -179,14 +179,20 @@ public sealed class Win32PowerBackend : IPowerBackend
             DcBoostPolicy: ReadDcPercent(schemeGuid, WindowsPowerGuids.SubProcessor, WindowsPowerGuids.PerfBoostPolicy));
     }
 
-    public bool TryGetOrCreateManagedScheme(Guid baseSchemeGuid, out Guid managedSchemeGuid, out string error)
+    public bool TryGetOrCreateManagedScheme(Guid baseSchemeGuid, out Guid managedSchemeGuid, out string error, Guid? knownManagedSchemeGuid = null)
     {
-        PowerSchemeInfo? existing = ListSchemes().FirstOrDefault(s => s.IsPowerTrayManaged);
-        if (existing is not null)
+        // Only reuse an existing scheme when its exact GUID matches our persisted Power Tray GUID (never match by friendly name alone — F06).
+        if (knownManagedSchemeGuid.HasValue &&
+            knownManagedSchemeGuid.Value != Guid.Empty &&
+            knownManagedSchemeGuid.Value != WindowsPowerGuids.BalancedScheme)
         {
-            managedSchemeGuid = existing.Guid;
-            error = string.Empty;
-            return true;
+            PowerSchemeInfo? owned = ListSchemes().FirstOrDefault(s => s.Guid == knownManagedSchemeGuid.Value);
+            if (owned is not null)
+            {
+                managedSchemeGuid = owned.Guid;
+                error = string.Empty;
+                return true;
+            }
         }
 
         Guid source = baseSchemeGuid == Guid.Empty ? WindowsPowerGuids.BalancedScheme : baseSchemeGuid;
@@ -246,10 +252,10 @@ public sealed class Win32PowerBackend : IPowerBackend
             return true;
         }
 
-        // Only fail if core EPP or boost failed; some OEM plans hide secondary keys.
-        bool criticalFailed = failures.Any(f => f.StartsWith("PERFEPP:", StringComparison.Ordinal) || f.StartsWith("PERFBOOSTMODE:", StringComparison.Ordinal));
+        // Treat an unsupported optional setting as unavailable only when Windows
+        // reports that the setting itself does not exist. Surface all other errors.
         error = string.Join("; ", failures);
-        return !criticalFailed;
+        return false;
     }
 
     public bool TryActivateScheme(Guid schemeGuid, out string error)
@@ -298,15 +304,18 @@ public sealed class Win32PowerBackend : IPowerBackend
         dcOverlay = null;
         try
         {
-            if (PowerGetUserConfiguredACPowerMode(out Guid acGuid) == ErrorSuccess)
+            if (PowerGetUserConfiguredACPowerMode(out Guid acGuid) == ErrorSuccess &&
+                PowerOverlayCodec.TryFromGuid(acGuid, out WindowsPowerModeOverlay parsedAc))
             {
-                acOverlay = GuidToOverlay(acGuid);
+                acOverlay = parsedAc;
             }
-            if (PowerGetUserConfiguredDCPowerMode(out Guid dcGuid) == ErrorSuccess)
+            if (PowerGetUserConfiguredDCPowerMode(out Guid dcGuid) == ErrorSuccess &&
+                PowerOverlayCodec.TryFromGuid(dcGuid, out WindowsPowerModeOverlay parsedDc))
             {
-                dcOverlay = GuidToOverlay(dcGuid);
+                dcOverlay = parsedDc;
             }
-            return acOverlay.HasValue || dcOverlay.HasValue;
+            // Require BOTH AC and DC baselines to be recognized documented GUIDs (F07).
+            return acOverlay.HasValue && dcOverlay.HasValue;
         }
         catch
         {
@@ -356,8 +365,36 @@ public sealed class Win32PowerBackend : IPowerBackend
         {
             mismatches.Add($"DC BoostPolicy read={snap.DcBoostPolicy.Value} expected={dcExpected.BoostPolicyPercent}");
         }
+        if (snap.AcEppClass1.HasValue && snap.AcEppClass1.Value.Value != expectedPolicy.EppClass1Percent.Value)
+        {
+            mismatches.Add($"AC EPP-Class1 read={snap.AcEppClass1.Value} expected={expectedPolicy.EppClass1Percent}");
+        }
+        if (snap.DcEppClass1.HasValue && snap.DcEppClass1.Value.Value != dcExpected.EppClass1Percent.Value)
+        {
+            mismatches.Add($"DC EPP-Class1 read={snap.DcEppClass1.Value} expected={dcExpected.EppClass1Percent}");
+        }
+        if (snap.AcMinProcessor.HasValue && snap.AcMinProcessor.Value.Value != expectedPolicy.MinProcessorPercent.Value)
+        {
+            mismatches.Add($"AC MinProc read={snap.AcMinProcessor.Value} expected={expectedPolicy.MinProcessorPercent}");
+        }
+        if (snap.AcMaxProcessor.HasValue && snap.AcMaxProcessor.Value.Value != expectedPolicy.MaxProcessorPercent.Value)
+        {
+            mismatches.Add($"AC MaxProc read={snap.AcMaxProcessor.Value} expected={expectedPolicy.MaxProcessorPercent}");
+        }
+        if (snap.DcMinProcessor.HasValue && snap.DcMinProcessor.Value != dcExpected.MinProcessorPercent)
+            mismatches.Add($"DC MinProc read={snap.DcMinProcessor.Value} expected={dcExpected.MinProcessorPercent}");
+        if (snap.DcMaxProcessor.HasValue && snap.DcMaxProcessor.Value != dcExpected.MaxProcessorPercent)
+            mismatches.Add($"DC MaxProc read={snap.DcMaxProcessor.Value} expected={dcExpected.MaxProcessorPercent}");
+        if (snap.AcPcieAspm.HasValue && snap.AcPcieAspm.Value != expectedPolicy.PcieAspm)
+        {
+            mismatches.Add($"AC PCIe ASPM read={snap.AcPcieAspm.Value} expected={expectedPolicy.PcieAspm}");
+        }
+        if (snap.DcPcieAspm.HasValue && snap.DcPcieAspm.Value != dcExpected.PcieAspm)
+        {
+            mismatches.Add($"DC PCIe ASPM read={snap.DcPcieAspm.Value} expected={dcExpected.PcieAspm}");
+        }
 
-        details = mismatches.Count == 0 ? "AC and DC EPP/Boost/BoostPolicy read-back verified." : string.Join("; ", mismatches);
+        details = mismatches.Count == 0 ? "AC and DC EPP/Boost/Throttle/ASPM read-back verified." : string.Join("; ", mismatches);
         return mismatches.Count == 0;
     }
 
@@ -365,6 +402,9 @@ public sealed class Win32PowerBackend : IPowerBackend
     {
         uint rcAc = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, acValue);
         uint rcDc = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, dcValue);
+        const uint ErrorFileNotFound = 2;
+        if (label is not ("PERFEPP" or "PERFBOOSTMODE") && rcAc == ErrorFileNotFound && rcDc == ErrorFileNotFound)
+            return;
         if (rcAc != ErrorSuccess || rcDc != ErrorSuccess)
         {
             failures.Add($"{label}: AC={rcAc}, DC={rcDc}");
@@ -453,17 +493,5 @@ public sealed class Win32PowerBackend : IPowerBackend
         return null;
     }
 
-    private static Guid OverlayToGuid(WindowsPowerModeOverlay overlay) => overlay switch
-    {
-        WindowsPowerModeOverlay.BestPowerEfficiency => WindowsPowerGuids.PowerModeOverlayBestEfficiency,
-        WindowsPowerModeOverlay.BestPerformance => WindowsPowerGuids.PowerModeOverlayBestPerformance,
-        _ => WindowsPowerGuids.PowerModeOverlayBalanced,
-    };
-
-    private static WindowsPowerModeOverlay GuidToOverlay(Guid guid)
-    {
-        if (guid == WindowsPowerGuids.PowerModeOverlayBestEfficiency) return WindowsPowerModeOverlay.BestPowerEfficiency;
-        if (guid == WindowsPowerGuids.PowerModeOverlayBestPerformance) return WindowsPowerModeOverlay.BestPerformance;
-        return WindowsPowerModeOverlay.Balanced;
-    }
+    private static Guid OverlayToGuid(WindowsPowerModeOverlay overlay) => PowerOverlayCodec.ToGuid(overlay);
 }

@@ -167,16 +167,23 @@ public sealed class Win32GpuPreferenceStore : IGpuPreferenceStore
     public GpuPreferenceMode ReadPreference(string executablePath) =>
         ParseMode(ReadRawPreferenceValue(executablePath));
 
-    public string? ReadRawPreferenceValue(string executablePath)
+    public string? ReadRawPreferenceValue(string executablePath) =>
+        TryReadRawPreferenceValue(executablePath, out string? raw, out _) ? raw : null;
+
+    public bool TryReadRawPreferenceValue(string executablePath, out string? rawValue, out string error)
     {
         try
         {
             using RegistryKey? key = Registry.CurrentUser.OpenSubKey(RegistryPath, writable: false);
-            return key?.GetValue(executablePath)?.ToString();
+            rawValue = key?.GetValue(executablePath)?.ToString();
+            error = string.Empty;
+            return true;
         }
-        catch
+        catch (Exception ex)
         {
-            return null;
+            rawValue = null;
+            error = ex.Message;
+            return false;
         }
     }
 

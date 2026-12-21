@@ -82,8 +82,12 @@ public sealed class MockRazerOemControlBackend : IRazerOemControlBackend
 {
     public bool IsVerifiedBlade16Available { get; set; } = true;
     public bool FailNextWrite { get; set; }
+    public bool FailNextWriteBeforeSend { get; set; } = true;
+    public bool FailBaselineRead { get; set; }
     public int WriteCount { get; private set; }
     public string CurrentFanMode { get; set; } = "Auto";
+    public string? Zone2FanModeOverride { get; set; }
+    public RazerSafePerfPreset? Zone2PerfPresetOverride { get; set; }
     public int? CurrentManualRpm { get; set; }
     public RazerSafePerfPreset CurrentPerfPreset { get; set; } = RazerSafePerfPreset.Balanced;
     public int BatteryChargeLimitPercent { get; set; } = 100;
@@ -101,9 +105,51 @@ public sealed class MockRazerOemControlBackend : IRazerOemControlBackend
         WriteCount++;
         CurrentPerfPreset = perfPreset;
         CurrentFanMode = "Auto";
+        Zone2FanModeOverride = null;
+        Zone2PerfPresetOverride = null;
         CurrentManualRpm = null;
         error = string.Empty;
         return true;
+    }
+
+    public OemWriteOutcome SetFanAutoDetailed(RazerSafePerfPreset perfPreset, out string error)
+    {
+        if (TrySetFanAuto(perfPreset, out error))
+        {
+            return OemWriteOutcome.VerifiedApplied;
+        }
+
+        return FailNextWriteBeforeSend ? OemWriteOutcome.RejectedBeforeWrite : OemWriteOutcome.WriteSentUnconfirmed;
+    }
+
+    public OemWriteOutcome SetBatteryChargeLimitDetailed(int percent, out string error)
+    {
+        if (TrySetBatteryChargeLimit(percent, out error))
+        {
+            return OemWriteOutcome.VerifiedApplied;
+        }
+
+        return FailNextWriteBeforeSend ? OemWriteOutcome.RejectedBeforeWrite : OemWriteOutcome.WriteSentUnconfirmed;
+    }
+
+    public OemWriteOutcome SetKeyboardBrightnessDetailed(int percent, out string error)
+    {
+        if (TrySetKeyboardBrightness(percent, out error))
+        {
+            return OemWriteOutcome.VerifiedApplied;
+        }
+
+        return FailNextWriteBeforeSend ? OemWriteOutcome.RejectedBeforeWrite : OemWriteOutcome.WriteSentUnconfirmed;
+    }
+
+    public OemWriteOutcome SetLidLogoPowerDetailed(bool enabled, out string error)
+    {
+        if (TrySetLidLogoPower(enabled, out error))
+        {
+            return OemWriteOutcome.VerifiedApplied;
+        }
+
+        return FailNextWriteBeforeSend ? OemWriteOutcome.RejectedBeforeWrite : OemWriteOutcome.WriteSentUnconfirmed;
     }
 
     public bool TrySetFanManualRpm(int rpm, out string error)
@@ -186,24 +232,24 @@ public sealed class MockRazerOemControlBackend : IRazerOemControlBackend
     public bool TryReadBatteryChargeLimit(out int percent)
     {
         percent = BatteryChargeLimitPercent;
-        return IsVerifiedBlade16Available;
+        return IsVerifiedBlade16Available && !FailBaselineRead;
     }
 
     public bool TryReadKeyboardBrightness(out int percent)
     {
         percent = KeyboardBrightnessPercent;
-        return IsVerifiedBlade16Available;
+        return IsVerifiedBlade16Available && !FailBaselineRead;
     }
 
     public bool TryReadLidLogoPower(out bool enabled)
     {
         enabled = LidLogoOn;
-        return IsVerifiedBlade16Available;
+        return IsVerifiedBlade16Available && !FailBaselineRead;
     }
 
     public bool TryReadPerfAndFanMode(out string? perfMode, out string? fanMode)
     {
-        if (!IsVerifiedBlade16Available)
+        if (!IsVerifiedBlade16Available || FailBaselineRead)
         {
             perfMode = null;
             fanMode = null;
@@ -214,16 +260,39 @@ public sealed class MockRazerOemControlBackend : IRazerOemControlBackend
         fanMode = CurrentFanMode;
         return true;
     }
+
+    public bool TryReadDualZonePerfAndFanMode(out RazerDualZoneFanModeState? state)
+    {
+        if (!IsVerifiedBlade16Available || FailBaselineRead)
+        {
+            state = null;
+            return false;
+        }
+
+        state = new RazerDualZoneFanModeState(
+            Zone1PerfMode: CurrentPerfPreset.ToString(),
+            Zone1FanMode: CurrentFanMode,
+            Zone2PerfMode: (Zone2PerfPresetOverride ?? CurrentPerfPreset).ToString(),
+            Zone2FanMode: Zone2FanModeOverride ?? CurrentFanMode);
+        return true;
+    }
 }
 
 public sealed class MockPowerBackend : IPowerBackend
 {
-    public Guid OriginalSchemeGuid { get; } = WindowsPowerGuids.BalancedScheme;
-    public Guid ManagedSchemeGuid { get; } = new("11111111-2222-3333-4444-555555555555");
+    public Guid OriginalSchemeGuid { get; set; } = WindowsPowerGuids.BalancedScheme;
+    public string OriginalSchemeName { get; set; } = "Balanced";
+    public Guid ManagedSchemeGuid { get; set; } = new("11111111-2222-3333-4444-555555555555");
+    public Guid? ForeignSameNameSchemeGuid { get; set; }
     public Guid ActiveSchemeGuid { get; set; } = WindowsPowerGuids.BalancedScheme;
     public bool HasManagedScheme { get; set; }
     public bool FailNextWrite { get; set; }
     public bool FailVerify { get; set; }
+    public bool SimulateSilentActivateNoOp { get; set; }
+    public bool SimulateSilentOverlayNoOp { get; set; }
+    public bool SimulatePartialOverlayFailure { get; set; }
+    public bool FailReadAcOverlay { get; set; }
+    public bool FailReadDcOverlay { get; set; }
     public int WriteCount { get; private set; }
     public ProfilePolicy? LastAppliedPolicy { get; private set; }
     public ProfilePolicy? LastAppliedDcPolicy { get; private set; }
@@ -234,8 +303,12 @@ public sealed class MockPowerBackend : IPowerBackend
     {
         var list = new List<PowerSchemeInfo>
         {
-            new(OriginalSchemeGuid, "Balanced", ActiveSchemeGuid == OriginalSchemeGuid, false),
+            new(OriginalSchemeGuid, OriginalSchemeName, ActiveSchemeGuid == OriginalSchemeGuid, false),
         };
+        if (ForeignSameNameSchemeGuid.HasValue)
+        {
+            list.Add(new(ForeignSameNameSchemeGuid.Value, ProfileCatalog.ManagedSchemeName, ActiveSchemeGuid == ForeignSameNameSchemeGuid.Value, false));
+        }
         if (HasManagedScheme)
         {
             list.Add(new(ManagedSchemeGuid, ProfileCatalog.ManagedSchemeName, ActiveSchemeGuid == ManagedSchemeGuid, true));
@@ -248,9 +321,14 @@ public sealed class MockPowerBackend : IPowerBackend
     public PowerPlanSettingsSnapshot? ReadSchemeSettings(Guid schemeGuid)
     {
         bool isManaged = schemeGuid == ManagedSchemeGuid && LastAppliedPolicy is not null;
+        string name = schemeGuid == ManagedSchemeGuid
+            ? ProfileCatalog.ManagedSchemeName
+            : schemeGuid == ForeignSameNameSchemeGuid
+                ? ProfileCatalog.ManagedSchemeName
+                : OriginalSchemeName;
         return new PowerPlanSettingsSnapshot(
             schemeGuid,
-            isManaged ? ProfileCatalog.ManagedSchemeName : "Balanced",
+            name,
             isManaged ? LastAppliedPolicy!.EppPercent : new WindowsPercent(50),
             isManaged ? (LastAppliedDcPolicy ?? LastAppliedPolicy)!.EppPercent : new WindowsPercent(60),
             isManaged ? LastAppliedPolicy!.EppClass1Percent : new WindowsPercent(50),
@@ -269,13 +347,19 @@ public sealed class MockPowerBackend : IPowerBackend
             isManaged ? (LastAppliedDcPolicy ?? LastAppliedPolicy)!.BoostPolicyPercent : new WindowsPercent(40));
     }
 
-    public bool TryGetOrCreateManagedScheme(Guid baseSchemeGuid, out Guid managedSchemeGuid, out string error)
+    public bool TryGetOrCreateManagedScheme(Guid baseSchemeGuid, out Guid managedSchemeGuid, out string error, Guid? knownManagedSchemeGuid = null)
     {
         if (FailNextWrite)
         {
             managedSchemeGuid = Guid.Empty;
             error = "Simulated duplicate failure.";
             return false;
+        }
+        if (knownManagedSchemeGuid.HasValue && HasManagedScheme && knownManagedSchemeGuid.Value == ManagedSchemeGuid)
+        {
+            managedSchemeGuid = ManagedSchemeGuid;
+            error = string.Empty;
+            return true;
         }
         HasManagedScheme = true;
         managedSchemeGuid = ManagedSchemeGuid;
@@ -304,7 +388,10 @@ public sealed class MockPowerBackend : IPowerBackend
             error = "Simulated activate failure.";
             return false;
         }
-        ActiveSchemeGuid = schemeGuid;
+        if (!SimulateSilentActivateNoOp)
+        {
+            ActiveSchemeGuid = schemeGuid;
+        }
         error = string.Empty;
         return true;
     }
@@ -316,18 +403,29 @@ public sealed class MockPowerBackend : IPowerBackend
             error = "Simulated overlay write failure.";
             return false;
         }
+        if (SimulatePartialOverlayFailure)
+        {
+            // Simulate AC write succeeding while DC write fails (F07 / T04)!
+            AcOverlay = acOverlay;
+            WriteCount++;
+            error = "Simulated partial overlay write failure (AC written, DC failed).";
+            return false;
+        }
         WriteCount++;
-        AcOverlay = acOverlay;
-        DcOverlay = dcOverlay;
+        if (!SimulateSilentOverlayNoOp)
+        {
+            AcOverlay = acOverlay;
+            DcOverlay = dcOverlay;
+        }
         error = string.Empty;
         return true;
     }
 
     public bool TryReadPowerModeOverlays(out WindowsPowerModeOverlay? acOverlay, out WindowsPowerModeOverlay? dcOverlay)
     {
-        acOverlay = AcOverlay;
-        dcOverlay = DcOverlay;
-        return true;
+        acOverlay = FailReadAcOverlay ? null : AcOverlay;
+        dcOverlay = FailReadDcOverlay ? null : DcOverlay;
+        return acOverlay.HasValue && dcOverlay.HasValue;
     }
 
     public bool VerifyPolicyApplied(Guid schemeGuid, ProfilePolicy expectedPolicy, out string details, ProfilePolicy? expectedDcPolicy = null)
@@ -346,18 +444,22 @@ public sealed class MockPowerBackend : IPowerBackend
 
 public sealed class MockDisplayBackend : IDisplayBackend
 {
+    public string DeviceName { get; set; } = @"\\.\DISPLAY1";
+    public int Width { get; set; } = 2560;
+    public int Height { get; set; } = 1600;
     public int CurrentHz { get; set; } = 240;
     public int[] SupportedHz { get; set; } = { 60, 120, 240 };
     public bool FailSet { get; set; }
+    public bool SimulateSilentNoOp { get; set; }
     public int ChangeCount { get; private set; }
 
     public IReadOnlyList<DisplayModeInfo> GetCurrentModes() => new[] { GetPrimaryCurrentMode()! };
 
     public IReadOnlyList<DisplayModeInfo> GetPrimaryAvailableModes() =>
-        SupportedHz.Select(hz => new DisplayModeInfo(@"\\.\DISPLAY1", 2560, 1600, 32, hz, true, hz == CurrentHz)).ToList();
+        SupportedHz.Select(hz => new DisplayModeInfo(DeviceName, Width, Height, 32, hz, true, hz == CurrentHz)).ToList();
 
     public DisplayModeInfo? GetPrimaryCurrentMode() =>
-        new(@"\\.\DISPLAY1", 2560, 1600, 32, CurrentHz, true, true);
+        new(DeviceName, Width, Height, 32, CurrentHz, true, true);
 
     public bool TryValidateRefreshRate(int refreshHz, out string error)
     {
@@ -377,7 +479,10 @@ public sealed class MockDisplayBackend : IDisplayBackend
             error = "Simulated display switch rejection.";
             return false;
         }
-        CurrentHz = refreshHz;
+        if (!SimulateSilentNoOp)
+        {
+            CurrentHz = refreshHz;
+        }
         ChangeCount++;
         error = string.Empty;
         return true;
@@ -396,8 +501,25 @@ public sealed class MockGpuPreferenceStore : IGpuPreferenceStore
     public GpuPreferenceMode ReadPreference(string executablePath) =>
         RawEntries.TryGetValue(executablePath, out string? raw) ? Parse(raw) : GpuPreferenceMode.LetWindowsDecide;
 
+    public bool FailRead { get; set; }
+    public bool SimulateSilentRawWriteNoOp { get; set; }
+
     public string? ReadRawPreferenceValue(string executablePath) =>
         RawEntries.TryGetValue(executablePath, out string? raw) ? raw : null;
+
+    public bool TryReadRawPreferenceValue(string executablePath, out string? rawValue, out string error)
+    {
+        if (FailRead)
+        {
+            rawValue = null;
+            error = "Simulated HKCU registry read error.";
+            return false;
+        }
+
+        rawValue = RawEntries.TryGetValue(executablePath, out string? raw) ? raw : null;
+        error = string.Empty;
+        return true;
+    }
 
     public bool TrySetPreference(string executablePath, GpuPreferenceMode mode, out string error)
     {
@@ -415,13 +537,16 @@ public sealed class MockGpuPreferenceStore : IGpuPreferenceStore
 
     public bool TrySetRawPreferenceValue(string executablePath, string? rawValue, out string error)
     {
-        if (rawValue is null)
+        if (!SimulateSilentRawWriteNoOp)
         {
-            RawEntries.Remove(executablePath);
-        }
-        else
-        {
-            RawEntries[executablePath] = rawValue;
+            if (rawValue is null)
+            {
+                RawEntries.Remove(executablePath);
+            }
+            else
+            {
+                RawEntries[executablePath] = rawValue;
+            }
         }
         WriteCount++;
         error = string.Empty;

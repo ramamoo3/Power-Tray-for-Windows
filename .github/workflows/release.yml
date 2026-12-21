@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 1.3.0)'
+        description: 'Release version (e.g. 1.4.0)'
         required: true
-        default: '1.3.0'
+        default: '1.4.0'
       prerelease:
         description: 'Mark GitHub release as prerelease'
         type: boolean
@@ -47,7 +47,7 @@ jobs:
             $v = $tag.TrimStart('v')
           }
           if ($v -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
-            Write-Error "Invalid release version format: '$v'. Expected SemVer (e.g. 1.3.0 or 1.3.0-beta.1)."
+            Write-Error "Invalid release version format: '$v'. Expected SemVer (e.g. 1.4.0 or 1.4.0-beta.1)."
             exit 1
           }
           $isPre = if (($v -match '-') -or ($env:INPUT_PRERELEASE -eq 'true')) { 'true' } else { 'false' }
@@ -59,7 +59,13 @@ jobs:
       - name: Setup .NET 10 LTS SDK
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '10.0.405'
+
+      - name: Select the tested SDK
+        shell: pwsh
+        run: |
+          dotnet new globaljson --sdk-version 10.0.405 --roll-forward disable
+          if ($LASTEXITCODE -ne 0 -or (dotnet --version) -ne '10.0.405') { throw "Expected .NET SDK 10.0.405" }
 
       - name: Run Static Safety Audit & Automated Test Suite
         shell: pwsh
@@ -83,21 +89,44 @@ jobs:
         env:
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
         run: |
+          dotnet --info
           $pub = "dist/publish-x64"
-          if (Test-Path $pub) { Remove-Item $pub -Recurse -Force }
+          $pubApp = "dist/publish-app-x64"
+          $pubCli = "dist/publish-cli-x64"
+          foreach ($d in @($pub, $pubApp, $pubCli)) {
+            if (Test-Path $d) { Remove-Item $d -Recurse -Force }
+          }
 
           dotnet publish src/PowerTray.App/PowerTray.App.csproj -c Release -r win-x64 --self-contained true `
-            -o $pub -p:PowerTrayBaseTfm=net10.0 -p:Version=$env:RELEASE_VERSION `
+            -o $pubApp -p:PowerTrayBaseTfm=net10.0 -p:Version=$env:RELEASE_VERSION `
             -p:ContinuousIntegrationBuild=true -p:PublishReadyToRun=true -p:DebugType=none -p:DebugSymbols=false
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           dotnet publish src/PowerTray.Cli/PowerTray.Cli.csproj -c Release -r win-x64 --self-contained true `
-            -o $pub -p:PowerTrayBaseTfm=net10.0 -p:Version=$env:RELEASE_VERSION `
+            -o $pubCli -p:PowerTrayBaseTfm=net10.0 -p:Version=$env:RELEASE_VERSION `
             -p:ContinuousIntegrationBuild=true -p:PublishReadyToRun=true -p:DebugType=none -p:DebugSymbols=false
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          # Merge cleanly from isolated publish directories into unified package folder (F21).
+          New-Item -ItemType Directory -Path $pub -Force | Out-Null
+          Copy-Item "$pubApp/*" -Destination $pub -Recurse -Force
+          foreach ($file in Get-ChildItem -LiteralPath $pubCli -File -Recurse) {
+            $rel = [IO.Path]::GetRelativePath((Resolve-Path $pubCli).Path, $file.FullName)
+            $dest = Join-Path $pub $rel
+            if (Test-Path -LiteralPath $dest) {
+              if ((Get-FileHash -LiteralPath $dest).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {
+                throw "Different app and CLI publish artifacts share the path $rel"
+              }
+              continue
+            }
+            New-Item -ItemType Directory -Path (Split-Path $dest) -Force | Out-Null
+            Copy-Item -LiteralPath $file.FullName -Destination $dest
+          }
           Copy-Item LICENSE, NOTICE, README.md, SECURITY.md -Destination $pub
           & "$pub/PowerTray.Cli.exe" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "$pub/PowerTray.Cli.exe" profiles list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Native Windows Installer (.exe) via Inno Setup
         shell: pwsh
@@ -148,13 +177,22 @@ jobs:
           name: Power Tray for Windows ${{ steps.ver.outputs.tag }} (Public Beta)
           draft: false
           prerelease: ${{ steps.ver.outputs.is_prerelease == 'true' }}
+          fail_on_unmatched_files: true
           generate_release_notes: true
           body: |
             ## Power Tray for Windows `${{ steps.ver.outputs.tag }}` (Public Beta)
 
-            **Lightweight, local-first, standard-user Windows 11 tray power manager & live hardware analytics.**
-            Self-contained on **.NET 10 LTS (supported through November 2028)**. Hardware-verified on a single reference device (Razer Blade 16 2023 `RZ09-0483`, BIOS `2.02`); please treat as a **Public Beta** on other hardware.
-            Zero kernel drivers, zero admin elevation, zero voltage/clock tinkering, zero cloud telemetry.
+            ### What's new
+
+            **Dynamic fan curves for the Razer Blade 16 (2023, PID `0x029F`).** Set five points for each sensor. Both fans follow the higher CPU or GPU request and slow down gradually when demand falls. See individual fan speeds and return to Razer Auto at any time.
+
+            1. Before upgrading, return fans to Auto and exit the old version. Check any previous charge limits or lighting overrides in the manufacturer's utility. Those controls are disabled in this release.
+            2. Install or extract the Windows x64 package below. Windows monitoring works independently of Razer controls.
+            3. On a supported Blade, enable **Power Control** and **Enable Razer cooling** in Settings. Open **Thermals & Fans → Dynamic fan curves → Save & start curves**. Previous general OEM permissions do not carry over.
+
+            **Keep sessions attended.** The watchdog requests Auto on high temperatures, missing curve inputs or a stalled worker. A crash or blocked driver can prevent release. Confirm Auto on both zones before leaving. Saved curves require manual activation after a restart.
+
+            [Installation guide](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/README.md#installation-guide) · [Hardware test results](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/docs/HARDWARE_REPORT.md#dynamic-fan-curve-tests) · [Safety and recovery](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/SECURITY.md)
 
             ### Downloads (Self-Contained Windows 11 x64 — No .NET Runtime Required)
             - **Installer (Recommended):** `PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe` — Standard-user Windows installer (Start Menu shortcut, Windows Installed Apps entry, restore-first uninstaller with timeout & interactive override).
@@ -167,9 +205,9 @@ jobs:
             gh attestation verify .\PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe --repo ramamoo3/Power-Tray-for-Windows
             ```
 
-            > **Note on signing & SmartScreen:** Because releases are not yet Authenticode-signed or detached-ECDSA-signed, Windows SmartScreen may show a one-time *"Windows protected your PC"* notice, and automatic in-app self-update remains intentionally disabled (button opens GitHub Releases). Click **More info → Run anyway** only after verifying provenance/hashes, or build directly from source (`dotnet build`).
+            > **Note on signing & SmartScreen:** Because releases are not yet Authenticode-signed or detached-ECDSA-signed, Windows SmartScreen may show a one-time *"Windows protected your PC"* notice, and automatic in-app self-update remains intentionally disabled (button opens GitHub Releases). Verify the checksum and build provenance before running the installer.
 
-            See [`CHANGELOG.md`](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/main/CHANGELOG.md) for full details.
+            See [`CHANGELOG.md`](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/CHANGELOG.md) for full details.
           files: |
             dist/release/PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe
             dist/release/PowerTray-Portable-${{ steps.ver.outputs.version }}-win-x64.zip

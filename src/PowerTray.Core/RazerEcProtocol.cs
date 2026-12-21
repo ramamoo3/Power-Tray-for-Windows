@@ -132,6 +132,10 @@ public static class RazerEcProtocol
             RazerReadOnlyCommand.GetKeyboardBrightness or
             RazerReadOnlyCommand.GetLidLogoPower;
     }
+    // Production HID transport has a narrower allowlist than the historical codec.
+    public static bool IsCoolingWrite(RazerAuditedWriteCommand command) =>
+        command is RazerAuditedWriteCommand.SetPerfAndFanMode or RazerAuditedWriteCommand.SetFanManualRpm;
+
 
     /// <summary>
     /// Verifies that a write command is strictly on the compiled opt-in audited SET allowlist (bit 0x80 clear).
@@ -305,6 +309,16 @@ public static class RazerEcProtocol
         }
 
         ushort cmd = (ushort)((request91[7] << 8) | request91[8]);
+        byte dataSize = response91[6];
+        if (dataSize > MaxArgsSize)
+        {
+            return false;
+        }
+        if (cmd == (ushort)RazerReadOnlyCommand.GetPerfAndFanMode && dataSize < 4)
+        {
+            return false;
+        }
+
         bool remainingMatches = response91[3] == request91[3] && response91[4] == request91[4];
 
         // Hardware-verified 0x029F quirk: 0x0d85 legitimately replies with remaining_packets [0x00, 0x03],
@@ -331,6 +345,14 @@ public static class RazerEcProtocol
 
         if (status != RazerResponseStatus.Successful)
         {
+            return false;
+        }
+
+        // Keep mismatched zone payloads out of all downstream parsers, including legacy ones.
+        if (cmd == (ushort)RazerReadOnlyCommand.GetPerfAndFanMode &&
+            (request91[6] < 2 || request91[10] != response91[10]))
+        {
+            status = RazerResponseStatus.Mismatch;
             return false;
         }
 
@@ -406,7 +428,29 @@ public static class RazerEcProtocol
     }
 
     /// <summary>
+    /// Parses 0x0d82 reply args `[_, zone, perfMode, fanMode]` while strictly validating
+    /// `args[1] == expectedZone` so a Zone 1 reply can never satisfy a Zone 2 verification.
+    /// </summary>
+    public static bool TryParsePerfAndFanMode(
+        ReadOnlySpan<byte> args,
+        byte expectedZone,
+        out string? perfMode,
+        out string? fanMode)
+    {
+        perfMode = null;
+        fanMode = null;
+        if (args.Length < 4 || args[1] != expectedZone)
+        {
+            return false;
+        }
+
+        (perfMode, fanMode) = ParsePerfAndFanModeCore(args);
+        return perfMode is not null || fanMode is not null;
+    }
+
+    /// <summary>
     /// Parses 0x0d82 reply args `[_, zone, perfMode, fanMode]` into human-readable OEM labels.
+    /// Prefer <see cref="TryParsePerfAndFanMode"/> when verifying a specific fan zone.
     /// </summary>
     public static (string? PerfMode, string? FanMode) ParsePerfAndFanMode(ReadOnlySpan<byte> args)
     {
@@ -415,6 +459,11 @@ public static class RazerEcProtocol
             return (null, null);
         }
 
+        return ParsePerfAndFanModeCore(args);
+    }
+
+    private static (string? PerfMode, string? FanMode) ParsePerfAndFanModeCore(ReadOnlySpan<byte> args)
+    {
         string? perf = args[2] switch
         {
             0 => "Balanced",

@@ -40,9 +40,17 @@ public sealed class DrainMonitor
             return (0.0, false, 0);
         }
 
-        TimeSpan window = TimeSpan.FromSeconds(config.DrainAverageWindowSeconds);
-        while (_samples.Count > 0 && (nowUtc - _samples.Peek().TimestampUtc) > window)
+        TimeSpan configuredWindow = TimeSpan.FromSeconds(config.DrainAverageWindowSeconds);
+        int cadence = Math.Max(config.ActivePollIntervalSeconds, Math.Max(config.BackgroundPollIntervalSeconds, config.IdlePollIntervalSeconds));
+        TimeSpan slowCadenceWindow = TimeSpan.FromSeconds(Math.Max(config.DrainAverageWindowSeconds, cadence * 2 + 10));
+        while (_samples.Count > 0)
         {
+            TimeSpan age = nowUtc - _samples.Peek().TimestampUtc;
+            TimeSpan effectiveLimit = _samples.Count > 2 ? configuredWindow : slowCadenceWindow;
+            if (age <= effectiveLimit)
+            {
+                break;
+            }
             _samples.Dequeue();
         }
 
@@ -112,6 +120,7 @@ public sealed class AdaptiveGovernor
     private DateTimeOffset _lastAppliedUtc = DateTimeOffset.MinValue;
     private ProfileId? _lastAppliedProfile;
     private int _lastAppliedConstraintStep;
+    private PowerControlStrategy? _lastAppliedStrategy;
 
     private DateTimeOffset _aiActiveSinceUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _aiEndedUtc = DateTimeOffset.MinValue;
@@ -129,6 +138,7 @@ public sealed class AdaptiveGovernor
             _lastAppliedUtc = DateTimeOffset.MinValue;
             _lastAppliedProfile = null;
             _lastAppliedConstraintStep = 0;
+            _lastAppliedStrategy = null;
             _aiActiveSinceUtc = DateTimeOffset.MinValue;
             _aiEndedUtc = DateTimeOffset.MinValue;
             _aiConfirmed = false;
@@ -142,13 +152,14 @@ public sealed class AdaptiveGovernor
     /// Records that a policy was actually applied and verified by SafeExecutor.
     /// Keeping this separate from Evaluate() guarantees failed/skipped evaluations are always retried.
     /// </summary>
-    public void MarkApplied(ProfileId profile, int constraintStep, DateTimeOffset appliedAtUtc)
+    public void MarkApplied(ProfileId profile, int constraintStep, DateTimeOffset appliedAtUtc, PowerControlStrategy? strategy = null)
     {
         lock (_lock)
         {
             _lastAppliedProfile = profile;
             _lastAppliedConstraintStep = Math.Max(0, constraintStep);
             _lastAppliedUtc = appliedAtUtc;
+            _lastAppliedStrategy = strategy;
         }
     }
 
@@ -156,7 +167,9 @@ public sealed class AdaptiveGovernor
         BatterySnapshot battery,
         UserDeclaredAdapter declaredAdapter,
         bool sustainedAcDischarge,
-        ThermalFanSnapshot? thermal = null)
+        ThermalFanSnapshot? thermal = null,
+        DateTimeOffset? nowUtc = null,
+        TimeSpan? maxChargerAge = null)
     {
         if (!battery.IsOnAcPower.IsAvailable)
         {
@@ -175,17 +188,20 @@ public sealed class AdaptiveGovernor
 
         // Fresh EC observation takes precedence over a higher user adapter declaration:
         // a saved Oem330W preference must NEVER unlock full-power behavior when firmware reports
-        // limited USB-C or an unmapped/unknown charger code.
+        // limited USB-C, an unmapped/unknown charger code, or a stale/expired EC reading (F10).
         if (thermal is not null)
         {
-            bool hasFreshEcClass = thermal.EcChargerWatts.IsAvailable ||
-                string.Equals(thermal.EcChargerKind, "unknown", StringComparison.OrdinalIgnoreCase);
+            DateTimeOffset referenceNow = nowUtc ?? battery.IsOnAcPower.TimestampUtc;
+            TimeSpan effectiveMaxAge = maxChargerAge ?? TimeSpan.FromSeconds(45);
+            bool hasFreshEcWatts = thermal.EcChargerWatts.IsAvailable &&
+                thermal.EcChargerWatts.IsFresh(referenceNow, effectiveMaxAge);
+            bool hasStaleEcWatts = thermal.EcChargerWatts.IsAvailable && !hasFreshEcWatts;
 
-            if (hasFreshEcClass)
+            if (hasFreshEcWatts)
             {
-                int? watts = thermal.EcChargerWatts.IsAvailable ? thermal.EcChargerWatts.Value : null;
+                int watts = thermal.EcChargerWatts.Value;
                 if (string.Equals(thermal.EcChargerKind, "usb-c", StringComparison.OrdinalIgnoreCase) ||
-                    (watts.HasValue && watts.Value <= 110))
+                    watts <= 110)
                 {
                     return PowerSourceKind.UsbPdLimited;
                 }
@@ -196,7 +212,7 @@ public sealed class AdaptiveGovernor
                 }
 
                 if (string.Equals(thermal.EcChargerKind, "main", StringComparison.OrdinalIgnoreCase) &&
-                    watts is >= 180)
+                    watts >= 180)
                 {
                     // Allow a LOWER conservative user declaration to narrow down main adapter safely.
                     if (declaredAdapter is UserDeclaredAdapter.UsbPd100W or UserDeclaredAdapter.UsbPdLower)
@@ -205,6 +221,18 @@ public sealed class AdaptiveGovernor
                     }
                     return PowerSourceKind.OemFullPower;
                 }
+                // An observed lower or unrecognized rating takes precedence over a saved high-power hint.
+                return declaredAdapter is UserDeclaredAdapter.UsbPd100W or UserDeclaredAdapter.UsbPdLower
+                    ? PowerSourceKind.UsbPdLimited : PowerSourceKind.ExternalPowerUnknown;
+            }
+            else if (hasStaleEcWatts || string.Equals(thermal.EcChargerKind, "unknown", StringComparison.OrdinalIgnoreCase))
+            {
+                // Stale or unmapped EC charger reading must NEVER unlock OemFullPower (F10).
+                if (declaredAdapter is UserDeclaredAdapter.UsbPd100W or UserDeclaredAdapter.UsbPdLower)
+                {
+                    return PowerSourceKind.UsbPdLimited;
+                }
+                return PowerSourceKind.ExternalPowerUnknown;
             }
         }
 
@@ -252,7 +280,14 @@ public sealed class AdaptiveGovernor
             }
 
             var (avgDrainW, hasDrainWindow, drainStep) = _drainMonitor.RecordAndEvaluate(snapshot.CapturedAtUtc, snapshot.Battery, config);
-            PowerSourceKind source = ClassifyPowerSource(snapshot.Battery, config.DeclaredExternalAdapter, hasDrainWindow && drainStep > 0, snapshot.Thermal);
+            TimeSpan chargerMaxAge = TimeSpan.FromSeconds(Math.Max(config.TelemetryStaleSeconds, (config.IdlePollIntervalSeconds * 2) + 15));
+            PowerSourceKind source = ClassifyPowerSource(
+                snapshot.Battery,
+                config.DeclaredExternalAdapter,
+                hasDrainWindow && drainStep > 0,
+                snapshot.Thermal,
+                snapshot.CapturedAtUtc,
+                chargerMaxAge);
 
             reasons.Add(FormatSourceReason(source, config.DeclaredExternalAdapter, snapshot.Thermal));
 
@@ -284,7 +319,11 @@ public sealed class AdaptiveGovernor
                     {
                         reasons.Add($"{gpu.Name} is awake (D0) while an AI or heavy workload is running.");
                     }
-                    else if (gpu.ActiveVramProcesses is { Count: > 0 })
+                    else if (!gpu.UtilizationPercent.HasValue)
+                {
+                    reasons.Add($"{gpu.Name} is awake. Compute activity is unconfirmed without live counters.");
+                }
+                else if (gpu.ActiveVramProcesses is { Count: > 0 })
                     {
                         warnings.Add($"{gpu.Name} is awake (D0) — held by {string.Join(", ", gpu.ActiveVramProcesses)}. Assign everyday apps to Power saving in GPU & Apps.");
                     }
@@ -416,8 +455,14 @@ public sealed class AdaptiveGovernor
             bool dwellElapsed = _lastAppliedProfile is null ||
                                 (snapshot.CapturedAtUtc - _lastAppliedUtc) >= TimeSpan.FromSeconds(config.MinimumProfileDwellSeconds);
 
-            bool urgentConstraint = drainStep > _lastAppliedConstraintStep;
-            bool changed = _lastAppliedProfile != targetProfile || drainStep != _lastAppliedConstraintStep;
+            // Mandatory power-source safety downgrades (e.g. Performance -> Portable when charger becomes limited/unknown
+            // or unplugging to Battery) must NEVER be deferred by the 30 s dwell timer (F10).
+            bool mandatorySafetyDowngrade = _lastAppliedProfile.HasValue &&
+                IsPolicyDisallowedForSource(ProfileCatalog.Get(_lastAppliedProfile.Value), source);
+
+            bool strategyChanged = _lastAppliedStrategy.HasValue && _lastAppliedStrategy.Value != config.PowerStrategy;
+            bool urgentConstraint = drainStep > _lastAppliedConstraintStep || mandatorySafetyDowngrade || strategyChanged;
+            bool changed = _lastAppliedProfile != targetProfile || drainStep != _lastAppliedConstraintStep || strategyChanged;
             bool shouldApply = allowAutomaticChanges && changed && (urgentConstraint || dwellElapsed || config.ManualPinnedProfile.HasValue);
 
             GovernorState state = drainStep > 0
@@ -450,6 +495,29 @@ public sealed class AdaptiveGovernor
                 reasons,
                 warnings);
         }
+    }
+
+    private static bool IsPolicyDisallowedForSource(ProfilePolicy policy, PowerSourceKind source)
+    {
+        if (source == PowerSourceKind.Battery && !policy.AllowOnBattery)
+        {
+            return true;
+        }
+
+        if (source != PowerSourceKind.OemFullPower &&
+            source != PowerSourceKind.Battery &&
+            !policy.AllowOnLimitedExternal)
+        {
+            return true;
+        }
+
+        if (source is PowerSourceKind.Unknown or PowerSourceKind.Transitioning &&
+            (!policy.AllowOnBattery || !policy.AllowOnLimitedExternal))
+        {
+            return true;
+        }
+
+        return false;
     }
 
     private static void UpdateWorkloadHysteresis(

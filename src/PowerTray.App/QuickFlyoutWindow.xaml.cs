@@ -484,7 +484,8 @@ public partial class QuickFlyoutWindow : Window
             }
 
             // 6. Always-visible Fans & Hardware Card
-            BtnDirectReturnToAuto.Visibility = view.ShowDirectReturnToAuto ? Visibility.Visible : Visibility.Collapsed;
+        BtnDirectReturnToAuto.Visibility = view.ShowDirectReturnToAuto || _controller.HasPendingFanRecovery
+            ? Visibility.Visible : Visibility.Collapsed;
 
             bool verified029F = _controller.IsVerifiedBlade16Hid;
             bool oemOptIn = cfg.AllowAuditedOemHidControls;
@@ -503,7 +504,7 @@ public partial class QuickFlyoutWindow : Window
             }
             else if (fsBadge.State is FanControlState.ManualConfirmed or FanControlState.Applying)
             {
-                FlyoutWatchdogBadgeText.Text = "Watchdog active (≥82°C CPU / ≥78°C GPU)";
+                FlyoutWatchdogBadgeText.Text = fsBadge.CurveActive ? fsBadge.BadgeText : "Watchdog active (≥82°C CPU / ≥78°C GPU)";
                 FlyoutWatchdogBadgeText.Foreground = green;
                 FlyoutWatchdogBadgeBorder.Background = (Brush)FindResource("PbSuccessFillBrush");
             }
@@ -515,9 +516,8 @@ public partial class QuickFlyoutWindow : Window
             }
             else
             {
-                FlyoutWatchdogBadgeText.Text = verified029F && oemOptIn
-                    ? "OEM Auto (watchdog standby)"
-                    : "Monitoring only (watchdog inactive)";
+            FlyoutWatchdogBadgeText.Text = th.EcFanMode is { IsAvailable: true, Value: "Auto" }
+                ? "Razer Auto • watchdog standby" : "Fan mode unconfirmed";
                 FlyoutWatchdogBadgeText.Foreground = secondary;
                 FlyoutWatchdogBadgeBorder.Background = (Brush)FindResource("PbControlBg");
             }
@@ -533,10 +533,10 @@ public partial class QuickFlyoutWindow : Window
                 FlyoutFanSlider.IsEnabled = manualAllowed;
                 BtnApplyFanRpm.IsEnabled = manualAllowed;
 
-                StyleChip(BtnFanAuto, !fs.NeedsSupervision && !ecIsManual);
-                StyleChip(BtnFanQuiet, fs.ConfirmedRpm == 2200);
-                StyleChip(BtnFanMid, fs.ConfirmedRpm == 3000);
-                StyleChip(BtnFanCool, fs.ConfirmedRpm == 4000);
+            StyleChip(BtnFanAuto, !fs.NeedsSupervision && th.EcFanMode is { IsAvailable: true, Value: "Auto" });
+                StyleChip(BtnFanQuiet, !fs.CurveActive && fs.ConfirmedRpm == 2200);
+                StyleChip(BtnFanMid, !fs.CurveActive && fs.ConfirmedRpm == 3000);
+                StyleChip(BtnFanCool, !fs.CurveActive && fs.ConfirmedRpm == 4000);
 
                 if (!_fanPreviewDirty)
                 {
@@ -545,19 +545,6 @@ public partial class QuickFlyoutWindow : Window
                     FlyoutFanPreviewText.Text = $"{showRpm:N0} RPM";
                 }
 
-                int? cap = th.EcBatteryChargeLimitPercent is { IsAvailable: true } c ? c.Value : null;
-                FlyoutBatCapLabel.Text = cap.HasValue ? (cap.Value == 100 ? "Battery cap • Off" : $"Battery cap • {cap.Value}%") : "Battery cap";
-                StyleChip(BtnBat60, cap == 60);
-                StyleChip(BtnBat80, cap == 80);
-                StyleChip(BtnBat100, cap == 100);
-                BtnBat60.IsEnabled = level1;
-                BtnBat80.IsEnabled = level1;
-                BtnBat100.IsEnabled = level1;
-
-                bool? logoOn = th.EcLidLogoOn is { IsAvailable: true } l ? l.Value : null;
-                BtnLidLogo.Content = logoOn == true ? "Logo On" : logoOn == false ? "Logo Off" : "Logo";
-                StyleChip(BtnLidLogo, logoOn == true);
-                BtnLidLogo.IsEnabled = level1;
             }
 
             // Notice banner

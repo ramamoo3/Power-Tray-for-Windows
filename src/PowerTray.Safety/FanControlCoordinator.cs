@@ -26,6 +26,7 @@ public sealed record FanControlStatus(
     DateTimeOffset? NextRetryUtc,
     int ConsecutiveAutoFailures)
 {
+    public bool CurveActive { get; init; }
     public bool NeedsSupervision => State is
         FanControlState.Applying or
         FanControlState.ManualConfirmed or
@@ -47,6 +48,7 @@ public sealed record FanControlStatus(
         FanControlState.ReturningToAuto => "Returning fans to Auto…",
         FanControlState.Applying when RequestedRpm.HasValue => $"Applying {RequestedRpm.Value:N0} RPM…",
         FanControlState.Applying => "Applying manual fan…",
+        FanControlState.ManualConfirmed when CurveActive => $"Dynamic {ConfirmedRpm:N0} RPM (watchdog)",
         FanControlState.ManualConfirmed when ConfirmedRpm.HasValue => $"Manual {ConfirmedRpm.Value:N0} RPM (watchdog)",
         FanControlState.ManualConfirmed => "Manual fan (watchdog)",
         FanControlState.AutoConfirmed => "Fans Auto confirmed",
@@ -61,7 +63,7 @@ public sealed record FanControlStatus(
 /// Pure and WPF-free so every partial failure, stale sample, retry, sleep/resume,
 /// and exit scenario can be deterministically verified in console tests.
 /// </summary>
-public sealed class FanControlCoordinator
+public sealed partial class FanControlCoordinator
 {
     public static readonly int[] RetryBackoffSeconds = { 1, 2, 4, 8, 15 };
 
@@ -87,6 +89,16 @@ public sealed class FanControlCoordinator
     private bool _entryNotified;
     private bool _quiesced;
     private long _epoch;
+    private long _releaseGeneration;
+
+    // Also invalidate UI actions queued before a watchdog or external Auto transition.
+    public long ReleaseGeneration => Interlocked.Read(ref _releaseGeneration);
+
+    private void EndControlLocked()
+    {
+        Interlocked.Increment(ref _releaseGeneration);
+        _curve = null;
+    }
 
     /// <summary>Fired ONCE when entering unconfirmed Auto recovery or on an emergency revert action.</summary>
     public event Action<string, string>? NotificationRequested;
@@ -165,6 +177,7 @@ public sealed class FanControlCoordinator
         {
             if (journal.HasFanSafetyObligation)
             {
+                EndControlLocked();
                 _state = FanControlState.RecoveryPending;
                 _requestedRpm = journal.RequestedManualFanRpm;
                 _confirmedRpm = null;
@@ -207,7 +220,15 @@ public sealed class FanControlCoordinator
         double? cpuSampleMonoSeconds,
         int? gpuTempC,
         double? gpuSampleMonoSeconds,
-        bool ecSensorsEnabled)
+        bool ecSensorsEnabled,
+        Func<bool>? sessionCurrent = null) =>
+        ApplyTarget(rpm, ctx, cpuTempC, cpuSampleMonoSeconds, gpuTempC, gpuSampleMonoSeconds,
+            ecSensorsEnabled, sessionCurrent, null, null);
+
+    private OperationResult ApplyTarget(
+        int rpm, SafeCoreContext ctx, int? cpuTempC, double? cpuSampleMonoSeconds,
+        int? gpuTempC, double? gpuSampleMonoSeconds, bool ecSensorsEnabled,
+        Func<bool>? sessionCurrent, CurveSession? curve, int? previousCurveRpm)
     {
         long myEpoch;
         int? previousConfirmedRpm;
@@ -215,7 +236,11 @@ public sealed class FanControlCoordinator
 
         lock (_stateLock)
         {
-            if (_quiesced)
+            if (previousCurveRpm.HasValue && (_curve != curve || _state != FanControlState.ManualConfirmed ||
+                _confirmedRpm != previousCurveRpm))
+                return OperationResult.Rejected(nameof(SafeOperationId.SetOemFanManualRpm), "The curve session has ended.");
+
+            if (_quiesced || sessionCurrent?.Invoke() == false)
             {
                 return OperationResult.Rejected(nameof(SafeOperationId.SetOemFanManualRpm), "Fan controller is shutting down; new manual requests are blocked.");
             }
@@ -257,7 +282,17 @@ public sealed class FanControlCoordinator
         OperationResult res;
         try
         {
-            res = _executor.SetOemFanManualRpm(rpm, ctx, cpuTempC, gpuTempC);
+            // An invalidated request must never reach the device after an Auto command.
+            bool Authorized()
+            {
+                lock (_stateLock)
+                    return _epoch == myEpoch && !_quiesced && _state == FanControlState.Applying &&
+                        (sessionCurrent?.Invoke() ?? true) &&
+                        (curve == null || IsRecentCurveSample(curve.LastSample)) &&
+                        _mono.ElapsedSeconds - cpuSampleMonoSeconds!.Value < OemThermalWatchdog.MaxMissingTelemetrySeconds &&
+                        _mono.ElapsedSeconds - gpuSampleMonoSeconds!.Value < OemThermalWatchdog.MaxMissingTelemetrySeconds;
+            }
+            res = _executor.SetOemFanManualRpm(rpm, ctx, cpuTempC, gpuTempC, Authorized, previousCurveRpm);
         }
         catch (Exception ex)
         {
@@ -272,16 +307,18 @@ public sealed class FanControlCoordinator
             {
                 if (res.Succeeded)
                 {
+                    _curve = curve;
+                    if (_curve != null) _curve.LastWrite = _mono.ElapsedSeconds;
                     _state = FanControlState.ManualConfirmed;
                     _confirmedRpm = rpm;
                     _requestedRpm = rpm;
-                    _reason = $"Manual {rpm:N0} RPM confirmed (watchdog active).";
+                    _reason = $"{(curve == null ? "Manual" : "Dynamic")} {rpm:N0} RPM confirmed (watchdog active).";
                     _lastError = null;
                     _consecutiveAutoFailures = 0;
                     _entryNotified = false;
                     _nextRetryMono = null;
                     _nextRetryUtc = null;
-                    _watchdog.SetManualFan(rpm, _clock.UtcNow, _mono.ElapsedSeconds);
+                    _watchdog.SetManualFan(rpm, _clock.UtcNow, Math.Min(cpuSampleMonoSeconds!.Value, gpuSampleMonoSeconds!.Value));
                     return res;
                 }
 
@@ -316,6 +353,7 @@ public sealed class FanControlCoordinator
                 // while still returning Failed for the caller's manual request!
                 if (res.RolledBack)
                 {
+                    EndControlLocked();
                     _state = FanControlState.AutoConfirmed;
                     _confirmedRpm = null;
                     _requestedRpm = null;
@@ -364,6 +402,7 @@ public sealed class FanControlCoordinator
 
             _autoInFlight = true;
             _epoch++; // Invalidate any older in-flight manual apply completion.
+            EndControlLocked();
             _state = FanControlState.ReturningToAuto;
             _reason = triggerReason;
             _watchdog.EnsureSupervisionActive(_clock.UtcNow, _mono.ElapsedSeconds);
@@ -389,6 +428,7 @@ public sealed class FanControlCoordinator
             if (res.Succeeded && res.WasVerifiedByReadBack)
             {
                 bool wasPendingRecovery = _entryNotified || _consecutiveAutoFailures > 0;
+                EndControlLocked();
                 _state = FanControlState.AutoConfirmed;
                 _confirmedRpm = null;
                 _requestedRpm = null;
@@ -446,7 +486,7 @@ public sealed class FanControlCoordinator
             {
                 return OperationResult.Rejected(nameof(SafeOperationId.SetOemPerfPreset), "Fan controller is shutting down.");
             }
-            if (_autoInFlight)
+            if (_autoInFlight || _state is FanControlState.Applying or FanControlState.RecoveryPending)
             {
                 return OperationResult.Rejected(nameof(SafeOperationId.SetOemPerfPreset), "An Auto revert attempt is in progress.");
             }
@@ -458,6 +498,7 @@ public sealed class FanControlCoordinator
         {
             if (res.Succeeded)
             {
+                EndControlLocked();
                 _state = FanControlState.AutoConfirmed;
                 _confirmedRpm = null;
                 _requestedRpm = null;
@@ -489,6 +530,7 @@ public sealed class FanControlCoordinator
             if (!journalAfterRestore.HasFanSafetyObligation && fanWasVerifiedAuto)
             {
                 bool wasPending = _entryNotified || _consecutiveAutoFailures > 0;
+                EndControlLocked();
                 _state = FanControlState.AutoConfirmed;
                 _confirmedRpm = null;
                 _requestedRpm = null;
@@ -561,6 +603,10 @@ public sealed class FanControlCoordinator
                 if (verdict.MustRevertToAuto)
                 {
                     autoTrigger = verdict.Reason ?? "Thermal watchdog safety revert.";
+                }
+                else if (_curve != null && nowMono - _curve.LastSample >= CurveTimeoutSeconds)
+                {
+                    autoTrigger = "Curve updates stalled. Returning both fan zones to Razer Auto.";
                 }
             }
         }
@@ -646,6 +692,7 @@ public sealed class FanControlCoordinator
             }
 
             _epoch++;
+            EndControlLocked();
             _state = FanControlState.AutoConfirmed;
             _confirmedRpm = null;
             _requestedRpm = null;
@@ -665,6 +712,7 @@ public sealed class FanControlCoordinator
         int idx = Math.Min(_consecutiveAutoFailures, RetryBackoffSeconds.Length - 1);
         int delaySec = RetryBackoffSeconds[idx];
         _consecutiveAutoFailures++;
+        EndControlLocked();
         _state = FanControlState.RecoveryPending;
         _confirmedRpm = null;
         _reason = reason;
@@ -696,5 +744,5 @@ public sealed class FanControlCoordinator
         _lastError,
         _lastAutoAttemptUtc,
         _nextRetryUtc,
-        _consecutiveAutoFailures);
+        _consecutiveAutoFailures) { CurveActive = _curve != null };
 }

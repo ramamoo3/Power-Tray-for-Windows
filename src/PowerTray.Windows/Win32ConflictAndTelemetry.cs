@@ -258,9 +258,6 @@ public sealed class Win32CpuTelemetryReader : ICpuTelemetryReader
 /// </summary>
 public sealed class Win32WorkloadSignalReader : IWorkloadSignalReader
 {
-    private static readonly string[] AiProcesses = { "ollama_llama_server", "llama-server", "lm studio", "lmstudio" };
-    private static readonly string[] HeavyProcesses = { "blender", "fusion360" };
-
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
 
@@ -294,58 +291,18 @@ public sealed class Win32WorkloadSignalReader : IWorkloadSignalReader
         }
 
         string? fgName = null;
-        var hints = new List<string>();
-        bool dgpuAwake = gpus.Any(g => g.IsDiscrete && g.PowerState is GpuPowerState.AwakeD0Active or GpuPowerState.AwakeD0Idle or GpuPowerState.DisplayRequired);
-        bool hasActiveAi = false;
-        bool hasActiveHeavy = false;
-        int ollamaProcessCount = 0;
-        var heavyMatchedNames = new List<string>();
-
         var processes = Win32ProcessEnumerator.EnumerateProcesses();
+        var procNames = new List<string>(processes.Count);
         foreach (var (pid, name) in processes)
         {
             if (fgPid > 0 && pid == fgPid)
             {
                 fgName = name;
             }
-
-            if (AiProcesses.Any(a => name.Contains(a, StringComparison.OrdinalIgnoreCase)))
-            {
-                hints.Add(name);
-                if (dgpuAwake) hasActiveAi = true;
-            }
-            else if (name.Equals("ollama", StringComparison.OrdinalIgnoreCase))
-            {
-                ollamaProcessCount++;
-            }
-            else if (HeavyProcesses.Any(h => name.Contains(h, StringComparison.OrdinalIgnoreCase)))
-            {
-                hints.Add(name);
-                heavyMatchedNames.Add(name);
-            }
+            procNames.Add(name);
         }
 
-        // Modern Ollama (v0.5+) runs `ollama.exe serve` (1 process when idle) and spawns a second
-        // `ollama.exe runner ...` child process while a model is actively loaded/inferring.
-        if (ollamaProcessCount >= 2)
-        {
-            hints.Add("ollama (active runner)");
-            if (dgpuAwake) hasActiveAi = true;
-        }
-        else if (ollamaProcessCount == 1)
-        {
-            hints.Add("ollama (idle server ignored unless inference active)");
-        }
-
-        foreach (string heavy in heavyMatchedNames)
-        {
-            if (dgpuAwake || string.Equals(fgName, heavy, StringComparison.OrdinalIgnoreCase))
-            {
-                hasActiveHeavy = true;
-                break;
-            }
-        }
-
-        return (fgName, hints.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), hasActiveAi, hasActiveHeavy);
+        var (hints, hasActiveAi, hasActiveHeavy) = WorkloadActivityClassifier.Evaluate(procNames, fgName, gpus);
+        return (fgName, hints, hasActiveAi, hasActiveHeavy);
     }
 }

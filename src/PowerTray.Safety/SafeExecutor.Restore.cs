@@ -1,0 +1,784 @@
+using PowerTray.Core;
+using PowerTray.Platform;
+
+namespace PowerTray.Safety;
+
+public sealed partial class SafeExecutor
+{
+    public bool TryMarkRetainedOnCleanExit(out string error)
+    {
+        lock (_txLock)
+        {
+            if (!TryBeginTx(out IDisposable? scope, out JournalReadResult read, out error))
+            {
+                return false;
+            }
+
+            using (scope)
+            {
+                if (read.Status == JournalReadStatus.Missing)
+                {
+                    error = string.Empty;
+                    return true;
+                }
+                if (!read.IsReadable)
+                {
+                    error = FormatUnreadableJournalReason(read);
+                    return false;
+                }
+
+                RecoveryJournalData data = read.Data;
+                if (!data.HasAnyRecordedChanges || data.HasFanSafetyObligation || data.HasAnyPendingResource || data.HasLegacyAmbiguousPending)
+                {
+                    error = string.Empty;
+                    return true;
+                }
+
+                data.RetainedOnCleanExit = true;
+                return _journal.TrySave(data, out error);
+            }
+        }
+    }
+
+    public RestoreSummary RestoreAllDetailed(bool includeRoutineCleanup = true)
+    {
+        lock (_txLock)
+        {
+            var results = new List<RestoreResourceResult>();
+            if (!_journal.TryAcquireTransactionScope(RecoveryJournal.DefaultCrossProcessLockTimeout, out IDisposable? scope, out string lockErr, out _))
+            {
+                results.Add(new RestoreResourceResult("JournalLock", "Recovery journal lock", RestoreResourceOutcome.Deferred, lockErr, IsSafetyCritical: true, RetryHint: "Wait for the other Power Tray process to finish and retry."));
+                return new RestoreSummary(JournalReadStatus.IoError, IsComplete: false, IsVerifiedNoOp: false, results, PendingCount: 1, FinalizationError: lockErr, RetryInstruction: RestoreRetryInstruction);
+            }
+
+            using (scope)
+            {
+                JournalReadResult read = _journal.ReadDetailed();
+                if (!read.IsReadable)
+                {
+                    // Even when journal storage is unreadable/corrupt/missing-with-backup, check BOTH EC fan zones
+                    // on a verified device and return fans to Auto if either zone reports Manual or backup flagged manual fans (F01, F03).
+                    if (_razerOem is { IsVerifiedBlade16Available: true })
+                    {
+                        bool liveDualOk = _razerOem.TryReadDualZonePerfAndFanMode(out RazerDualZoneFanModeState? liveDual);
+                        bool backupHasFanObligation = read.Status == JournalReadStatus.MissingPrimaryWithBackup && read.Data.HasFanSafetyObligation;
+                        bool needsLiveAuto = (liveDualOk && liveDual is not null && !liveDual.BothZonesConfirmedAuto) ||
+                            (!liveDualOk && backupHasFanObligation);
+                        if (needsLiveAuto)
+                        {
+                            bool autoOk = _razerOem.TrySetFanAuto(RazerSafePerfPreset.Balanced, out string autoErr);
+                            results.Add(autoOk
+                                ? new RestoreResourceResult("RestoreOemFanManual", "Manual fan speed (live emergency)", RestoreResourceOutcome.Restored,
+                                    "Returned both fan zones to OEM Auto (Balanced) despite unreadable recovery journal.", IsSafetyCritical: true)
+                                : new RestoreResourceResult("RestoreOemFanManual", "Manual fan speed (live emergency)", RestoreResourceOutcome.Failed,
+                                    $"Device did not confirm both fan zones on Auto and emergency Auto failed: {autoErr}", IsSafetyCritical: true, RetryHint: "Retry fan Auto immediately."));
+                        }
+                    }
+
+                    string reason = FormatUnreadableJournalReason(read);
+                    results.Add(new RestoreResourceResult("RecoveryJournal", "Recovery journal", RestoreResourceOutcome.Failed, reason, IsSafetyCritical: true, RetryHint: "Inspect or recover the preserved journal file before retrying."));
+                    return new RestoreSummary(read.Status, IsComplete: false, IsVerifiedNoOp: false, results, PendingCount: results.Count(r => !r.IsResolved), FinalizationError: read.ErrorMessage, RetryInstruction: RestoreRetryInstruction);
+                }
+
+                RecoveryJournalData data = read.Data;
+                if (read.Status == JournalReadStatus.Missing || !data.HasAnyUnresolvedObligation)
+                {
+                    results.Add(new RestoreResourceResult("NoOp", "Recorded settings", RestoreResourceOutcome.AlreadyVerified,
+                        "No recorded Power Tray changes remain; original settings are untouched."));
+                    return new RestoreSummary(read.Status, IsComplete: true, IsVerifiedNoOp: true, results, PendingCount: 0);
+                }
+
+                var restoreCtx = new SafeCoreContext(
+                    AccessLevel.Level0Monitoring, true, true, false, true, false, false, true, true, PowerSourceKind.Unknown);
+
+                HardwareFingerprint currentFp = _sysInfo.ReadFingerprint();
+                bool hasCapturedIdentity = data.HasCapturedDeviceIdentity;
+                bool deviceMatches = hasCapturedIdentity && data.MatchesDevice(currentFp);
+                bool blockDueToMismatch = hasCapturedIdentity && !deviceMatches;
+                string? finalizationError = null;
+
+                // 1. FAN SAFETY OBLIGATION FIRST — independent of routine cleanup failures!
+                bool hasManualFanObligation = data.PowerTrayModifiedOemFanManual || data.PendingOemFanManual;
+                bool hasPerfPresetObligation = data.PowerTrayModifiedOemFan || data.PendingOemPerfPreset;
+
+                if (hasManualFanObligation)
+                {
+                    _safeCore.Validate(SafeOperationId.RestoreOemHardwareControls, restoreCtx);
+                    if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
+                    {
+                        results.Add(new RestoreResourceResult("RestoreOemFanManual", "Manual fan speed", RestoreResourceOutcome.Deferred,
+                            "Blade controller unavailable. Fan Auto is unconfirmed. Reconnect the device and retry.", IsSafetyCritical: true, RetryHint: "Verify both fan zones externally. Preserve this recovery record."));
+                    }
+                    else if (!deviceMatches)
+                    {
+                        results.Add(new RestoreResourceResult("RestoreOemFanManual", "Manual fan speed", RestoreResourceOutcome.Deferred,
+                            "Recorded device identity does not match or is missing; refusing to send fan writes to unverified hardware.", IsSafetyCritical: true, RetryHint: "Run Restore on the original Razer Blade 16."));
+                    }
+                    else
+                    {
+                        bool hasMappedOriginalPreset = RazerEcProtocol.TryMapSafePerfPreset(data.OriginalOemPerfMode, out RazerSafePerfPreset mappedOrigPreset);
+                        // Recover Auto first. An unavailable high-power preset must never block cooling.
+                        bool deferPerformance = hasMappedOriginalPreset && mappedOrigPreset == RazerSafePerfPreset.Performance;
+                        RazerSafePerfPreset targetPreset = hasMappedOriginalPreset && !deferPerformance ? mappedOrigPreset : RazerSafePerfPreset.Balanced;
+                        if (deferPerformance) data.PowerTrayModifiedOemFan = true;
+                        // Strictly verify BOTH fan zones (Zone 1 AND Zone 2) before clearing any fan safety obligation (F01).
+                        bool readOk = _razerOem.TryReadDualZonePerfAndFanMode(out RazerDualZoneFanModeState? dualState);
+                        bool alreadyAuto = readOk && dualState is { BothZonesConfirmedAuto: true };
+                        bool presetAlreadyMatches = !hasPerfPresetObligation ||
+                            (hasMappedOriginalPreset && dualState is not null && dualState.BothZonesMatchPresetAndAuto(targetPreset));
+
+                        RecoveryJournalData before = data.DeepCopy();
+                        if (alreadyAuto && presetAlreadyMatches)
+                        {
+                            data.PowerTrayModifiedOemFanManual = false;
+                            data.PendingOemFanManual = false;
+                            data.RequestedManualFanRpm = null;
+                            data.LastFanRecoveryReason = null;
+                            data.LastFanRecoveryError = null;
+                            if (hasPerfPresetObligation && hasMappedOriginalPreset && !deferPerformance)
+                            {
+                                data.PowerTrayModifiedOemFan = false;
+                                data.PendingOemPerfPreset = false;
+                            }
+                            if (PersistProgressOrRollback(data, before, ref finalizationError))
+                            {
+                                results.Add(new RestoreResourceResult("RestoreOemFanManual", "Manual fan speed", RestoreResourceOutcome.AlreadyVerified,
+                                    "Fans verified already on OEM Auto.", IsSafetyCritical: true));
+                            }
+                            else
+                            {
+                                results.Add(new RestoreResourceResult("RestoreOemFanManual", "Manual fan speed", RestoreResourceOutcome.Failed,
+                                    $"Fans verified on OEM Auto, but saving progress failed: {finalizationError}", IsSafetyCritical: true));
+                            }
+                        }
+                        else
+                        {
+                            bool ok = _razerOem.TrySetFanAuto(targetPreset, out string err);
+                            if (ok)
+                            {
+                                data.PowerTrayModifiedOemFanManual = false;
+                                data.PendingOemFanManual = false;
+                                data.RequestedManualFanRpm = null;
+                                data.LastFanRecoveryReason = null;
+                                data.LastFanRecoveryError = null;
+                                if (hasPerfPresetObligation && hasMappedOriginalPreset && !deferPerformance)
+                                {
+                                    data.PowerTrayModifiedOemFan = false;
+                                    data.PendingOemPerfPreset = false;
+                                }
+                                if (PersistProgressOrRollback(data, before, ref finalizationError))
+                                {
+                                    results.Add(new RestoreResourceResult("RestoreOemFanManual", "Manual fan speed", RestoreResourceOutcome.Restored,
+                                        $"Restored fans to OEM Auto ({targetPreset}).", IsSafetyCritical: true));
+                                }
+                                else
+                                {
+                                    results.Add(new RestoreResourceResult("RestoreOemFanManual", "Manual fan speed", RestoreResourceOutcome.Failed,
+                                        $"Fans returned to OEM Auto ({targetPreset}), but saving progress failed: {finalizationError}", IsSafetyCritical: true));
+                                }
+                            }
+                            else
+                            {
+                                data.LastFanRecoveryAttemptUtc = DateTimeOffset.UtcNow;
+                                data.LastFanRecoveryError = err;
+                                _journal.TrySave(data, out _);
+                                results.Add(new RestoreResourceResult("RestoreOemFanManual", "Manual fan speed", RestoreResourceOutcome.Failed,
+                                    $"Could not restore OEM fan Auto: {err}", IsSafetyCritical: true, RetryHint: "Close competing Razer apps and retry Restore."));
+                            }
+                        }
+                    }
+                }
+
+                // 2. OEM performance preset (independent if still set after manual fan handling).
+                if (data.PowerTrayModifiedOemFan || data.PendingOemPerfPreset)
+                {
+                    _safeCore.Validate(SafeOperationId.RestoreOemHardwareControls, restoreCtx);
+                    if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
+                    {
+                        results.Add(new RestoreResourceResult("RestoreOemFan", "OEM performance preset", RestoreResourceOutcome.Deferred,
+                            "Blade controller unavailable. The original preset is still recorded.", IsSafetyCritical: true));
+                    }
+                    else if (!deviceMatches)
+                    {
+                        results.Add(new RestoreResourceResult("RestoreOemFan", "OEM performance preset", RestoreResourceOutcome.Deferred,
+                            "Recorded device identity does not match or is missing; refusing OEM preset write on unverified hardware.", IsSafetyCritical: true));
+                    }
+                    else if (!RazerEcProtocol.TryMapSafePerfPreset(data.OriginalOemPerfMode, out RazerSafePerfPreset origPreset))
+                    {
+                        results.Add(new RestoreResourceResult("RestoreOemFan", "OEM performance preset", RestoreResourceOutcome.MissingOriginal,
+                            $"Original OEM performance preset ('{data.OriginalOemPerfMode ?? "missing"}') is unavailable or unsupported; cannot verify restoration.", IsSafetyCritical: true));
+                    }
+                    else
+                    {
+                        bool readOk = _razerOem.TryReadDualZonePerfAndFanMode(out RazerDualZoneFanModeState? dualState);
+                        RecoveryJournalData before = data.DeepCopy();
+                        if (readOk && dualState is not null && dualState.BothZonesMatchPresetAndAuto(origPreset))
+                        {
+                            data.PowerTrayModifiedOemFan = false;
+                            data.PendingOemPerfPreset = false;
+                            bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
+                            results.Add(saved
+                                ? new RestoreResourceResult("RestoreOemFan", "OEM performance preset", RestoreResourceOutcome.AlreadyVerified,
+                                    $"OEM Auto ({origPreset}) already active.", IsSafetyCritical: true)
+                                : new RestoreResourceResult("RestoreOemFan", "OEM performance preset", RestoreResourceOutcome.Failed,
+                                    $"OEM preset verified, but saving progress failed: {finalizationError}", IsSafetyCritical: true));
+                        }
+                        else if (_razerOem.TrySetFanAuto(origPreset, out string err))
+                        {
+                            data.PowerTrayModifiedOemFan = false;
+                            data.PendingOemPerfPreset = false;
+                            bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
+                            results.Add(saved
+                                ? new RestoreResourceResult("RestoreOemFan", "OEM performance preset", RestoreResourceOutcome.Restored,
+                                    $"Restored fans to OEM Auto ({origPreset}).", IsSafetyCritical: true)
+                                : new RestoreResourceResult("RestoreOemFan", "OEM performance preset", RestoreResourceOutcome.Failed,
+                                    $"Restored OEM preset, but saving progress failed: {finalizationError}", IsSafetyCritical: true));
+                        }
+                        else
+                        {
+                            results.Add(new RestoreResourceResult("RestoreOemFan", "OEM performance preset", RestoreResourceOutcome.Failed,
+                                $"Could not restore OEM fan Auto ({origPreset}): {err}", IsSafetyCritical: true));
+                        }
+                    }
+                }
+
+                // 3. Routine Windows & OEM cleanup (each independent so a failure in one never stops the rest).
+                if (includeRoutineCleanup)
+                {
+                    RestoreRoutineResources(data, restoreCtx, blockDueToMismatch, deviceMatches, results, ref finalizationError);
+                }
+
+                // 4. Finalization: clear ONLY when every obligation is resolved AND no persistence error occurred.
+                int remainingCount = results.Count(r => !r.IsResolved);
+                bool hasAnyRemainingObligation = data.HasAnyUnresolvedObligation;
+
+                if (includeRoutineCleanup && remainingCount == 0 && !hasAnyRemainingObligation && finalizationError is null)
+                {
+                    if (!_journal.TryClear(out string clearErr))
+                    {
+                        finalizationError = clearErr;
+                        return new RestoreSummary(read.Status, IsComplete: false, IsVerifiedNoOp: false, results,
+                            PendingCount: 1, FinalizationError: finalizationError, RetryInstruction: RestoreRetryInstruction);
+                    }
+                    return new RestoreSummary(read.Status, IsComplete: true, IsVerifiedNoOp: false, results, PendingCount: 0);
+                }
+
+                if (remainingCount > 0 || hasAnyRemainingObligation || finalizationError is not null)
+                {
+                    data.LastUnresolvedSummary = string.Join("; ", results.Where(r => !r.IsResolved).Select(r => $"{r.ResourceLabel}: {r.Outcome}"));
+                    data.RefreshAggregatePendingFlag();
+                    if (!_journal.TrySave(data, out string saveErr) && finalizationError is null)
+                    {
+                        finalizationError = saveErr;
+                    }
+                }
+
+                int pendingCount = Math.Max(remainingCount, hasAnyRemainingObligation ? 1 : 0);
+                bool isComplete = pendingCount == 0 && finalizationError is null && includeRoutineCleanup;
+                return new RestoreSummary(
+                    read.Status,
+                    IsComplete: isComplete,
+                    IsVerifiedNoOp: false,
+                    results,
+                    PendingCount: pendingCount,
+                    FinalizationError: finalizationError,
+                    RetryInstruction: isComplete ? null : RestoreRetryInstruction);
+            }
+        }
+    }
+
+    private void RestoreRoutineResources(
+        RecoveryJournalData data,
+        SafeCoreContext restoreCtx,
+        bool blockDueToMismatch,
+        bool deviceMatches,
+        List<RestoreResourceResult> results,
+        ref string? finalizationError)
+    {
+        // Power scheme
+        if (data.PowerTrayModifiedScheme || data.PendingScheme)
+        {
+            _safeCore.Validate(SafeOperationId.RestoreOriginalPowerScheme, restoreCtx);
+            if (blockDueToMismatch)
+            {
+                results.Add(new RestoreResourceResult("RestorePowerScheme", "Windows power scheme", RestoreResourceOutcome.Deferred,
+                    "Recorded device identity does not match current computer; skipping power scheme restore."));
+            }
+            else if (!data.OriginalActiveSchemeGuid.HasValue)
+            {
+                results.Add(new RestoreResourceResult("RestorePowerScheme", "Windows power scheme", RestoreResourceOutcome.MissingOriginal,
+                    "Original Windows power scheme GUID was not recorded."));
+            }
+            else
+            {
+                Guid origGuid = data.OriginalActiveSchemeGuid.Value;
+                PowerPlanSettingsSnapshot? cur = _power.ReadActiveSchemeSettings();
+                RecoveryJournalData before = data.DeepCopy();
+                if (cur is not null && cur.SchemeGuid == origGuid)
+                {
+                    data.PowerTrayModifiedScheme = false;
+                    data.PendingScheme = false;
+                    bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
+                    results.Add(saved
+                        ? new RestoreResourceResult("RestorePowerScheme", "Windows power scheme", RestoreResourceOutcome.AlreadyVerified,
+                            $"Original Windows power scheme '{data.OriginalActiveSchemeName ?? origGuid.ToString()}' already active.")
+                        : new RestoreResourceResult("RestorePowerScheme", "Windows power scheme", RestoreResourceOutcome.Failed,
+                            $"Power scheme already active, but saving progress failed: {finalizationError}"));
+                }
+                else if (_power.TryActivateScheme(origGuid, out string err))
+                {
+                    // Verify active power scheme by read-back before clearing journal state (F08 / T16).
+                    PowerPlanSettingsSnapshot? afterScheme = _power.ReadActiveSchemeSettings();
+                    if (afterScheme is null || afterScheme.SchemeGuid != origGuid)
+                    {
+                        results.Add(new RestoreResourceResult("RestorePowerScheme", "Windows power scheme", RestoreResourceOutcome.Failed,
+                            $"Power scheme activation returned success, but active scheme read-back did not confirm '{data.OriginalActiveSchemeName ?? origGuid.ToString()}'."));
+                    }
+                    else
+                    {
+                        data.PowerTrayModifiedScheme = false;
+                        data.PendingScheme = false;
+                        bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
+                        results.Add(saved
+                            ? new RestoreResourceResult("RestorePowerScheme", "Windows power scheme", RestoreResourceOutcome.Restored,
+                                $"Restored original Windows power scheme '{data.OriginalActiveSchemeName ?? origGuid.ToString()}'.")
+                            : new RestoreResourceResult("RestorePowerScheme", "Windows power scheme", RestoreResourceOutcome.Failed,
+                                $"Restored power scheme, but saving progress failed: {finalizationError}"));
+                    }
+                }
+                else
+                {
+                    results.Add(new RestoreResourceResult("RestorePowerScheme", "Windows power scheme", RestoreResourceOutcome.Failed,
+                        $"Could not restore original power scheme: {err}"));
+                }
+            }
+        }
+
+        // Power mode overlays
+        if (data.PowerTrayModifiedOverlay || data.PendingOverlay)
+        {
+            _safeCore.Validate(SafeOperationId.RestoreOriginalPowerScheme, restoreCtx);
+            if (blockDueToMismatch)
+            {
+                results.Add(new RestoreResourceResult("RestorePowerModeOverlay", "Windows power mode overlays", RestoreResourceOutcome.Deferred,
+                    "Recorded device identity does not match current computer; skipping overlay restore."));
+            }
+            else if (!data.OriginalAcOverlay.HasValue || !data.OriginalDcOverlay.HasValue)
+            {
+                results.Add(new RestoreResourceResult("RestorePowerModeOverlay", "Windows power mode overlays", RestoreResourceOutcome.MissingOriginal,
+                    "Original AC/DC Windows power mode overlays were not completely recorded."));
+            }
+            else
+            {
+                WindowsPowerModeOverlay ac = data.OriginalAcOverlay.Value;
+                WindowsPowerModeOverlay dc = data.OriginalDcOverlay.Value;
+                bool readOk = _power.TryReadPowerModeOverlays(out WindowsPowerModeOverlay? curAc, out WindowsPowerModeOverlay? curDc);
+                RecoveryJournalData before = data.DeepCopy();
+                if (readOk && curAc == ac && curDc == dc)
+                {
+                    data.PowerTrayModifiedOverlay = false;
+                    data.PendingOverlay = false;
+                    bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
+                    results.Add(saved
+                        ? new RestoreResourceResult("RestorePowerModeOverlay", "Windows power mode overlays", RestoreResourceOutcome.AlreadyVerified,
+                            $"Windows power mode overlays already match originals (AC: {ac}, DC: {dc}).")
+                        : new RestoreResourceResult("RestorePowerModeOverlay", "Windows power mode overlays", RestoreResourceOutcome.Failed,
+                            $"Overlays already match, but saving progress failed: {finalizationError}"));
+                }
+                else if (_power.TrySetPowerModeOverlays(ac, dc, out string err))
+                {
+                    // Verify BOTH AC and DC overlays by read-back before clearing journal state (F08 / T16).
+                    bool verifyOk = _power.TryReadPowerModeOverlays(out WindowsPowerModeOverlay? afterAc, out WindowsPowerModeOverlay? afterDc);
+                    if (!verifyOk || afterAc != ac || afterDc != dc)
+                    {
+                        results.Add(new RestoreResourceResult("RestorePowerModeOverlay", "Windows power mode overlays", RestoreResourceOutcome.Failed,
+                            $"Overlay restore returned success, but read-back did not confirm AC={ac}, DC={dc} (read AC={afterAc}, DC={afterDc})."));
+                    }
+                    else
+                    {
+                        data.PowerTrayModifiedOverlay = false;
+                        data.PendingOverlay = false;
+                        bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
+                        results.Add(saved
+                            ? new RestoreResourceResult("RestorePowerModeOverlay", "Windows power mode overlays", RestoreResourceOutcome.Restored,
+                                $"Restored original Windows power mode overlays (AC: {ac}, DC: {dc}).")
+                            : new RestoreResourceResult("RestorePowerModeOverlay", "Windows power mode overlays", RestoreResourceOutcome.Failed,
+                                $"Restored overlays, but saving progress failed: {finalizationError}"));
+                    }
+                }
+                else
+                {
+                    results.Add(new RestoreResourceResult("RestorePowerModeOverlay", "Windows power mode overlays", RestoreResourceOutcome.Failed,
+                        $"Could not restore power mode overlays: {err}"));
+                }
+            }
+        }
+
+        // Display refresh rate
+        if (data.PowerTrayModifiedRefreshRate || data.PendingRefreshRate)
+        {
+            _safeCore.Validate(SafeOperationId.RestoreOriginalDisplayRefreshRate, restoreCtx);
+            if (blockDueToMismatch)
+            {
+                results.Add(new RestoreResourceResult("RestoreRefreshRate", "Display refresh rate", RestoreResourceOutcome.Deferred,
+                    "Recorded device identity does not match current computer; skipping refresh rate restore."));
+            }
+            else if (!data.OriginalPrimaryRefreshHz.HasValue)
+            {
+                results.Add(new RestoreResourceResult("RestoreRefreshRate", "Display refresh rate", RestoreResourceOutcome.MissingOriginal,
+                    "Original primary display refresh rate was not recorded."));
+            }
+            else
+            {
+                int origHz = data.OriginalPrimaryRefreshHz.Value;
+                DisplayModeInfo? cur = _display.GetPrimaryCurrentMode();
+                bool displayIdentityMismatch = !MatchesPanel(data, cur);
+
+                RecoveryJournalData before = data.DeepCopy();
+                if (displayIdentityMismatch)
+                {
+                    // Primary monitor changed (e.g. docked external display) — do NOT apply laptop Hz to wrong display or falsely match (F08).
+                    results.Add(new RestoreResourceResult("RestoreRefreshRate", "Display refresh rate", RestoreResourceOutcome.Deferred,
+                            $"Original display unavailable or changed. Deferring {origHz} Hz restore.",
+                        RetryHint: "Switch back to the original primary display and run Restore."));
+                }
+                else if (cur is not null && cur.RefreshHz == origHz)
+                {
+                    data.PowerTrayModifiedRefreshRate = false;
+                    data.PendingRefreshRate = false;
+                    bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
+                    results.Add(saved
+                        ? new RestoreResourceResult("RestoreRefreshRate", "Display refresh rate", RestoreResourceOutcome.AlreadyVerified,
+                            $"Primary display already at {origHz} Hz.")
+                        : new RestoreResourceResult("RestoreRefreshRate", "Display refresh rate", RestoreResourceOutcome.Failed,
+                            $"Display already at {origHz} Hz, but saving progress failed: {finalizationError}"));
+                }
+                else if (data.LastDisplayRefreshHz is int last && cur?.RefreshHz != last)
+                {
+                    results.Add(new RestoreResourceResult("RestoreRefreshRate", "Display refresh rate", RestoreResourceOutcome.Deferred,
+                        "Display refresh changed externally. Leaving it untouched."));
+                }
+                else if (_display.TrySetRefreshRate(origHz, out string err))
+                {
+                    // Verify refresh rate by read-back before clearing journal state (F08 / T16).
+                    DisplayModeInfo? afterMode = _display.GetPrimaryCurrentMode();
+                    if (!MatchesPanel(data, afterMode) || afterMode!.RefreshHz != origHz)
+                    {
+                        results.Add(new RestoreResourceResult("RestoreRefreshRate", "Display refresh rate", RestoreResourceOutcome.Failed,
+                            $"Refresh rate restore returned success, but read-back reported {afterMode?.RefreshHz.ToString() ?? "unavailable"} Hz instead of {origHz} Hz."));
+                    }
+                    else
+                    {
+                        data.PowerTrayModifiedRefreshRate = false;
+                        data.PendingRefreshRate = false;
+                        bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
+                        results.Add(saved
+                            ? new RestoreResourceResult("RestoreRefreshRate", "Display refresh rate", RestoreResourceOutcome.Restored,
+                                $"Restored primary display refresh rate to {origHz} Hz.")
+                            : new RestoreResourceResult("RestoreRefreshRate", "Display refresh rate", RestoreResourceOutcome.Failed,
+                                $"Restored refresh rate, but saving progress failed: {finalizationError}"));
+                    }
+                }
+                else
+                {
+                    results.Add(new RestoreResourceResult("RestoreRefreshRate", "Display refresh rate", RestoreResourceOutcome.Failed,
+                        $"Could not restore display refresh rate: {err}"));
+                }
+            }
+        }
+
+        // GPU preferences
+        foreach (KeyValuePair<string, string?> kv in data.OriginalGpuPreferenceRawValues.ToList())
+        {
+            _safeCore.Validate(SafeOperationId.RestoreUserGpuPreferenceHkcu, restoreCtx);
+            string appName = Path.GetFileName(kv.Key);
+            if (blockDueToMismatch)
+            {
+                results.Add(new RestoreResourceResult("RestoreGpuPreference", $"GPU preference ({appName})", RestoreResourceOutcome.Deferred,
+                    $"Recorded device identity does not match current computer; skipping GPU preference restore for {appName}."));
+                continue;
+            }
+
+            bool readPrefOk = _gpuPrefs.TryReadRawPreferenceValue(kv.Key, out string? curRaw, out string readPrefErr);
+            if (!readPrefOk || (curRaw != kv.Value &&
+                (!data.LastGpuPreferenceWrites.TryGetValue(kv.Key, out var lastWritten) || curRaw != lastWritten)))
+            {
+                results.Add(new RestoreResourceResult("RestoreGpuPreference", $"GPU preference ({appName})", RestoreResourceOutcome.Deferred,
+                    readPrefOk ? "Preference changed externally or ownership is unknown. Preserving it." : $"Cannot verify current preference. {readPrefErr}"));
+                continue;
+            }
+            RecoveryJournalData before = data.DeepCopy();
+            if (readPrefOk && string.Equals(curRaw, kv.Value, StringComparison.Ordinal))
+            {
+                data.OriginalGpuPreferenceRawValues.Remove(kv.Key);
+                data.LastGpuPreferenceWrites.Remove(kv.Key);
+                if (data.OriginalGpuPreferenceRawValues.Count == 0) data.PendingGpuPreferences = false;
+                bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
+                results.Add(saved
+                    ? new RestoreResourceResult("RestoreGpuPreference", $"GPU preference ({appName})", RestoreResourceOutcome.AlreadyVerified,
+                        $"Original GPU preference for {appName} already active.")
+                    : new RestoreResourceResult("RestoreGpuPreference", $"GPU preference ({appName})", RestoreResourceOutcome.Failed,
+                        $"GPU preference already active for {appName}, but saving progress failed: {finalizationError}"));
+            }
+            else if (_gpuPrefs.TrySetRawPreferenceValue(kv.Key, kv.Value, out string err))
+            {
+                // Verify restored HKCU value by read-back before removing rollback record (F08 / T16).
+                bool verifyPrefOk = _gpuPrefs.TryReadRawPreferenceValue(kv.Key, out string? afterRaw, out string verifyErr);
+                if (!verifyPrefOk || !string.Equals(afterRaw, kv.Value, StringComparison.Ordinal))
+                {
+                    results.Add(new RestoreResourceResult("RestoreGpuPreference", $"GPU preference ({appName})", RestoreResourceOutcome.Failed,
+                        $"GPU preference restore for {appName} returned success, but read-back verification failed{(string.IsNullOrWhiteSpace(verifyErr) ? "." : $": {verifyErr}")}"));
+                }
+                else
+                {
+                    data.OriginalGpuPreferenceRawValues.Remove(kv.Key);
+                    data.LastGpuPreferenceWrites.Remove(kv.Key);
+                    if (data.OriginalGpuPreferenceRawValues.Count == 0) data.PendingGpuPreferences = false;
+                    bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
+                    results.Add(saved
+                        ? new RestoreResourceResult("RestoreGpuPreference", $"GPU preference ({appName})", RestoreResourceOutcome.Restored,
+                            $"Restored original GPU preference for {appName}.")
+                        : new RestoreResourceResult("RestoreGpuPreference", $"GPU preference ({appName})", RestoreResourceOutcome.Failed,
+                            $"Restored GPU preference for {appName}, but saving progress failed: {finalizationError}"));
+                }
+            }
+            else
+            {
+                results.Add(new RestoreResourceResult("RestoreGpuPreference", $"GPU preference ({appName})", RestoreResourceOutcome.Failed,
+                    $"Could not restore GPU preference for {appName}: {err}"));
+            }
+        }
+
+        if (data.PendingGpuPreferences && data.OriginalGpuPreferenceRawValues.Count == 0)
+        {
+            results.Add(new RestoreResourceResult("RestoreGpuPreference", "GPU preferences", RestoreResourceOutcome.MissingOriginal,
+                "GPU preference transaction was interrupted without a recorded original value."));
+        }
+
+        // OEM Battery Care charge limit
+        if (data.PowerTrayModifiedBatteryLimit || data.PendingBatteryLimit)
+        {
+            _safeCore.Validate(SafeOperationId.RestoreOemHardwareControls, restoreCtx);
+            if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
+            {
+                results.Add(new RestoreResourceResult("RestoreBatteryCare", "Battery Care limit", RestoreResourceOutcome.Deferred,
+                    "This setting is outside cooling control. Use the manufacturer’s software. Battery Care restore deferred."));
+            }
+            else if (!deviceMatches)
+            {
+                results.Add(new RestoreResourceResult("RestoreBatteryCare", "Battery Care limit", RestoreResourceOutcome.Deferred,
+                    "Recorded device identity does not match or is missing; refusing Battery Care write."));
+            }
+            else if (!data.OriginalBatteryChargeLimitPercent.HasValue)
+            {
+                results.Add(new RestoreResourceResult("RestoreBatteryCare", "Battery Care limit", RestoreResourceOutcome.MissingOriginal,
+                    "Original Battery Care limit was not recorded."));
+            }
+            else
+            {
+                int origLimit = data.OriginalBatteryChargeLimitPercent.Value;
+                bool readOk = _razerOem.TryReadBatteryChargeLimit(out int curLimit);
+                RecoveryJournalData before = data.DeepCopy();
+                if (readOk && curLimit == origLimit)
+                {
+                    data.PowerTrayModifiedBatteryLimit = false;
+                    data.PendingBatteryLimit = false;
+                    bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
+                    results.Add(saved
+                        ? new RestoreResourceResult("RestoreBatteryCare", "Battery Care limit", RestoreResourceOutcome.AlreadyVerified,
+                            $"Battery Care limit already at {origLimit}%.")
+                        : new RestoreResourceResult("RestoreBatteryCare", "Battery Care limit", RestoreResourceOutcome.Failed,
+                            $"Battery Care already verified, but saving progress failed: {finalizationError}"));
+                }
+                else if (_razerOem.TrySetBatteryChargeLimit(origLimit, out string err))
+                {
+                    data.PowerTrayModifiedBatteryLimit = false;
+                    data.PendingBatteryLimit = false;
+                    bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
+                    results.Add(saved
+                        ? new RestoreResourceResult("RestoreBatteryCare", "Battery Care limit", RestoreResourceOutcome.Restored,
+                            $"Restored original Battery Care limit ({origLimit}%).")
+                        : new RestoreResourceResult("RestoreBatteryCare", "Battery Care limit", RestoreResourceOutcome.Failed,
+                            $"Restored Battery Care limit, but saving progress failed: {finalizationError}"));
+                }
+                else
+                {
+                    results.Add(new RestoreResourceResult("RestoreBatteryCare", "Battery Care limit", RestoreResourceOutcome.Failed,
+                        $"Could not restore Battery Care limit: {err}"));
+                }
+            }
+        }
+
+        // OEM Keyboard brightness
+        if (data.PowerTrayModifiedKeyboardBrightness || data.PendingKeyboardBrightness)
+        {
+            _safeCore.Validate(SafeOperationId.RestoreOemHardwareControls, restoreCtx);
+            if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
+            {
+                results.Add(new RestoreResourceResult("RestoreKeyboardBrightness", "Keyboard backlight", RestoreResourceOutcome.Deferred,
+                    "This setting is outside cooling control. Use the manufacturer’s software. keyboard backlight restore deferred."));
+            }
+            else if (!deviceMatches)
+            {
+                results.Add(new RestoreResourceResult("RestoreKeyboardBrightness", "Keyboard backlight", RestoreResourceOutcome.Deferred,
+                    "Recorded device identity does not match or is missing; refusing keyboard brightness write."));
+            }
+            else if (!data.OriginalKeyboardBrightnessPercent.HasValue)
+            {
+                results.Add(new RestoreResourceResult("RestoreKeyboardBrightness", "Keyboard backlight", RestoreResourceOutcome.MissingOriginal,
+                    "Original keyboard backlight brightness was not recorded."));
+            }
+            else
+            {
+                int origBri = data.OriginalKeyboardBrightnessPercent.Value;
+                bool readOk = _razerOem.TryReadKeyboardBrightness(out int curBri);
+                RecoveryJournalData before = data.DeepCopy();
+                if (readOk && curBri == origBri)
+                {
+                    data.PowerTrayModifiedKeyboardBrightness = false;
+                    data.PendingKeyboardBrightness = false;
+                    bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
+                    results.Add(saved
+                        ? new RestoreResourceResult("RestoreKeyboardBrightness", "Keyboard backlight", RestoreResourceOutcome.AlreadyVerified,
+                            $"Keyboard backlight brightness already at {origBri}%.")
+                        : new RestoreResourceResult("RestoreKeyboardBrightness", "Keyboard backlight", RestoreResourceOutcome.Failed,
+                            $"Keyboard brightness already verified, but saving progress failed: {finalizationError}"));
+                }
+                else if (_razerOem.TrySetKeyboardBrightness(origBri, out string err))
+                {
+                    data.PowerTrayModifiedKeyboardBrightness = false;
+                    data.PendingKeyboardBrightness = false;
+                    bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
+                    results.Add(saved
+                        ? new RestoreResourceResult("RestoreKeyboardBrightness", "Keyboard backlight", RestoreResourceOutcome.Restored,
+                            $"Restored keyboard backlight brightness to {origBri}%.")
+                        : new RestoreResourceResult("RestoreKeyboardBrightness", "Keyboard backlight", RestoreResourceOutcome.Failed,
+                            $"Restored keyboard brightness, but saving progress failed: {finalizationError}"));
+                }
+                else
+                {
+                    results.Add(new RestoreResourceResult("RestoreKeyboardBrightness", "Keyboard backlight", RestoreResourceOutcome.Failed,
+                        $"Could not restore keyboard brightness: {err}"));
+                }
+            }
+        }
+
+        // OEM Lid logo
+        if (data.PowerTrayModifiedLidLogo || data.PendingLidLogo)
+        {
+            _safeCore.Validate(SafeOperationId.RestoreOemHardwareControls, restoreCtx);
+            if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
+            {
+                results.Add(new RestoreResourceResult("RestoreLidLogo", "Lid logo lighting", RestoreResourceOutcome.Deferred,
+                    "This setting is outside cooling control. Use the manufacturer’s software. lid logo restore deferred."));
+            }
+            else if (!deviceMatches)
+            {
+                results.Add(new RestoreResourceResult("RestoreLidLogo", "Lid logo lighting", RestoreResourceOutcome.Deferred,
+                    "Recorded device identity does not match or is missing; refusing lid logo write."));
+            }
+            else if (!data.OriginalLidLogoOn.HasValue)
+            {
+                results.Add(new RestoreResourceResult("RestoreLidLogo", "Lid logo lighting", RestoreResourceOutcome.MissingOriginal,
+                    "Original lid logo state was not recorded."));
+            }
+            else
+            {
+                bool origLogo = data.OriginalLidLogoOn.Value;
+                bool readOk = _razerOem.TryReadLidLogoPower(out bool curLogo);
+                RecoveryJournalData before = data.DeepCopy();
+                if (readOk && curLogo == origLogo)
+                {
+                    data.PowerTrayModifiedLidLogo = false;
+                    data.PendingLidLogo = false;
+                    bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
+                    results.Add(saved
+                        ? new RestoreResourceResult("RestoreLidLogo", "Lid logo lighting", RestoreResourceOutcome.AlreadyVerified,
+                            $"Lid logo lighting already {(origLogo ? "on" : "off")}.")
+                        : new RestoreResourceResult("RestoreLidLogo", "Lid logo lighting", RestoreResourceOutcome.Failed,
+                            $"Lid logo already verified, but saving progress failed: {finalizationError}"));
+                }
+                else if (_razerOem.TrySetLidLogoPower(origLogo, out string err))
+                {
+                    data.PowerTrayModifiedLidLogo = false;
+                    data.PendingLidLogo = false;
+                    bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
+                    results.Add(saved
+                        ? new RestoreResourceResult("RestoreLidLogo", "Lid logo lighting", RestoreResourceOutcome.Restored,
+                            $"Restored lid logo lighting ({(origLogo ? "on" : "off")}).")
+                        : new RestoreResourceResult("RestoreLidLogo", "Lid logo lighting", RestoreResourceOutcome.Failed,
+                            $"Restored lid logo, but saving progress failed: {finalizationError}"));
+                }
+                else
+                {
+                    results.Add(new RestoreResourceResult("RestoreLidLogo", "Lid logo lighting", RestoreResourceOutcome.Failed,
+                        $"Could not restore lid logo lighting: {err}"));
+                }
+            }
+        }
+
+        // Legacy ambiguous pending record (never guess from free-form text!)
+        if (data.HasLegacyAmbiguousPending)
+        {
+            results.Add(new RestoreResourceResult(
+                "AmbiguousLegacyPending",
+                "Legacy pending transaction",
+                RestoreResourceOutcome.AmbiguousLegacy,
+                "A legacy v1.1 journal recorded an interrupted transaction without resource-specific details. Review settings and reconcile explicitly.",
+                IsSafetyCritical: true,
+                RetryHint: "Verify fans are on OEM Auto and Windows power plan matches your expectation before resolving."));
+        }
+    }
+
+    public IReadOnlyList<OperationResult> RestoreAll() => RestoreAllDetailed().ToOperationResults();
+
+    private bool PersistProgressOrRollback(RecoveryJournalData data, RecoveryJournalData snapshotBefore, ref string? finalizationError)
+    {
+        data.RefreshAggregatePendingFlag();
+        if (!data.HasPendingTransaction)
+        {
+            data.PendingDescription = null;
+        }
+
+        if (_journal.TrySave(data, out string err))
+        {
+            return true;
+        }
+
+        finalizationError = err;
+        // Restore durable in-memory flags so we never silently drop an unpersisted obligation.
+        RestoreDataSnapshot(data, snapshotBefore);
+        return false;
+    }
+
+    private static void RestoreDataSnapshot(RecoveryJournalData target, RecoveryJournalData snapshot)
+    {
+        target.PowerTrayModifiedScheme = snapshot.PowerTrayModifiedScheme;
+        target.PendingScheme = snapshot.PendingScheme;
+        target.PowerTrayModifiedOverlay = snapshot.PowerTrayModifiedOverlay;
+        target.PendingOverlay = snapshot.PendingOverlay;
+        target.PowerTrayModifiedRefreshRate = snapshot.PowerTrayModifiedRefreshRate;
+        target.PendingRefreshRate = snapshot.PendingRefreshRate;
+        target.PendingGpuPreferences = snapshot.PendingGpuPreferences;
+        target.OriginalGpuPreferenceRawValues = new(snapshot.OriginalGpuPreferenceRawValues, StringComparer.OrdinalIgnoreCase);
+        target.LastGpuPreferenceWrites = new(snapshot.LastGpuPreferenceWrites, StringComparer.OrdinalIgnoreCase);
+        target.LastDisplayRefreshHz = snapshot.LastDisplayRefreshHz;
+        target.PowerTrayModifiedOemFan = snapshot.PowerTrayModifiedOemFan;
+        target.PowerTrayModifiedOemFanManual = snapshot.PowerTrayModifiedOemFanManual;
+        target.PendingOemFanManual = snapshot.PendingOemFanManual;
+        target.PendingOemPerfPreset = snapshot.PendingOemPerfPreset;
+        target.PowerTrayModifiedBatteryLimit = snapshot.PowerTrayModifiedBatteryLimit;
+        target.PendingBatteryLimit = snapshot.PendingBatteryLimit;
+        target.PowerTrayModifiedKeyboardBrightness = snapshot.PowerTrayModifiedKeyboardBrightness;
+        target.PendingKeyboardBrightness = snapshot.PendingKeyboardBrightness;
+        target.PowerTrayModifiedLidLogo = snapshot.PowerTrayModifiedLidLogo;
+        target.PendingLidLogo = snapshot.PendingLidLogo;
+        target.RequestedManualFanRpm = snapshot.RequestedManualFanRpm;
+        target.LastFanRecoveryReason = snapshot.LastFanRecoveryReason;
+        target.LastFanRecoveryError = snapshot.LastFanRecoveryError;
+        target.HasLegacyAmbiguousPending = snapshot.HasLegacyAmbiguousPending;
+        target.HasPendingTransaction = snapshot.HasPendingTransaction;
+        target.PendingDescription = snapshot.PendingDescription;
+    }
+
+}

@@ -46,7 +46,7 @@
                 <StackPanel DockPanel.Dock="Bottom" Margin="2,12,2,0">
                     <Button x:Name="SidebarVersionButton"
                             Style="{StaticResource PbChipButton}"
-                            Content="v1.3.1"
+                            Content="v1.4.0"
                             HorizontalAlignment="Stretch"
                             Margin="0,0,0,6"
                             AutomationProperties.Name="Installed version — open Settings to check for updates"
@@ -509,6 +509,55 @@
                             </Grid>
 
                             <Rectangle Height="1" Fill="{DynamicResource PbDividerBrush}" Margin="0,0,0,12"/>
+                            <TextBlock Text="Dynamic fan curves" FontSize="{StaticResource PbFontMd}" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="CurveStatus" TextWrapping="Wrap" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" Margin="0,3,0,10"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="18"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <UniformGrid x:Name="CurvePoints" Columns="4" Rows="6">
+                                    <UniformGrid.Resources>
+                                        <Style TargetType="TextBox">
+                                            <Setter Property="Background" Value="{DynamicResource PbControlBg}"/>
+                                            <Setter Property="Foreground" Value="{DynamicResource PbTextPrimary}"/>
+                                            <Setter Property="BorderBrush" Value="{DynamicResource PbBorderBrush}"/>
+                                            <Setter Property="CaretBrush" Value="{DynamicResource PbTextPrimary}"/>
+                                            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                                            <Setter Property="VerticalContentAlignment" Value="Center"/>
+                                            <Setter Property="Margin" Value="0,2,4,2"/>
+                                            <Setter Property="Padding" Value="2,3"/>
+                                            <Setter Property="MaxLength" Value="4"/>
+                                        </Style>
+                                    </UniformGrid.Resources>
+                                    <TextBlock Text="CPU °C" HorizontalAlignment="Center" Foreground="{DynamicResource PbAccentBrush}" FontWeight="SemiBold"/>
+                                    <TextBlock Text="RPM" HorizontalAlignment="Center" Foreground="{DynamicResource PbAccentBrush}"/>
+                                    <TextBlock Text="GPU °C" HorizontalAlignment="Center" Foreground="{DynamicResource PbSuccessBrush}" FontWeight="SemiBold"/>
+                                    <TextBlock Text="RPM" HorizontalAlignment="Center" Foreground="{DynamicResource PbSuccessBrush}"/>
+                                </UniformGrid>
+                                <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                    <TextBlock Text="5,000 RPM" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}"/>
+                                    <Grid x:Name="CurvePlot" Height="112" Margin="0,5" ClipToBounds="True">
+                                        <Rectangle Fill="{DynamicResource PbControlBg}" RadiusX="5" RadiusY="5"/>
+                                        <Rectangle Height="1" Fill="{DynamicResource PbDividerBrush}"/>
+                                        <Polyline x:Name="CpuCurveLine" Stroke="{DynamicResource PbAccentBrush}" StrokeThickness="2.4" StrokeLineJoin="Round"/>
+                                        <Polyline x:Name="GpuCurveLine" Stroke="{DynamicResource PbSuccessBrush}" StrokeThickness="2.4" StrokeLineJoin="Round" StrokeDashArray="3,2"/>
+                                    </Grid>
+                                    <DockPanel>
+                                        <TextBlock Text="2,000 RPM" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}"/>
+                                        <TextBlock Text="0 – 82 °C" HorizontalAlignment="Right" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}"/>
+                                    </DockPanel>
+                                    <TextBlock Text="CPU solid  ·  GPU dashed" Margin="0,4,0,0" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}"/>
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock x:Name="CurveHint" TextWrapping="Wrap" Margin="0,8,0,8" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}"/>
+                            <WrapPanel Margin="0,0,0,12">
+                                <Button x:Name="StartCurveButton" Style="{StaticResource PbPrimaryButton}" Content="Save &amp; start curves" Click="OnStartCurve" Padding="10,5" Margin="0,0,6,4"/>
+                                <Button Style="{StaticResource PbChipButton}" Content="Reset points" Click="OnResetCurve" Margin="0,0,6,4"/>
+                                <Button x:Name="CurveStopButton" Style="{StaticResource PbChipButton}" Content="Return to Razer Auto" Click="OnDashFanPresetClick" Tag="auto" Margin="0,0,0,4"/>
+                            </WrapPanel>
+                            <Rectangle Height="1" Fill="{DynamicResource PbDividerBrush}" Margin="0,0,0,12"/>
 
                             <Grid>
                                 <Grid.ColumnDefinitions>
@@ -538,7 +587,7 @@
                             </Grid.ColumnDefinitions>
                             <StackPanel Margin="0,0,16,0">
                                 <TextBlock Text="Razer Blade 16 (0x029F) Fan Controls Available" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
-                                <TextBlock Text="Enable opt-in USB HID controls in Settings to unlock bounded fan speed (2,000–5,000 RPM with ≥82°C watchdog auto-revert), Battery Care charge limits, and backlight controls — zero kernel drivers required."
+                                    <TextBlock Text="Enable Razer cooling and Power Control in Settings to select manual fan speed or a built-in preset."
                                            FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                             </StackPanel>
                             <Button Grid.Column="1" Style="{StaticResource PbAccentButton}" Content="Open Settings" VerticalAlignment="Center" Click="OnOpenSettingsFromBannerClick"/>
@@ -798,7 +847,7 @@
                             <TextBlock FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap"
                                        Text="Three separate quantities exist: (1) EC charger class (0x078c) is a firmware table category, NOT a decoded USB-PD contract or cable identifier. (2) Battery flow (+W charging, −W draining, 0.0 W at cap or idle) is net energy entering or leaving the pack, not wall input. (3) Negotiated USB-PD voltage/current (e.g., 20 V × 5 A) and measured live wall draw require an external inline USB-C meter. A partial sum of CPU package + battery charge excludes display, RAM, SSD, fans, dGPU, and conversion losses. Sustained battery drain while plugged in automatically selects a conservative efficiency profile."/>
                             <TextBlock FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,6,0,0"
-                                       Text="Safety note: Manual fan control is bounded (2,000–5,000 RPM) and supervised even when hidden by a monotonic watchdog (≥82°C CPU, ≥78°C GPU, or ≥10s stale sensors). Zone 1 setpoint may be raised above target by Blade 16 firmware; setpoints are never tachometer RPM. Restore changes only reverts Power Tray's recorded entries — unresolved items stay logged for retry."/>
+                                       Text="Razer cooling is optional. Power Tray does not change battery charge limits or lighting."/>
                         </StackPanel>
                     </Border>
                 </StackPanel>
@@ -872,8 +921,8 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock Text="Hardware thermal &amp; fan sensors (read-only)" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
-                                    <TextBlock Text="Reads CPU/GPU temperature, fan RPM, charger rating, and Battery Care status from Razer EC without any GPU wake."
+                                    <TextBlock Text="Read Razer EC sensors" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Read CPU and GPU temperatures, both fan speeds and the adapter class on a supported Blade 16."
                                                FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
                                 <CheckBox Grid.Column="1" x:Name="SetEcSensorsToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center"
@@ -905,7 +954,7 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
                                     <TextBlock Text="Restore original settings on exit" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
-                                    <TextBlock Text="Reverts Power Tray's scheme, display, and OEM hardware changes whenever you fully quit from the tray."
+                                    <TextBlock Text="Restores recorded Windows settings when Power Tray fully exits."
                                                FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
                                 <CheckBox Grid.Column="1" x:Name="SetRestoreOnExitToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center"
@@ -946,8 +995,7 @@
                         </StackPanel>
                     </Border>
 
-                    <!-- Group 3: Opt-In OEM Hardware Controls -->
-                    <TextBlock Text="OEM HARDWARE CONTROLS (OPT-IN • RAZER BLADE 16 0x029F)" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextMuted}" Margin="6,0,0,6"/>
+                    <TextBlock Text="RAZER COOLING" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextMuted}" Margin="6,0,0,6"/>
                     <Border Style="{StaticResource PbCard}" Margin="0,0,0,14">
                         <StackPanel>
                             <Grid>
@@ -956,13 +1004,13 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock Text="Enable audited Razer Blade 16 HID controls" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
-                                    <TextBlock Text="Off by default. Unlocks bounded fan speed (2,000–5,000 RPM with automatic ≥82°C CPU / ≥78°C GPU watchdog revert to OEM Auto), Battery Care charge limit (50–100%), keyboard backlight, lid logo, and safe OEM presets. Zero kernel drivers, zero admin, zero undervolt/overclock/BIOS writes."
+                                    <TextBlock Text="Enable Razer cooling" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
+                                    <TextBlock Text="Manual RPM is for attended sessions only. Power Tray requests Razer Auto at 82°C CPU, 78°C GPU or after 10 seconds without fresh readings. A crash or stalled device can prevent this. Check Auto before leaving."
                                                FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                     <TextBlock x:Name="SetOemHardwareStatusText" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" Margin="0,4,0,0"/>
                                 </StackPanel>
                                 <CheckBox Grid.Column="1" x:Name="SetOemHidToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center"
-                                          AutomationProperties.Name="Enable audited Razer Blade 16 HID controls" Click="OnOemHidToggleClick"/>
+                                          AutomationProperties.Name="Enable Razer cooling" Click="OnOemHidToggleClick"/>
                             </Grid>
 
                             <StackPanel x:Name="SetOemLightingPanel" Visibility="Collapsed" Margin="0,12,0,0">
@@ -1024,7 +1072,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock x:Name="SetVersionBadgeText" Text="Installed: v1.3.1" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="SetVersionBadgeText" Text="Installed: v1.4.0" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold"/>
                                     <TextBlock Text="Check GitHub for updates when opening panel or Settings (off by default, max once every 6 hours)."
                                                FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                 </StackPanel>

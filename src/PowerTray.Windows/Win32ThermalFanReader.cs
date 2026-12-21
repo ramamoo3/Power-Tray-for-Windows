@@ -11,11 +11,9 @@ namespace PowerTray.Windows;
 ///
 /// Primary read-only telemetry:
 ///   0x0d85 EC CPU/GPU temp, 0x0d88 Fan 1/2 actual RPM, 0x0d82 OEM Auto/Manual &amp; Perf mode,
-///   0x078c EC charger rating, 0x0d81 manual setpoint, 0x0792 Battery Care limit,
-///   0x0383 keyboard brightness, 0x0380 lid logo power.
-/// Opt-in audited writes (gated by SafeCore + AllowAuditedOemHidControls + single mutex):
-///   0x0d02 Safe OEM preset / fan mode, 0x0d01 bounded manual RPM (2000..5000),
-///   0x0712 Battery Care (50..100%), 0x0303 keyboard brightness, 0x0300 lid logo power.
+///   0x078c adapter class, 0x0d81 manual setpoint.
+/// The only supported changes are Auto or manual fan mode, built-in presets
+/// and a bounded RPM request. No battery, lighting or custom performance writes.
 ///   - ZERO kernel drivers (no WinRing0/PawnIO), ZERO admin privileges.
 ///   - ZERO undervolting, overclocking, voltage control, or BIOS/EC flashing.
 ///   - ZERO discrete GPU wake (never loads NVML/D3D).
@@ -23,7 +21,7 @@ namespace PowerTray.Windows;
 /// Fallback (when EC HID is unavailable or disabled):
 ///   Documented Windows PDH ACPI Thermal Zones (\Thermal Zone Information(*)\High Precision Temperature).
 /// </summary>
-public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlBackend
+public sealed partial class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlBackend
 {
     private static readonly Guid HidInterfaceGuid = new("4D1E55B2-F16F-11CF-88CB-001111000030");
     private const uint DigcfPresent = 0x02;
@@ -39,7 +37,14 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
     private SafeFileHandle? _hidHandle;
     private bool _hidOpenAttempted;
     private int _consecutiveFailures;
+    private bool _wasDisconnected;
     private DateTimeOffset _backoffUntilUtc = DateTimeOffset.MinValue;
+
+    /// <summary>
+    /// Raised (outside internal locks) when the verified 0x029F HID interface successfully recovers
+    /// after a prior disconnect/error so the fan coordinator can retry RecoveryPending immediately (F02).
+    /// </summary>
+    public event Action? DeviceReconnected;
     private DateTimeOffset _lastSampleUtc = DateTimeOffset.MinValue;
     private ThermalFanSnapshot? _lastCachedSnapshot;
     private int? _prevFan1;
@@ -50,11 +55,7 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
     private DateTimeOffset _cachedChargerReadUtc = DateTimeOffset.MinValue;
     private bool _chargerCacheValid;
     private bool? _cachedDevicePresent;
-    private int? _cachedBatteryLimitPct;
-    private int? _cachedKbdBrightnessPct;
-    private bool? _cachedLidLogoOn;
-    private DateTimeOffset _cachedOemReadUtc = DateTimeOffset.MinValue;
-    private bool _oemStaticCacheValid;
+    private DateTimeOffset _nextDiscovery;
 
     // Fallback Windows PDH ACPI Thermal Zone state
     private IntPtr _pdhQuery;
@@ -202,13 +203,19 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
     {
         get
         {
-            lock (_lock)
+            if (!Monitor.TryEnter(_lock, TimeSpan.FromMilliseconds(80))) return false;
+            try
             {
                 if (_disposed) return false;
                 if (_hidHandle is { IsInvalid: false, IsClosed: false }) return true;
-                _cachedDevicePresent ??= EnumerateVerifiedBlade16Interfaces().Count > 0;
-                return _cachedDevicePresent.Value;
+                if (_cachedDevicePresent != true && DateTimeOffset.UtcNow >= _nextDiscovery)
+                {
+                    _cachedDevicePresent = EnumerateVerifiedBlade16Interfaces().Count > 0;
+                    _nextDiscovery = DateTimeOffset.UtcNow.AddSeconds(3);
+                }
+                return _cachedDevicePresent == true;
             }
+            finally { Monitor.Exit(_lock); }
         }
     }
 
@@ -227,21 +234,35 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
             _lastCachedSnapshot = null;
             _chargerCacheValid = false;
             _cachedDevicePresent = null;
-            _oemStaticCacheValid = false;
         }
     }
 
     /// <summary>
     /// Lightweight single 0x0d85 EC temperature read used while minimized in the tray
     /// whenever manual fan mode is active so the thermal watchdog always sees live temperatures.
+    /// Uses bounded Monitor.TryEnter (400 ms) so competing operations never stall watchdog deadline evaluation,
+    /// closes stale HID handles on failure, and fires DeviceReconnected upon recovery (F02).
     /// </summary>
     public ThermalFanSnapshot ReadWatchdogTemperaturesOnly(bool allowEcHid)
     {
-        lock (_lock)
+        if (!allowEcHid)
         {
-            if (_disposed || !allowEcHid)
+            return ThermalFanSnapshot.Empty("EC sensors disabled.");
+        }
+
+        bool lockTaken = false;
+        bool fireReconnected = false;
+        try
+        {
+            lockTaken = Monitor.TryEnter(_lock, TimeSpan.FromMilliseconds(400));
+            if (!lockTaken)
             {
-                return ThermalFanSnapshot.Empty(allowEcHid ? "Thermal reader closed." : "EC sensors disabled.");
+                return ThermalFanSnapshot.Empty("EC lock busy; retrying watchdog sample.");
+            }
+
+            if (_disposed)
+            {
+                return ThermalFanSnapshot.Empty("Thermal reader closed.");
             }
 
             bool busBusy = false;
@@ -250,6 +271,15 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
                 RazerEcProtocol.TryParseEcTemperatures(tempArgs, out int? cpuC, out int? gpuC))
             {
                 _consecutiveFailures = 0;
+                if (_wasDisconnected)
+                {
+                    _wasDisconnected = false;
+                    fireReconnected = true;
+                }
+
+                DateTimeOffset now = DateTimeOffset.UtcNow;
+                // Only attach cached charger reading when fresh (<= 45 s) so stale charger class never leaks into governor (F10).
+                bool chargerFresh = _chargerCacheValid && (now - _cachedChargerReadUtc) <= TimeSpan.FromSeconds(45);
                 return ThermalFanSnapshot.Empty("Watchdog background temperature sample.") with
                 {
                     CpuTempC = cpuC.HasValue
@@ -258,21 +288,34 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
                     GpuTempC = gpuC.HasValue
                         ? Measurement<int>.Ok(gpuC.Value, "Razer EC (GPU)", MeasurementQuality.FirmwareReported, "°C")
                         : Measurement<int>.Unavailable("Razer EC (GPU)", "°C"),
-                    EcChargerWatts = _chargerCacheValid && _cachedChargerWatts.HasValue
+                    EcChargerWatts = chargerFresh && _cachedChargerWatts.HasValue
                         ? Measurement<int>.Ok(_cachedChargerWatts.Value, "Razer EC", MeasurementQuality.FirmwareReported, "W", _cachedChargerReadUtc)
                         : Measurement<int>.Unavailable("Razer EC", "W"),
-                    EcChargerKind = _cachedChargerKind,
-                    EcChargerRawCode = _cachedChargerRawCode,
+                    EcChargerKind = chargerFresh ? _cachedChargerKind : null,
+                    EcChargerRawCode = chargerFresh ? _cachedChargerRawCode : null,
                     IsVerifiedBlade16Hid = true,
                 };
             }
 
-            // Do not trip the 30 s UI backoff on brief cross-process mutex contention.
+            // Close stale handle on non-busy I/O failure so the next 1 s tick cleanly re-enumerates (F02).
             if (!busBusy)
             {
+                CloseHidHandle();
+                _wasDisconnected = true;
                 RegisterFailure(DateTimeOffset.UtcNow);
             }
             return ThermalFanSnapshot.Empty(busBusy ? "EC bus busy; retrying watchdog sample." : "Watchdog EC temperature query failed.");
+        }
+        finally
+        {
+            if (lockTaken)
+            {
+                Monitor.Exit(_lock);
+            }
+            if (fireReconnected)
+            {
+                try { DeviceReconnected?.Invoke(); } catch { }
+            }
         }
     }
 
@@ -325,7 +368,10 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
         }
     }
 
-    public ThermalFanSnapshot ReadThermalAndFans(bool allowEcHid)
+    public ThermalFanSnapshot ReadThermalAndFans(bool allowEcHid) =>
+        ReadThermalAndFans(allowEcHid, requireFresh: false);
+
+    internal ThermalFanSnapshot ReadThermalAndFans(bool allowEcHid, bool requireFresh)
     {
         lock (_lock)
         {
@@ -337,7 +383,7 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
             DateTimeOffset now = DateTimeOffset.UtcNow;
 
             // Gentle 1.5s rate limit so rapid UI show/hide events never hammer the HID EC bus.
-            if (_lastCachedSnapshot is not null && (now - _lastSampleUtc) < TimeSpan.FromMilliseconds(1500))
+            if (!requireFresh && allowEcHid && _lastCachedSnapshot is not null && now >= _lastSampleUtc && (now - _lastSampleUtc) < TimeSpan.FromMilliseconds(1500))
             {
                 return _lastCachedSnapshot;
             }
@@ -399,15 +445,18 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
         if (fan1.HasValue) _prevFan1 = fan1;
         if (fan2.HasValue) _prevFan2 = fan2;
 
-        // 3. Read OEM Perf & Fan Mode (0x0d82, zone 1) — strictly informational.
+        // 3. Read OEM Perf & Fan Mode (0x0d82, zone 1) — strictly informational, validating zone byte == 1 (F01).
         string? oemPerf = null;
         string? oemFanMode = null;
-        if (TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPerfAndFanMode, new byte[] { 0, 1, 0, 0 }, out byte[] modeArgs, out bool modeBusy))
+        if (TryReadDualZonePerfAndFanMode(out var zones) && zones is not null)
         {
-            (oemPerf, oemFanMode) = RazerEcProtocol.ParsePerfAndFanMode(modeArgs);
-            if (oemPerf is not null || oemFanMode is not null) anySuccess = true;
+            if (string.Equals(zones.Zone1PerfMode, zones.Zone2PerfMode, StringComparison.OrdinalIgnoreCase))
+                oemPerf = zones.Zone1PerfMode;
+            if (zones.BothZonesConfirmedAuto) oemFanMode = "Auto";
+            else if (zones.Zone1FanMode == "Manual" && zones.Zone2FanMode == "Manual") oemFanMode = "Manual";
+            else oemFanMode = "Mixed";
+            anySuccess = true;
         }
-        anyBusBusy |= modeBusy;
 
         // 4. Read EC Charger / Power Source rating (0x078c) — strictly informational firmware class.
         string? chargerKind = null;
@@ -434,24 +483,6 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
             fanSetpoint = parsedSp;
         }
 
-        // 6. Periodically read Battery Care (0x0792), keyboard brightness (0x0383), and lid logo (0x0380).
-        if (!_oemStaticCacheValid || (now - _cachedOemReadUtc) >= TimeSpan.FromSeconds(6))
-        {
-            if (TryReadBatteryChargeLimitCore(out int bhoPct))
-            {
-                _cachedBatteryLimitPct = bhoPct;
-            }
-            if (TryReadKeyboardBrightnessCore(out int kbdPct))
-            {
-                _cachedKbdBrightnessPct = kbdPct;
-            }
-            if (TryReadLidLogoPowerCore(out bool logoOn))
-            {
-                _cachedLidLogoOn = logoOn;
-            }
-            _cachedOemReadUtc = now;
-            _oemStaticCacheValid = true;
-        }
 
         if (!anySuccess)
         {
@@ -459,9 +490,16 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
             if (!anyBusBusy)
             {
                 CloseHidHandle();
+                _wasDisconnected = true;
                 RegisterFailure(now);
             }
             return null;
+        }
+
+        if (_wasDisconnected)
+        {
+            _wasDisconnected = false;
+            Task.Run(() => { try { DeviceReconnected?.Invoke(); } catch { } });
         }
 
         _cachedDevicePresent = true;
@@ -488,367 +526,12 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
                 ? Measurement<int>.Ok(chargerWatts.Value, "Razer EC", MeasurementQuality.FirmwareReported, "W", _cachedChargerReadUtc)
                 : Measurement<int>.Unavailable("Razer EC", "W"),
             EcChargerKind: chargerKind,
-            StatusNote: "Live Razer EC telemetry (0x029F, zero GPU wake, zero kernel drivers).",
+            StatusNote: "Razer Blade 16 EC telemetry (0x029F). Actual fan speeds may differ from the requested target.",
             EcFanSetpointRpm: fanSetpoint.HasValue
                 ? Measurement<int>.Ok(fanSetpoint.Value, "Razer EC Setpoint (Zone 2)", MeasurementQuality.FirmwareReported, "RPM")
                 : Measurement<int>.Unavailable("Razer EC Setpoint", "RPM"),
-            EcBatteryChargeLimitPercent: _cachedBatteryLimitPct.HasValue
-                ? Measurement<int>.Ok(_cachedBatteryLimitPct.Value, "Razer EC (Battery Care)", MeasurementQuality.FirmwareReported, "%")
-                : Measurement<int>.Unavailable("Razer EC (Battery Care)", "%"),
-            EcKeyboardBrightnessPercent: _cachedKbdBrightnessPct.HasValue
-                ? Measurement<int>.Ok(_cachedKbdBrightnessPct.Value, "Razer EC (Backlight)", MeasurementQuality.FirmwareReported, "%")
-                : Measurement<int>.Unavailable("Razer EC (Backlight)", "%"),
-            EcLidLogoOn: _cachedLidLogoOn.HasValue
-                ? Measurement<bool>.Ok(_cachedLidLogoOn.Value, "Razer EC (Lid Logo)", MeasurementQuality.FirmwareReported)
-                : Measurement<bool>.Unavailable("Razer EC (Lid Logo)"),
             IsVerifiedBlade16Hid: true,
             EcChargerRawCode: chargerRawCode);
-    }
-
-    public RazerHidWriteResult LastFanWriteResult { get; private set; } = RazerHidWriteResult.Ok();
-
-    public bool TrySetFanAuto(RazerSafePerfPreset perfPreset, out string error)
-    {
-        lock (_lock)
-        {
-            error = string.Empty;
-            if (_disposed || !EnsureHidControlHandle())
-            {
-                LastFanWriteResult = RazerHidWriteResult.Fail(
-                    RazerHidFailureKind.Unavailable,
-                    null,
-                    "Razer Blade 16 (0x029F) HID control interface is unavailable.");
-                error = LastFanWriteResult.ErrorMessage;
-                return false;
-            }
-
-            RazerHidWriteResult result = RazerBlade16FanTransaction.SetFanAuto(new HidExchangeAdapter(this), perfPreset);
-            LastFanWriteResult = result;
-            if (!result.Succeeded)
-            {
-                error = result.ErrorMessage;
-                return false;
-            }
-
-            InvalidateSnapshotCache();
-            return true;
-        }
-    }
-
-    public bool TrySetFanManualRpm(int rpm, out string error)
-    {
-        lock (_lock)
-        {
-            error = string.Empty;
-            if (_disposed || !EnsureHidControlHandle())
-            {
-                LastFanWriteResult = RazerHidWriteResult.Fail(
-                    RazerHidFailureKind.Unavailable,
-                    null,
-                    "Razer Blade 16 (0x029F) HID control interface is unavailable.");
-                error = LastFanWriteResult.ErrorMessage;
-                return false;
-            }
-
-            RazerHidWriteResult result = RazerBlade16FanTransaction.SetFanManualRpm(new HidExchangeAdapter(this), rpm);
-            LastFanWriteResult = result;
-            if (!result.Succeeded)
-            {
-                error = result.ErrorMessage;
-                return false;
-            }
-
-            InvalidateSnapshotCache();
-            return true;
-        }
-    }
-
-    private sealed class HidExchangeAdapter : IRazerHidExchange
-    {
-        private readonly Win32ThermalFanReader _owner;
-        public HidExchangeAdapter(Win32ThermalFanReader owner) => _owner = owner;
-        public bool IsAvailable => !_owner._disposed && _owner._hidHandle is { IsInvalid: false, IsClosed: false };
-
-        public RazerHidWriteResult WriteAudited(RazerAuditedWriteCommand command, byte[] args, byte? zone)
-        {
-            if (_owner.TrySendAuditedWrite(command, args, out string err))
-            {
-                return RazerHidWriteResult.Ok();
-            }
-
-            RazerHidFailureKind kind = err.Contains("busy", StringComparison.OrdinalIgnoreCase)
-                ? RazerHidFailureKind.Timeout
-                : command == RazerAuditedWriteCommand.SetPerfAndFanMode
-                    ? RazerHidFailureKind.ModeWriteFailed
-                    : RazerHidFailureKind.SetpointWriteFailed;
-            return RazerHidWriteResult.Fail(kind, zone, err);
-        }
-
-        public bool TryQueryReadOnly(
-            RazerReadOnlyCommand command,
-            byte[] args,
-            byte? zone,
-            out byte[] replyArgs,
-            out RazerHidFailureKind failureKind,
-            out string error)
-        {
-            if (_owner.TrySendReadOnlyQuery(command, args, out replyArgs))
-            {
-                failureKind = RazerHidFailureKind.None;
-                error = string.Empty;
-                return true;
-            }
-
-            failureKind = !IsAvailable
-                ? RazerHidFailureKind.Disconnected
-                : command == RazerReadOnlyCommand.GetPerfAndFanMode
-                    ? RazerHidFailureKind.ModeReadBackFailed
-                    : RazerHidFailureKind.SetpointReadBackFailed;
-            error = $"EC read-back failed for 0x{(ushort)command:X4}" + (zone.HasValue ? $" (Zone {zone.Value})." : ".");
-            return false;
-        }
-
-        public void DelayMs(int ms) => Thread.Sleep(ms);
-    }
-
-    public bool TrySetBatteryChargeLimit(int percent, out string error)
-    {
-        lock (_lock)
-        {
-            error = string.Empty;
-            if (percent is < RazerEcProtocol.BatteryCareMinPercent or > RazerEcProtocol.BatteryCareMaxPercent)
-            {
-                error = $"Battery charge limit must be {RazerEcProtocol.BatteryCareMinPercent}–{RazerEcProtocol.BatteryCareMaxPercent}%.";
-                return false;
-            }
-
-            if (_disposed || !EnsureHidControlHandle())
-            {
-                error = "Razer Blade 16 (0x029F) HID control interface is unavailable.";
-                return false;
-            }
-
-            // Write 0x0712 ONCE, then poll 0x0792 up to 16 x 250ms (4s — 0x029F BIOS 2.02 can lag >2s before latching).
-            byte wireByte = RazerEcProtocol.EncodeBatteryCareByte(percent);
-            if (!TrySendAuditedWrite(RazerAuditedWriteCommand.SetBatteryCareLimit, new byte[] { wireByte }, out error))
-            {
-                return false;
-            }
-
-            byte? lastRaw = null;
-            int? lastParsed = null;
-            for (int read = 0; read < 16; read++)
-            {
-                if (read > 0) Thread.Sleep(250);
-                if (TrySendReadOnlyQuery(RazerReadOnlyCommand.GetBatteryCareLimit, new byte[] { 0 }, out byte[] args) &&
-                    args.Length >= 1)
-                {
-                    lastRaw = args[0];
-                    if (RazerEcProtocol.TryParseBatteryCareByte(args[0], out int readPct))
-                    {
-                        lastParsed = readPct;
-                        if (readPct == percent)
-                        {
-                            _cachedBatteryLimitPct = percent;
-                            _oemStaticCacheValid = true;
-                            _cachedOemReadUtc = DateTimeOffset.UtcNow;
-                            InvalidateSnapshotCache();
-                            return true;
-                        }
-                    }
-                    else
-                    {
-                        lastParsed = null;
-                    }
-                }
-            }
-
-            string diag = lastRaw.HasValue
-                ? $"last raw 0x{lastRaw.Value:X2}, parsed {(lastParsed.HasValue ? $"{lastParsed.Value}%" : "invalid")}"
-                : "no readable 0x0792 reply";
-            error = $"Battery Care limit {percent}% was written but 0x0792 read-back did not confirm it within 4s ({diag}).";
-            return false;
-        }
-    }
-
-    public bool TrySetKeyboardBrightness(int percent, out string error)
-    {
-        lock (_lock)
-        {
-            error = string.Empty;
-            if (percent is < 0 or > 100)
-            {
-                error = "Keyboard brightness must be 0–100%.";
-                return false;
-            }
-
-            if (_disposed || !EnsureHidControlHandle())
-            {
-                error = "Razer Blade 16 (0x029F) HID control interface is unavailable.";
-                return false;
-            }
-
-            byte val = RazerEcProtocol.EncodeKeyboardBrightnessByte(percent);
-            if (!TrySendAuditedWrite(RazerAuditedWriteCommand.SetKeyboardBrightness, new byte[] { 0x01, 0x05, val }, out error))
-            {
-                return false;
-            }
-
-            if (!TryReadKeyboardBrightnessCore(out int readPct) || Math.Abs(readPct - percent) > 1)
-            {
-                error = $"Keyboard brightness {percent}% did not match read-back.";
-                return false;
-            }
-
-            _cachedKbdBrightnessPct = readPct;
-            _cachedOemReadUtc = DateTimeOffset.UtcNow;
-            InvalidateSnapshotCache();
-            return true;
-        }
-    }
-
-    public bool TrySetLidLogoPower(bool enabled, out string error)
-    {
-        lock (_lock)
-        {
-            error = string.Empty;
-            if (_disposed || !EnsureHidControlHandle())
-            {
-                error = "Razer Blade 16 (0x029F) HID control interface is unavailable.";
-                return false;
-            }
-
-            byte state = enabled ? (byte)1 : (byte)0;
-            if (!TrySendAuditedWrite(RazerAuditedWriteCommand.SetLidLogoPower, new byte[] { 0x01, 0x04, state }, out error))
-            {
-                return false;
-            }
-
-            if (!TryReadLidLogoPowerCore(out bool readOn) || readOn != enabled)
-            {
-                error = "Lid logo state did not match read-back.";
-                return false;
-            }
-
-            _cachedLidLogoOn = enabled;
-            _cachedOemReadUtc = DateTimeOffset.UtcNow;
-            InvalidateSnapshotCache();
-            return true;
-        }
-    }
-
-    public bool TryReadBatteryChargeLimit(out int percent)
-    {
-        lock (_lock)
-        {
-            percent = 100;
-            if (_disposed || !EnsureHidControlHandle()) return false;
-            return TryReadBatteryChargeLimitCore(out percent);
-        }
-    }
-
-    public bool TryReadKeyboardBrightness(out int percent)
-    {
-        lock (_lock)
-        {
-            percent = 0;
-            if (_disposed || !EnsureHidControlHandle()) return false;
-            return TryReadKeyboardBrightnessCore(out percent);
-        }
-    }
-
-    public bool TryReadLidLogoPower(out bool enabled)
-    {
-        lock (_lock)
-        {
-            enabled = false;
-            if (_disposed || !EnsureHidControlHandle()) return false;
-            return TryReadLidLogoPowerCore(out enabled);
-        }
-    }
-
-    public bool TryReadPerfAndFanMode(out string? perfMode, out string? fanMode)
-    {
-        lock (_lock)
-        {
-            perfMode = null;
-            fanMode = null;
-            if (_disposed || !EnsureHidControlHandle()) return false;
-            if (!TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPerfAndFanMode, new byte[] { 0, 1, 0, 0 }, out byte[] args))
-            {
-                return false;
-            }
-            (perfMode, fanMode) = RazerEcProtocol.ParsePerfAndFanMode(args);
-            return perfMode is not null || fanMode is not null;
-        }
-    }
-
-    public bool TryConfirmBothZonesFanAuto()
-    {
-        lock (_lock)
-        {
-            if (_disposed || !EnsureHidControlHandle()) return false;
-            if (!TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPerfAndFanMode, new byte[] { 0, 1, 0, 0 }, out byte[] z1Args))
-            {
-                return false;
-            }
-            var (_, z1Fan) = RazerEcProtocol.ParsePerfAndFanMode(z1Args);
-            if (!string.Equals(z1Fan, "Auto", StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            if (!TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPerfAndFanMode, new byte[] { 0, 2, 0, 0 }, out byte[] z2Args))
-            {
-                return false;
-            }
-            var (_, z2Fan) = RazerEcProtocol.ParsePerfAndFanMode(z2Args);
-            return string.Equals(z2Fan, "Auto", StringComparison.OrdinalIgnoreCase);
-        }
-    }
-
-    private bool TryReadBatteryChargeLimitCore(out int percent)
-    {
-        percent = 100;
-        if (!TrySendReadOnlyQuery(RazerReadOnlyCommand.GetBatteryCareLimit, new byte[] { 0 }, out byte[] args1) ||
-            args1.Length < 1 ||
-            !RazerEcProtocol.TryParseBatteryCareByte(args1[0], out int firstPct))
-        {
-            return false;
-        }
-
-        if (firstPct != RazerEcProtocol.BatteryCareMaxPercent)
-        {
-            percent = firstPct;
-            return true;
-        }
-
-        // False-off double-read filter verified against 0x029F (50ms pause prevents transient 0x00 off misread).
-        Thread.Sleep(50);
-        if (TrySendReadOnlyQuery(RazerReadOnlyCommand.GetBatteryCareLimit, new byte[] { 0 }, out byte[] args2) &&
-            args2.Length >= 1 &&
-            RazerEcProtocol.TryParseBatteryCareByte(args2[0], out int secondPct))
-        {
-            percent = secondPct;
-            return true;
-        }
-
-        percent = firstPct;
-        return true;
-    }
-
-    private bool TryReadKeyboardBrightnessCore(out int percent)
-    {
-        percent = 0;
-        return TrySendReadOnlyQuery(RazerReadOnlyCommand.GetKeyboardBrightness, new byte[] { 1, 5, 0 }, out byte[] args) &&
-            RazerEcProtocol.TryParseKeyboardBrightnessPercent(args, out percent);
-    }
-
-    private bool TryReadLidLogoPowerCore(out bool enabled)
-    {
-        enabled = false;
-        return TrySendReadOnlyQuery(RazerReadOnlyCommand.GetLidLogoPower, new byte[] { 1, 4, 0 }, out byte[] args) &&
-            RazerEcProtocol.TryParseLidLogoPower(args, out enabled);
     }
 
     private void InvalidateSnapshotCache()
@@ -1089,9 +772,16 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
         return ok;
     }
 
-    private bool TrySendAuditedWrite(RazerAuditedWriteCommand command, byte[] args, out string error)
+    private bool TrySendAuditedWrite(RazerAuditedWriteCommand command, byte[] args, out string error, out bool writeDispatched)
     {
         error = string.Empty;
+        writeDispatched = false;
+        if (!RazerEcProtocol.IsCoolingWrite(command))
+        {
+            error = "Only fan mode, fan RPM and built-in cooling presets are supported.";
+            return false;
+        }
+
         if (_hidHandle is null || _hidHandle.IsInvalid || _hidHandle.IsClosed)
         {
             error = "Razer HID control handle is not open.";
@@ -1110,12 +800,14 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
         }
 
         string localErr = string.Empty;
+        bool dispatched = false;
         bool ok = WithBusLock(() =>
         {
             for (int attempt = 0; attempt < 2; attempt++)
             {
                 if (attempt > 0) Thread.Sleep(15);
 
+                dispatched = true;
                 if (!HidD_SetFeature(_hidHandle, req, req.Length))
                 {
                     localErr = $"HidD_SetFeature failed for 0x{(ushort)command:X4} (Win32 {Marshal.GetLastWin32Error()}).";
@@ -1153,6 +845,7 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
             return false;
         });
 
+        writeDispatched = dispatched;
         error = localErr;
         return ok;
     }
@@ -1280,6 +973,7 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
         {
             try { _hidHandle.Dispose(); } catch { }
             _hidHandle = null;
+            _cachedDevicePresent = null;
         }
     }
 

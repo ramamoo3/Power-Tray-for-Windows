@@ -72,6 +72,29 @@ public interface IThermalFanReader : IDisposable
 }
 
 /// <summary>
+/// Typed dual-zone 0x0d82 verification snapshot requiring distinct Zone 1 and Zone 2 responses.
+/// </summary>
+public sealed record RazerDualZoneFanModeState(
+    string? Zone1PerfMode,
+    string? Zone1FanMode,
+    string? Zone2PerfMode,
+    string? Zone2FanMode)
+{
+    public bool BothZonesConfirmedAuto =>
+        string.Equals(Zone1FanMode, "Auto", StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(Zone2FanMode, "Auto", StringComparison.OrdinalIgnoreCase);
+
+    public bool AnyZoneReportsManual =>
+        string.Equals(Zone1FanMode, "Manual", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(Zone2FanMode, "Manual", StringComparison.OrdinalIgnoreCase);
+
+    public bool BothZonesMatchPresetAndAuto(RazerSafePerfPreset preset) =>
+        BothZonesConfirmedAuto &&
+        string.Equals(Zone1PerfMode, preset.ToString(), StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(Zone2PerfMode, preset.ToString(), StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>
 /// Audited, opt-in standard-user USB HID control interface for verified Razer Blade 16 (2023, PID 0x029F).
 /// Zero kernel drivers, zero admin privileges, zero voltage/overclock/BIOS writes.
 /// </summary>
@@ -80,6 +103,14 @@ public interface IRazerOemControlBackend
     bool IsVerifiedBlade16Available { get; }
     bool TrySetFanAuto(RazerSafePerfPreset perfPreset, out string error);
     bool TrySetFanManualRpm(int rpm, out string error);
+
+    // A curve tick must never re-enter Manual after another controller selected Auto.
+    bool TryUpdateFanTarget(int previousRpm, int rpm, out string error)
+    {
+        error = "This controller cannot verify an active manual session.";
+        return false;
+    }
+
     bool TrySetBatteryChargeLimit(int percent, out string error);
     bool TrySetKeyboardBrightness(int percent, out string error);
     bool TrySetLidLogoPower(bool enabled, out string error);
@@ -87,9 +118,23 @@ public interface IRazerOemControlBackend
     bool TryReadKeyboardBrightness(out int percent);
     bool TryReadLidLogoPower(out bool enabled);
     bool TryReadPerfAndFanMode(out string? perfMode, out string? fanMode);
+    bool TryReadDualZonePerfAndFanMode(out RazerDualZoneFanModeState? state);
+
     bool TryConfirmBothZonesFanAuto() =>
-        TryReadPerfAndFanMode(out _, out string? fanMode) &&
-        string.Equals(fanMode, "Auto", StringComparison.OrdinalIgnoreCase);
+        TryReadDualZonePerfAndFanMode(out RazerDualZoneFanModeState? state) &&
+        state is { BothZonesConfirmedAuto: true };
+
+    OemWriteOutcome SetFanAutoDetailed(RazerSafePerfPreset perfPreset, out string error) =>
+        TrySetFanAuto(perfPreset, out error) ? OemWriteOutcome.VerifiedApplied : OemWriteOutcome.WriteSentUnconfirmed;
+
+    OemWriteOutcome SetBatteryChargeLimitDetailed(int percent, out string error) =>
+        TrySetBatteryChargeLimit(percent, out error) ? OemWriteOutcome.VerifiedApplied : OemWriteOutcome.WriteSentUnconfirmed;
+
+    OemWriteOutcome SetKeyboardBrightnessDetailed(int percent, out string error) =>
+        TrySetKeyboardBrightness(percent, out error) ? OemWriteOutcome.VerifiedApplied : OemWriteOutcome.WriteSentUnconfirmed;
+
+    OemWriteOutcome SetLidLogoPowerDetailed(bool enabled, out string error) =>
+        TrySetLidLogoPower(enabled, out error) ? OemWriteOutcome.VerifiedApplied : OemWriteOutcome.WriteSentUnconfirmed;
 }
 
 public interface IGpuMonitor
@@ -105,6 +150,12 @@ public interface IGpuPreferenceStore
     IReadOnlyList<GpuPreferenceEntry> ReadKnownPreferences();
     GpuPreferenceMode ReadPreference(string executablePath);
     string? ReadRawPreferenceValue(string executablePath);
+    bool TryReadRawPreferenceValue(string executablePath, out string? rawValue, out string error)
+    {
+        rawValue = ReadRawPreferenceValue(executablePath);
+        error = string.Empty;
+        return true;
+    }
     bool TrySetPreference(string executablePath, GpuPreferenceMode mode, out string error);
     bool TrySetRawPreferenceValue(string executablePath, string? rawValue, out string error);
     bool TryRemovePreference(string executablePath, out string error);
@@ -125,7 +176,7 @@ public interface IPowerBackend
     IReadOnlyList<PowerSchemeInfo> ListSchemes();
     PowerPlanSettingsSnapshot? ReadActiveSchemeSettings();
     PowerPlanSettingsSnapshot? ReadSchemeSettings(Guid schemeGuid);
-    bool TryGetOrCreateManagedScheme(Guid baseSchemeGuid, out Guid managedSchemeGuid, out string error);
+    bool TryGetOrCreateManagedScheme(Guid baseSchemeGuid, out Guid managedSchemeGuid, out string error, Guid? knownManagedSchemeGuid = null);
     bool TryApplyPolicyToScheme(Guid schemeGuid, ProfilePolicy policy, out string error, ProfilePolicy? dcPolicy = null);
     bool TryActivateScheme(Guid schemeGuid, out string error);
     bool TrySetPowerModeOverlays(WindowsPowerModeOverlay acOverlay, WindowsPowerModeOverlay dcOverlay, out string error);

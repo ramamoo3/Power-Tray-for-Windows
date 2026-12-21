@@ -40,7 +40,7 @@
                            AutomationProperties.Name="Power Tray icon"/>
                     <TextBlock Text="Power Tray" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontMd}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     <Button x:Name="FlyoutVersionButton" Style="{StaticResource PbChipButton}"
-                            Content="v1.3.1" VerticalAlignment="Center" Margin="6,0,0,0"
+                            Content="v1.4.0" VerticalAlignment="Center" Margin="6,0,0,0"
                             Padding="6,2" MinHeight="24" MinWidth="24"
                             AutomationProperties.Name="Installed version — click to check for updates in Settings"
                             ToolTip="Click to check for updates and install latest release in Settings"
@@ -403,9 +403,8 @@
                                             Padding="10,3" MinHeight="24" FontSize="{StaticResource PbFontXs}" AutomationProperties.Name="Apply manual fan RPM" Click="OnApplyFanRpmClick"/>
                                 </Grid>
 
-                                <Rectangle Height="1" Fill="{DynamicResource PbDividerBrush}" Margin="0,1,0,6"/>
 
-                                <Grid>
+                        <Grid Visibility="Collapsed">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto"/>
                                         <ColumnDefinition Width="*"/>
@@ -430,7 +429,7 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="Fan RPM, battery cap &amp; lid logo ready (opt-in)."
+                        <TextBlock Grid.Column="0" Text="Enable Razer cooling to set a fan target or return to Auto."
                                            FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,0"/>
                                 <Button x:Name="OemUnlockButton" Grid.Column="1" Style="{StaticResource PbChipButton}" Content="Enable…"
                                         Padding="10,4" FontSize="{StaticResource PbFontXs}"
@@ -438,7 +437,7 @@
                             </Grid>
 
                             <TextBlock x:Name="OemUnavailableText" Visibility="Collapsed"
-                                       Text="Read-only hardware sensors active (OEM fan/lighting controls require verified Blade 16)."
+                               Text="Fan controls require a compatible Blade 16 (2023)."
                                        FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                         </StackPanel>
                     </Border>

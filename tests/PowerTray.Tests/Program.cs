@@ -6,7 +6,7 @@ using PowerTray.Safety;
 
 namespace PowerTray.Tests;
 
-internal static class Program
+internal static partial class Program
 {
     private static int _passed;
     private static int _failed;
@@ -86,7 +86,7 @@ internal static class Program
         Run("[Option A] RazerEcProtocol parses 0x0d88 fan RPM & filters single-zone sparse glitch", TestRazerEcFanRpmAndGlitchFilter);
         Run("[Option A] RazerEcProtocol parses 0x078c charger watts & 0x0d82 OEM modes", TestRazerEcChargerAndModes);
         Run("[Option A] TelemetryHistoryBuffer.GetThermalSummary computes avg/peak temps & fan RPM", TestHistoryThermalSummary);
-        Run("[Option A] AppConfig.EnableReadOnlyEcSensors defaults true and round-trips", TestConfigEcSensorsRoundTrip);
+        Run("[Option A] Independent EC telemetry opt-in", TestConfigEcSensorsRoundTrip);
 
         // 8. Coexistence, Auto EC Charger Detection & Zero-Frequency-Cap Tests
         Run("[Coexist] Governor auto-classifies 100W USB-C from EC 0x078c -> Portable", TestGovernorAutoEcUsbC100W);
@@ -188,10 +188,10 @@ internal static class Program
         Run("[Audit] RecoveryJournal lock order (OS mutex -> _lock) prevents AB-BA deadlock under contention", TestPreInstallJournalLockOrderNoDeadlock);
         Run("[Audit] FanControlCoordinator.ResumeAfterCancelledShutdown keeps RecoveryPending safe & restores OEM presets", TestPreInstallCancelShutdownAllowsPresetsAgain);
         Run("[Audit] Sidebar icon badges meet WCAG >=4.5:1 in dark/light mode & external EC Manual badges stay honest", TestPreInstallDarkSidebarBadgeContrastAndExternalManual);
-        Run("[Audit] Version 1.3.1 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestPreInstallVersionSyncedTo120);
+        Run("[Audit] Version 1.4.0 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestReleaseVersionSynced);
         Run("[Audit] Shutdown re-entry guard, journal status sync & flyout Escape button label reset", TestPreInstallShutdownAndEscapeGuards);
         Run("[Audit] Dashboard RecoveryPending fan button gating & Flyout external EC Manual Auto chip fix", TestFinalAuditFanButtonAndAutoChipStates);
-        Run("[Audit] CHANGELOG & README document v1.3.1 release notes accurately", TestFinalAuditReleaseNotesSynced);
+        Run("[Audit] CHANGELOG & README document v1.4.0 release notes accurately", TestFinalAuditReleaseNotesSynced);
 
         // 22. Version Badge & Allowlisted SHA-256 GitHub Releases Updater
         Run("[Updater] TryParseSemVer & URL allowlists enforce strict HTTPS repo/redirect rules", TestUpdaterSemVerAndAllowlists);
@@ -218,6 +218,42 @@ internal static class Program
         Run("[v1.3.1] NVML/PDH handles release when hidden/minimized & nvml.dll omits bare search-order fallback", TestV131NvmlReleaseWhenHiddenAndStrictSystemPath);
         Run("[v1.3.1] External Auto yield requires both EC zones Auto & clears RecoveryJournal fan obligation atomically", TestV131ExternalAutoYieldRequiresBothZonesAndClearsJournal);
         Run("[v1.3.1] BuildInnoUpdaterScript passes /DIR & relaunches on fail, shutdown catch signals listener & CLI flushes stderr", TestV131InnoUpdaterDirRecoveryShutdownSignalAndCliFlush);
+
+        // 26. Wave 1 — Adversarial CTO Architecture Audit Probes (F01, F03, F04, F05, F09, F10, F11, F13, F14, F15, F20)
+        Run("[Wave 1 / F01] T01+T12: Restore rejects single-zone Auto when Zone 2 is Manual & protocol rejects swapped zone reply", TestWave1F01DualZoneRestoreAndZoneByteValidation);
+        Run("[Wave 1 / F03] T05: Missing primary journal with active backup refuses no-op & reverts live Manual fan", TestWave1F03MissingPrimaryWithActiveBackupRefusesNoOp);
+        Run("[Wave 1 / F04] T02+T03: Unconfirmed OEM write preserves rollback pending & missing baseline blocks write", TestWave1F04UnconfirmedOemWriteAndRequiredBaseline);
+        Run("[Wave 1 / F05] T06: Clean journal clears stale DeviceIdentityKey so OS/BIOS update does not block future Restore", TestWave1F05CleanJournalClearsStaleDeviceIdentity);
+        Run("[Wave 1 / F09] D0 gate maps D1/D2 to SleepingD3, never polls on failed CM_POWER_DATA & skips FullUiVisible when --minimized", TestWave1F09StrictGpuD0GateAndMinimizedStartup);
+        Run("[Wave 1 / F10] T08+T10: Stale 330W EC charger never unlocks OemFullPower & mandatory downgrades bypass 30s dwell", TestWave1F10StaleChargerAndImmediateSafetyDowngrade);
+        Run("[Wave 1 / F11] T13: Sustained AC drain at 15.1s idle poll spacing triggers constraint reliably", TestWave1F11IdleDrainMonitorCadenceMath);
+        Run("[Wave 1 / F13] T14: Corrupt config backup fallback strips all write-consent permissions back to Level 0", TestWave1F13ConfigBackupStripsWriteConsent);
+        Run("[Wave 1 / F14] T15: SetOemFanAuto with arbitrary Performance preset is rejected under Level 0, opt-out & battery", TestWave1F14SetOemFanAutoPresetEnforcesSafeCore);
+        Run("[Wave 1 / F15] T07: Journal GPU preference dictionary stays case-insensitive across JSON reload & rejects unreadable registry", TestWave1F15GpuPrefCaseInsensitivityAndTriStateRead);
+        Run("[Wave 1 / F20] T17: Allowlisted diagnostics export strips non-profile local paths and internal app names", TestWave1F20DiagnosticsExportRedactsLocalAppPaths);
+
+        // 27. Wave 2 — Windows Ownership, Overlay Baselines, Verified Restores, Lifecycle & Workload Tests
+        Run("[Wave 2 / F06] Managed power plan ownership uses persisted GUID and never hijacks foreign same-name plan", TestWave2F06GuidBasedPlanOwnership);
+        Run("[Wave 2 / F07] T04: Balanced overlay rejects half-baseline, refuses unknown GUIDs & retains pending on partial write", TestWave2F07OverlayFullBaselineAndPartialWrite);
+        Run("[Wave 2 / F08] T16: Windows restores verify read-back & display restore defers cleanly on dock/monitor switch", TestWave2F08VerifiedWindowsRestoresAndDisplayIdentity);
+        Run("[Wave 2 / F12] T09: CLI adaptive enable clears pin, CLI restore pauses Level 1 & Inno coordinates --stop-tray", TestWave2F12CliAndInstallerCoordination);
+        Run("[Wave 2 / F16] T11: Partial profile apply reports verified=false & strategy changes trigger governor re-apply", TestWave2F16PartialApplyAndStrategyDrift);
+        Run("[Wave 2 / F17] Unclean crash restores routine changes & CancelShutdown aborts late host teardown", TestWave2F17UncleanCrashAndCancelShutdownSafety);
+        Run("[Wave 2 / F18] Win32BatteryReader guards relative units and multi-battery pack mixing", TestWave2F18BatteryUnitAndMultiPackGuards);
+        Run("[Wave 2 / F19] WorkloadActivityClassifier ignores idle DisplayRequired & idle 2-process Ollama", TestWave2F19WorkloadActivityPrecision);
+
+        // 28. Wave 3 — Watchdog Isolation, Handle Recovery, Attended Disclosure & Modularity (F02)
+        Run("Curve interpolation, bounds and competing sensors", TestCurveMath);
+        Run("Curve settings round trip and invalid drafts", TestCurveConfig);
+        Run("Curve hysteresis, timing, shared targets and fixed override", TestCurveTiming);
+        Run("Curve missing, hot, mismatched and stale inputs return to Auto", TestCurveFaults);
+        Run("Curve cancellation, context rejection and stalled worker", TestCurveCancellation);
+        Run("Curve write failure and failed Auto retry", TestCurveRecovery);
+        Run("Curve setpoint updates cannot reassert manual mode", TestCurveProtocol);
+        Run("Auto releases the responsive zone and requires both confirmations on retry", TestCoolingZoneRecovery);
+        Run("Independent watchdog releases manual speed on missing GPU, hot GPU or revoked sensors", TestCoolingGuard);
+        Run("[Regression] Razer cooling policy, recovery ordering and ownership", AuditRegression.Run);
+        Run("[Wave 3 / F02] Simulated emergency dispatch and production Razer cooling boundary", TestWave3F02WatchdogIsolationHandleRecoveryAndDisclosure);
 
         Console.WriteLine(new string('-', 64));
         Console.WriteLine($"TOTAL: {_passed} passed, {_failed} failed");
@@ -318,13 +354,14 @@ internal static class Program
         {
             string path = Path.Combine(dir, "config.json");
             var store = new ConfigStore(path);
-            store.Save(new AppConfig { AccessLevel = AccessLevel.Level1WindowsSafe, AdaptiveEnabled = true });
-            store.Save(new AppConfig { AccessLevel = AccessLevel.Level1WindowsSafe, AdaptiveEnabled = false }); // populates .bak
+            store.Save(new AppConfig { AccessLevel = AccessLevel.Level1WindowsSafe, AdaptiveEnabled = true, UseWindowsAccentColor = false });
+            store.Save(new AppConfig { AccessLevel = AccessLevel.Level1WindowsSafe, AdaptiveEnabled = false, UseWindowsAccentColor = false }); // populates .bak
 
             File.WriteAllText(path, "{ broken json !!!");
             var (recovered, warn) = store.Load();
             Assert(warn is not null, "Warning should be returned on corruption.");
-            Assert(recovered.AccessLevel == AccessLevel.Level1WindowsSafe && recovered.AdaptiveEnabled, "Should recover valid backup.");
+            Assert(recovered.AccessLevel == AccessLevel.Level0Monitoring && !recovered.AdaptiveEnabled && !recovered.UseWindowsAccentColor,
+                "Backup recovery must strip write permissions to Level 0 while preserving UI preferences.");
 
             File.WriteAllText(path + ".bak", "also broken");
             var (fallback, warn2) = store.Load();
@@ -1200,12 +1237,13 @@ internal static class Program
         {
             var store = new ConfigStore(Path.Combine(dir, "config.json"));
             var (cfg, _) = store.Load();
-            Assert(cfg.EnableReadOnlyEcSensors, "EnableReadOnlyEcSensors should default to true.");
+            Assert(!cfg.EnableReadOnlyEcSensors, "Direct EC queries must be disabled by default.");
 
-            cfg.EnableReadOnlyEcSensors = false;
+            cfg.EnableReadOnlyEcSensors = true;
             store.Save(cfg);
             var (reloaded, warn) = store.Load();
-            Assert(warn is null && !reloaded.EnableReadOnlyEcSensors, "EnableReadOnlyEcSensors=false must persist cleanly.");
+            Assert(warn is null && reloaded.EnableReadOnlyEcSensors && !reloaded.AllowAuditedOemHidControls,
+                "EC telemetry must persist without granting permission to control the fans.");
         }
         finally { Directory.Delete(dir, true); }
     }
@@ -1222,7 +1260,7 @@ internal static class Program
         };
         var ec100 = ThermalFanSnapshot.Empty() with
         {
-            EcChargerWatts = Measurement<int>.Ok(100, "Razer EC", MeasurementQuality.FirmwareReported, "W"),
+            EcChargerWatts = Measurement<int>.Ok(100, "Razer EC", MeasurementQuality.FirmwareReported, "W", timestampUtc: clock.UtcNow),
             EcChargerKind = "usb-c",
         };
         var snap = MakeSnapshot(clock.UtcNow, onAc: true, rateMw: 5000) with { ThermalOverride = ec100 };
@@ -1244,7 +1282,7 @@ internal static class Program
         };
         var ec330 = ThermalFanSnapshot.Empty() with
         {
-            EcChargerWatts = Measurement<int>.Ok(330, "Razer EC", MeasurementQuality.FirmwareReported, "W"),
+            EcChargerWatts = Measurement<int>.Ok(330, "Razer EC", MeasurementQuality.FirmwareReported, "W", timestampUtc: clock.UtcNow),
             EcChargerKind = "main",
         };
         var snap = MakeSnapshot(clock.UtcNow, onAc: true, rateMw: 0) with { ThermalOverride = ec330 };
@@ -1263,7 +1301,7 @@ internal static class Program
         var batAc = new MockBatteryReader().Snapshot;
         var ec330 = ThermalFanSnapshot.Empty() with
         {
-            EcChargerWatts = Measurement<int>.Ok(330, "Razer EC", MeasurementQuality.FirmwareReported, "W"),
+            EcChargerWatts = Measurement<int>.Ok(330, "Razer EC", MeasurementQuality.FirmwareReported, "W", timestampUtc: batAc.IsOnAcPower.TimestampUtc),
             EcChargerKind = "main",
         };
 
@@ -2049,7 +2087,7 @@ internal static class Program
             UseWindowsAccentColor = false,
         }.SanitizeAndValidate();
         Assert(clamped.AccessLevel == AccessLevel.Level0Monitoring, "Level 2 enum must remain clamped to Level 0.");
-        Assert(clamped.AllowAuditedOemHidControls && !clamped.UseWindowsAccentColor, "Opt-in v1.1.0 flags must preserve cleanly.");
+        Assert(!clamped.AllowAuditedOemHidControls && !clamped.UseWindowsAccentColor, "Preserve appearance preferences while discarding OEM permissions.");
     }
 
     private sealed class FaultyJournalFileOps : IJournalFileOps
@@ -2449,7 +2487,7 @@ internal static class Program
         public IReadOnlyList<PowerSchemeInfo> ListSchemes() => _inner.ListSchemes();
         public PowerPlanSettingsSnapshot? ReadActiveSchemeSettings() => _inner.ReadActiveSchemeSettings();
         public PowerPlanSettingsSnapshot? ReadSchemeSettings(Guid schemeGuid) => _inner.ReadSchemeSettings(schemeGuid);
-        public bool TryGetOrCreateManagedScheme(Guid baseSchemeGuid, out Guid managedSchemeGuid, out string error) => _inner.TryGetOrCreateManagedScheme(baseSchemeGuid, out managedSchemeGuid, out error);
+        public bool TryGetOrCreateManagedScheme(Guid baseSchemeGuid, out Guid managedSchemeGuid, out string error, Guid? knownManagedSchemeGuid = null) => _inner.TryGetOrCreateManagedScheme(baseSchemeGuid, out managedSchemeGuid, out error, knownManagedSchemeGuid);
         public bool TryApplyPolicyToScheme(Guid schemeGuid, ProfilePolicy policy, out string error, ProfilePolicy? dcPolicy = null) => _inner.TryApplyPolicyToScheme(schemeGuid, policy, out error, dcPolicy);
         public bool TryActivateScheme(Guid schemeGuid, out string error) => _inner.TryActivateScheme(schemeGuid, out error);
         public bool TrySetPowerModeOverlays(WindowsPowerModeOverlay acOverlay, WindowsPowerModeOverlay dcOverlay, out string error) => _inner.TrySetPowerModeOverlays(acOverlay, dcOverlay, out error);
@@ -2542,6 +2580,53 @@ internal static class Program
         public void DelayMs(int ms) { }
     }
 
+    private static void TestCoolingZoneRecovery()
+    {
+        var ec = new FakeRazerHidExchange { Zone1Fan = "Manual", Zone2Fan = "Manual", FailWriteStep = 1 };
+        var result = RazerBlade16FanTransaction.SetFanAuto(ec, RazerSafePerfPreset.Balanced);
+        Assert(!result.Succeeded && result.FailedZone == 1 && ec.Zone1Fan == "Manual" && ec.Zone2Fan == "Auto",
+            "A failed first zone must not strand the second zone or report success.");
+        foreach (var preset in new[] { RazerSafePerfPreset.Balanced, RazerSafePerfPreset.Silent, RazerSafePerfPreset.Performance })
+        {
+            Assert(RazerBlade16FanTransaction.SetFanAuto(ec, preset).Succeeded &&
+                ec.Zone1Fan == "Auto" && ec.Zone2Fan == "Auto" && ec.Zone1Perf == preset.ToString() && ec.Zone2Perf == preset.ToString(),
+                "Both zones must return to the requested preset with OEM fan curves.");
+            Assert(RazerBlade16FanTransaction.SetFanManualRpm(ec, 2500).Succeeded, "Failed to engage manual between presets.");
+        }
+    }
+
+    private static void TestCoolingGuard()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var oem = new ScriptedOemBackend();
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader(), oem);
+            var clock = new MockClock();
+            var mono = new MockMonotonicClock();
+            var coord = new FanControlCoordinator(exec, new OemThermalWatchdog(mono), clock, mono);
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true, FirmwareTempsFresh = true };
+            int checks = 0;
+            var cancelled = coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true, () => ++checks == 1);
+            Assert(!cancelled.Succeeded && oem.ManualWrites == 0 && !journal.ReadDetailed().Data.HasFanSafetyObligation,
+                "A stale session must not dispatch a pending target or leave a phantom recovery obligation.");
+            foreach (string fault in new[] { "missing", "hot", "disabled" })
+            {
+                Assert(coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true).Succeeded,
+                    "Failed to engage supervised manual control.");
+                if (fault == "missing") mono.AdvanceSeconds(10.1);
+                var result = coord.EvaluateTelemetryTick(null, null, 55, mono.ElapsedSeconds,
+                    fault == "missing" ? null : fault == "hot" ? 78 : 44, mono.ElapsedSeconds,
+                    fault != "disabled", clock.UtcNow, updateFanTach: false);
+                Assert(result is { Succeeded: true } && coord.GetStatus().State == FanControlState.AutoConfirmed &&
+                    oem.FanMode == "Auto" && !journal.ReadDetailed().Data.HasFanSafetyObligation,
+                    $"Failed to release manual speed for {fault} telemetry.");
+            }
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     private static void TestSliceBFanTransactionEveryStage()
     {
         // Write step 1 (mode Z1) fails
@@ -2607,6 +2692,12 @@ internal static class Program
         public int AutoFailRemaining { get; set; }
         public bool FailManual { get; set; }
         public int ManualWrites { get; private set; }
+        public int CurveWrites { get; private set; }
+        public bool TryUpdateFanTarget(int previousRpm, int rpm, out string error)
+        {
+            CurveWrites++;
+            return TrySetFanManualRpm(rpm, out error);
+        }
         public int AutoWrites { get; private set; }
         public string FanMode { get; set; } = "Auto";
         public RazerSafePerfPreset Perf { get; set; } = RazerSafePerfPreset.Balanced;
@@ -2647,6 +2738,11 @@ internal static class Program
         public bool TryReadKeyboardBrightness(out int percent) { percent = 50; return true; }
         public bool TryReadLidLogoPower(out bool enabled) { enabled = true; return true; }
         public bool TryReadPerfAndFanMode(out string? perfMode, out string? fanMode) { perfMode = Perf.ToString(); fanMode = FanMode; return true; }
+        public bool TryReadDualZonePerfAndFanMode(out RazerDualZoneFanModeState? state)
+        {
+            state = new RazerDualZoneFanModeState(Perf.ToString(), FanMode, Perf.ToString(), FanMode);
+            return true;
+        }
     }
 
     private static void TestSliceBFailWithRollbackAndRecoveryPending()
@@ -2879,6 +2975,11 @@ internal static class Program
         public bool TryReadKeyboardBrightness(out int percent) { percent = 50; return true; }
         public bool TryReadLidLogoPower(out bool enabled) { enabled = true; return true; }
         public bool TryReadPerfAndFanMode(out string? perfMode, out string? fanMode) { perfMode = "Balanced"; fanMode = "Auto"; return true; }
+        public bool TryReadDualZonePerfAndFanMode(out RazerDualZoneFanModeState? state)
+        {
+            state = new RazerDualZoneFanModeState("Balanced", "Auto", "Balanced", "Auto");
+            return true;
+        }
     }
 
     private static void TestSliceDPowerSourceWhitelist()
@@ -3538,16 +3639,16 @@ internal static class Program
             "Sidebar badges must bind accessible foreground brushes.");
     }
 
-    private static void TestPreInstallVersionSyncedTo120()
+    private static void TestReleaseVersionSynced()
     {
         string root = FindRepoRoot();
-        Assert(AppVersionInfo.Current == "1.3.1", $"Expected AppVersionInfo.Current == '1.3.1', got '{AppVersionInfo.Current}'.");
-        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.3.1</Version>", StringComparison.Ordinal),
-            "Directory.Build.props must declare <Version>1.3.1</Version>.");
-        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.3.1\"", StringComparison.Ordinal),
-            "PowerTray.iss must define AppVersion 1.3.1.");
-        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.3.1\"", StringComparison.Ordinal),
-            "Install-PowerTray.ps1 fallback version must be 1.3.1.");
+        Assert(AppVersionInfo.Current == "1.4.0", $"Expected AppVersionInfo.Current == '1.4.0', got '{AppVersionInfo.Current}'.");
+        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.4.0</Version>", StringComparison.Ordinal),
+            "Directory.Build.props must declare <Version>1.4.0</Version>.");
+        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.4.0\"", StringComparison.Ordinal),
+            "PowerTray.iss must define AppVersion 1.4.0.");
+        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.4.0\"", StringComparison.Ordinal),
+            "Install-PowerTray.ps1 fallback version must be 1.4.0.");
     }
 
     private static void TestPreInstallShutdownAndEscapeGuards()
@@ -3585,7 +3686,7 @@ internal static class Program
                dashCs.Contains("DashBtnFanAuto.IsEnabled = true;", StringComparison.Ordinal) &&
                dashCs.Contains("BtnDashApplyFanRpm.IsEnabled = manualAllowed;", StringComparison.Ordinal),
             "Dashboard must keep Auto enabled for recovery and gate manual buttons/Apply on !BlocksManualRequests.");
-        Assert(flyoutCs.Contains("StyleChip(BtnFanAuto, !fs.NeedsSupervision && !ecIsManual);", StringComparison.Ordinal),
+        Assert(flyoutCs.Contains("StyleChip(BtnFanAuto, !fs.NeedsSupervision && th.EcFanMode is", StringComparison.Ordinal),
             "Flyout Auto chip must not highlight during external EC Manual mode.");
         Assert(appCs.Contains("Adaptive (enables Power control)", StringComparison.Ordinal) &&
                appCs.Contains("_flyout.Opacity = 0;", StringComparison.Ordinal),
@@ -3595,12 +3696,12 @@ internal static class Program
     private static void TestFinalAuditReleaseNotesSynced()
     {
         string root = FindRepoRoot();
-        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.3.1]", StringComparison.Ordinal),
-            "CHANGELOG.md must contain [1.3.1] release notes.");
+        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.4.0]", StringComparison.Ordinal),
+            "CHANGELOG.md must contain [1.4.0] release notes.");
         string readme = File.ReadAllText(Path.Combine(root, "README.md"));
-        Assert(readme.Contains("Key Features Built (v1.3.1)", StringComparison.Ordinal) &&
-               readme.Contains("153 automated tests", StringComparison.Ordinal),
-            "README.md must reflect v1.3.1 and 153 automated tests.");
+        Assert(readme.Contains("Key Features Built (v1.4.0)", StringComparison.Ordinal) &&
+               readme.Contains("Razer cooling", StringComparison.Ordinal) && readme.Contains("Save & start curves", StringComparison.Ordinal),
+            "README.md must identify the Razer cooling changes in v1.4.0.");
     }
 
     private static void TestUpdaterSemVerAndAllowlists()
@@ -3878,7 +3979,7 @@ internal static class Program
                dashXaml.Contains("x:Name=\"OvPowerInText\"", StringComparison.Ordinal),
             "Dashboard Power Flow card must expose OvPowerUseText and OvPowerInText.");
         Assert(gpuMonCs.Contains("CloseNvmlLocked();", StringComparison.Ordinal) &&
-               gpuMonCs.Contains("if (!anyDiscreteAwake || !includeLiveActivityWhenAwake)", StringComparison.Ordinal) &&
+               gpuMonCs.Contains("if (!anyDiscreteAwake || !includeLiveActivityWhenAwake || !uniqueDiscrete)", StringComparison.Ordinal) &&
                gpuMonCs.Contains("nvmlDeviceGetEnforcedPowerLimit", StringComparison.Ordinal),
             "Win32GpuMonitor must shut down NVML whenever dGPU sleeps or live polling is off, and prefer enforced power limit.");
     }
@@ -4051,8 +4152,8 @@ internal static class Program
         string releaseYml = File.ReadAllText(Path.Combine(root, ".github", "workflows", "release.yml"));
         string ciYml = File.ReadAllText(Path.Combine(root, ".github", "workflows", "ci.yml"));
 
-        Assert(releaseYml.Contains("dotnet-version: '10.0.x'", StringComparison.Ordinal) &&
-               ciYml.Contains("dotnet-version: '10.0.x'", StringComparison.Ordinal) &&
+        Assert(releaseYml.Contains("dotnet-version: '10.0.405'", StringComparison.Ordinal) &&
+               ciYml.Contains("dotnet-version: '10.0.405'", StringComparison.Ordinal) &&
                !releaseYml.Contains("net8.0", StringComparison.Ordinal) &&
                !ciYml.Contains("net8.0", StringComparison.Ordinal),
             "Both CI and Release workflows must target .NET 10 LTS with zero leftover net8.0 references.");
@@ -4119,6 +4220,11 @@ internal static class Program
         public bool TryReadKeyboardBrightness(out int percent) { percent = 50; return true; }
         public bool TryReadLidLogoPower(out bool enabled) { enabled = true; return true; }
         public bool TryReadPerfAndFanMode(out string? perfMode, out string? fanMode) { perfMode = "Balanced"; fanMode = "Auto"; return true; }
+        public bool TryReadDualZonePerfAndFanMode(out RazerDualZoneFanModeState? state)
+        {
+            state = new RazerDualZoneFanModeState("Balanced", "Auto", "Balanced", BothZonesAuto ? "Auto" : "Manual");
+            return true;
+        }
         public bool TryConfirmBothZonesFanAuto() => BothZonesAuto;
     }
 
@@ -4197,6 +4303,883 @@ internal static class Program
         string cliCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Cli", "Program.cs"));
         Assert(cliCs.Contains("Console.Error.Flush();", StringComparison.Ordinal),
             "PowerTray.Cli HandleRestore timeout must flush Console.Error before Environment.Exit(2).");
+    }
+
+    private static void TestWave1F01DualZoneRestoreAndZoneByteValidation()
+    {
+        // T12: Zone 1 Auto reply MUST be rejected when querying Zone 2!
+        byte[] z1AutoArgs = { 0x00, 0x01, 0x00, 0x00 }; // zone=1, Balanced, Auto
+        Assert(RazerEcProtocol.TryParsePerfAndFanMode(z1AutoArgs, expectedZone: 1, out string? p1, out string? f1) &&
+               p1 == "Balanced" && f1 == "Auto",
+            "Valid Zone 1 Auto frame must parse for Zone 1.");
+        Assert(!RazerEcProtocol.TryParsePerfAndFanMode(z1AutoArgs, expectedZone: 2, out _, out _),
+            "Zone 1 Auto frame MUST be rejected when expectedZone == 2 (T12).");
+
+        // T12 wire-level check: transaction ConfirmPerfAndFanMode rejects swapped Zone 1 reply for Zone 2 query.
+        var swappedExchange = new SwappedZone2Exchange();
+        RazerHidWriteResult txRes = RazerBlade16FanTransaction.SetFanAuto(swappedExchange, RazerSafePerfPreset.Balanced);
+        Assert(!txRes.Succeeded && txRes.FailureKind == RazerHidFailureKind.ModeReadBackFailed && txRes.FailedZone == 2,
+            "SetFanAuto must fail when Zone 2 read-back echoes zone byte 1.");
+
+        // T01: RestoreAllDetailed MUST NOT clear pending manual fan when Zone 1 is Auto but Zone 2 is still Manual!
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var oem = new MockRazerOemControlBackend
+            {
+                CurrentPerfPreset = RazerSafePerfPreset.Balanced,
+                CurrentFanMode = "Auto",
+                Zone2FanModeOverride = "Manual",
+            };
+            var sys = new MockSystemInfoReader();
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), sys, oem);
+
+            // Seed durable pending manual fan obligation on matching device.
+            var data = new RecoveryJournalData
+            {
+                HardwareFingerprint = sys.ReadFingerprint(),
+                DeviceIdentityKey = RecoveryJournalData.ComputeDeviceIdentityKey(sys.ReadFingerprint()),
+                PendingOemFanManual = true,
+                PowerTrayModifiedOemFanManual = true,
+                OriginalOemPerfMode = "Balanced",
+            };
+            Assert(journal.TrySave(data, out _), "Seed journal save must succeed.");
+
+            // First restore: Auto write fails -> Zone 2 stays Manual -> MUST NOT report AlreadyVerified or clear obligation!
+            oem.FailNextWrite = true;
+            RestoreSummary failSummary = exec.RestoreAllDetailed();
+            Assert(!failSummary.IsComplete && journal.ReadDetailed().Data.HasFanSafetyObligation,
+                "T01: Restore must NOT clear manual obligation when Zone 1 is Auto, Zone 2 is Manual, and Auto write fails.");
+            Assert(failSummary.Resources.All(r => r.Outcome != RestoreResourceOutcome.AlreadyVerified),
+                "T01: Must NOT return AlreadyVerified while Zone 2 is still Manual.");
+
+            // Second restore: Auto write succeeds -> writes Auto to both zones and completes!
+            oem.FailNextWrite = false;
+            RestoreSummary okSummary = exec.RestoreAllDetailed();
+            Assert(okSummary.IsComplete && oem.WriteCount == 1 && !journal.ReadDetailed().Data.HasFanSafetyObligation,
+                "T01: Restore must actively write Auto to reconcile Zone 2 and complete only after write succeeds.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private sealed class SwappedZone2Exchange : IRazerHidExchange
+    {
+        public bool IsAvailable => true;
+        public RazerHidWriteResult WriteAudited(RazerAuditedWriteCommand command, byte[] args, byte? zone) => RazerHidWriteResult.Ok();
+        public bool TryQueryReadOnly(RazerReadOnlyCommand command, byte[] args, byte? zone, out byte[] replyArgs, out RazerHidFailureKind failureKind, out string error)
+        {
+            failureKind = RazerHidFailureKind.None;
+            error = string.Empty;
+            // Deliberately return zone=1 Balanced Auto even when Zone 2 was queried!
+            replyArgs = new byte[] { 0x00, 0x01, 0x00, 0x00 };
+            return true;
+        }
+        public void DelayMs(int ms) { }
+    }
+
+    private static void TestWave1F03MissingPrimaryWithActiveBackupRefusesNoOp()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string jPath = Path.Combine(dir, "journal.json");
+            var sys = new MockSystemInfoReader();
+            var journal = new RecoveryJournal(jPath);
+            var oem = new MockRazerOemControlBackend { CurrentFanMode = "Auto" };
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), sys, oem);
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true, FirmwareTempsFresh = true };
+
+            // 1. Pristine install (neither primary nor .bak exists) -> verified no-op.
+            RestoreSummary pristine = exec.RestoreAllDetailed();
+            Assert(pristine.IsComplete && pristine.IsVerifiedNoOp && pristine.InitialJournalStatus == JournalReadStatus.Missing,
+                "Pristine install with no journal or backup must remain a verified no-op.");
+
+            // 2. Apply manual fan (writes both journal.json and journal.json.bak), then delete primary journal.json (T05).
+            Assert(exec.SetOemFanManualRpm(2600, ctx, 55, 45).Succeeded, "Manual fan apply must succeed.");
+            Assert(File.Exists(jPath) && File.Exists(jPath + ".bak"), "Both primary and backup journal must exist.");
+            File.Delete(jPath);
+
+            // Reopen fresh instance and inspect/restore: MUST NOT report Missing or IsVerifiedNoOp!
+            var journalAfter = new RecoveryJournal(jPath);
+            JournalReadResult readAfter = journalAfter.ReadDetailed();
+            Assert(readAfter.Status == JournalReadStatus.MissingPrimaryWithBackup && !readAfter.IsReadable,
+                $"Expected MissingPrimaryWithBackup, got {readAfter.Status}.");
+
+            var execAfter = new SafeExecutor(new SafeCore(), journalAfter, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), sys, oem);
+            RestoreSummary summary = execAfter.RestoreAllDetailed();
+            Assert(!summary.IsComplete && !summary.IsVerifiedNoOp,
+                "T05: Missing primary with pending backup MUST return incomplete (never verified no-op).");
+            Assert(oem.CurrentFanMode == "Auto",
+                "T05: Live Manual fan must still be reverted to Auto during unreadable/missing-primary recovery.");
+            Assert(File.Exists(jPath + ".bak"), "Companion backup must remain preserved for inspection.");
+
+            // 3. Clean backup after clean completion (primary missing) -> genuine clean no-op.
+            var cleanJournal = new RecoveryJournal(Path.Combine(dir, "clean.json"));
+            Assert(cleanJournal.TrySave(new RecoveryJournalData { PendingScheme = true }, out _), "Save clean test.");
+            Assert(cleanJournal.TryClear(out _), "Clear clean test.");
+            File.Delete(Path.Combine(dir, "clean.json"));
+            Assert(cleanJournal.ReadDetailed().Status == JournalReadStatus.Missing,
+                "Missing primary with CompletedClean backup must cleanly report Missing.");
+
+            // 4. Access denied on primary -> IoError, never Missing.
+            var faulty = new FaultyJournalFileOps { FailReadAccessDenied = true };
+            var deniedJournal = new RecoveryJournal(Path.Combine(dir, "denied.json"), faulty);
+            Assert(deniedJournal.ReadDetailed().Status == JournalReadStatus.IoError,
+                "Access denied reading journal must return IoError, never Missing.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestWave1F04UnconfirmedOemWriteAndRequiredBaseline()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var sys = new MockSystemInfoReader();
+            var oem = new MockRazerOemControlBackend { BatteryChargeLimitPercent = 100 };
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), sys, oem);
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true, FirmwareTempsFresh = true };
+
+            // T03: Unreadable baseline MUST block discretionary OEM writes with zero writes sent!
+            oem.FailBaselineRead = true;
+            Assert(!exec.SetOemBatteryChargeLimit(80, ctx).Succeeded && oem.WriteCount == 0,
+                "T03: Battery Care write must be refused when original baseline cannot be read.");
+            Assert(!exec.SetOemKeyboardBrightness(40, ctx).Succeeded && oem.WriteCount == 0,
+                "T03: Keyboard brightness write must be refused when original baseline cannot be read.");
+            Assert(!exec.SetOemLidLogoPower(false, ctx).Succeeded && oem.WriteCount == 0,
+                "T03: Lid logo write must be refused when original baseline cannot be read.");
+            Assert(!exec.SetOemPerfPreset(RazerSafePerfPreset.Silent, ctx).Succeeded && oem.WriteCount == 0,
+                "T03: OEM preset write must be refused when original baseline cannot be read.");
+            Assert(!exec.SetOemFanManualRpm(2400, ctx, 55, 45).Succeeded && oem.WriteCount == 0,
+                "T03: Manual fan write must be refused when original baseline cannot be read.");
+            Assert(!journal.ReadDetailed().Data.HasAnyUnresolvedObligation, "Refused baseline reads must leave journal clean.");
+
+            // T02: Unconfirmed write (bytes mutated firmware 100% -> 80%, then read-back timed out) MUST keep PendingBatteryLimit!
+            oem.FailBaselineRead = false;
+            var unconfirmedOem = new UnconfirmedBatteryCareOemBackend { BatteryChargeLimitPercent = 100 };
+            var execUnconf = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), sys, unconfirmedOem);
+
+            OperationResult unconfRes = execUnconf.SetOemBatteryChargeLimit(80, ctx);
+            Assert(!unconfRes.Succeeded, "Unconfirmed write must return failure.");
+            Assert(unconfirmedOem.BatteryChargeLimitPercent == 80, "Simulated firmware mutated to 80%.");
+            RecoveryJournalData jd = journal.ReadDetailed().Data;
+            Assert(jd.PendingBatteryLimit && jd.OriginalBatteryChargeLimitPercent == 100,
+                "T02: Unconfirmed OEM write MUST preserve PendingBatteryLimit and OriginalBatteryChargeLimitPercent=100.");
+
+            unconfirmedOem.SimulateUnconfirmedNext = false;
+            RestoreSummary restored = execUnconf.RestoreAllDetailed();
+            Assert(restored.IsComplete && !restored.IsVerifiedNoOp && unconfirmedOem.BatteryChargeLimitPercent == 100,
+                "T02: Restore after unconfirmed Battery Care write must actively revert firmware 80% -> 100%.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private sealed class UnconfirmedBatteryCareOemBackend : IRazerOemControlBackend
+    {
+        public bool IsVerifiedBlade16Available => true;
+        public bool SimulateUnconfirmedNext { get; set; } = true;
+        public int BatteryChargeLimitPercent { get; set; } = 100;
+        public bool TrySetFanAuto(RazerSafePerfPreset perfPreset, out string error) { error = string.Empty; return true; }
+        public bool TrySetFanManualRpm(int rpm, out string error) { error = string.Empty; return true; }
+        public bool TrySetBatteryChargeLimit(int percent, out string error)
+        {
+            BatteryChargeLimitPercent = percent;
+            if (SimulateUnconfirmedNext)
+            {
+                error = "0x0712 written but 0x0792 read-back timed out.";
+                return false;
+            }
+            error = string.Empty;
+            return true;
+        }
+        public bool TrySetKeyboardBrightness(int percent, out string error) { error = string.Empty; return true; }
+        public bool TrySetLidLogoPower(bool enabled, out string error) { error = string.Empty; return true; }
+        public bool TryReadBatteryChargeLimit(out int percent) { percent = BatteryChargeLimitPercent; return true; }
+        public bool TryReadKeyboardBrightness(out int percent) { percent = 50; return true; }
+        public bool TryReadLidLogoPower(out bool enabled) { enabled = true; return true; }
+        public bool TryReadPerfAndFanMode(out string? perfMode, out string? fanMode) { perfMode = "Balanced"; fanMode = "Auto"; return true; }
+        public bool TryReadDualZonePerfAndFanMode(out RazerDualZoneFanModeState? state)
+        {
+            state = new RazerDualZoneFanModeState("Balanced", "Auto", "Balanced", "Auto");
+            return true;
+        }
+    }
+
+    private static void TestWave1F05CleanJournalClearsStaleDeviceIdentity()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var sys = new MockSystemInfoReader();
+            var power = new MockPowerBackend();
+            var exec = new SafeExecutor(new SafeCore(), journal, power, new MockDisplayBackend(), new MockGpuPreferenceStore(), sys);
+            var ctx = ValidLevel1Ctx();
+
+            // 1. Apply and restore cleanly on OS build 26300.
+            Assert(exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Portable), PowerControlStrategy.DuplicatedScheme, ctx, alsoApplyPreferredRefreshRate: false).Succeeded,
+                "Initial apply must succeed.");
+            RestoreSummary r1 = exec.RestoreAllDetailed();
+            Assert(r1.IsComplete, "First restore must complete.");
+            RecoveryJournalData cleanData = journal.ReadDetailed().Data;
+            Assert(cleanData.CompletedClean && cleanData.DeviceIdentityKey is null && cleanData.HardwareFingerprint is null,
+                "T06: Clean journal finalization must clear stale DeviceIdentityKey and HardwareFingerprint.");
+
+            // 2. Simulate Windows Update / BIOS update (OS build 26300 -> 26400, BIOS 2.02 -> 2.05).
+            sys.Fingerprint = sys.Fingerprint with { OsBuild = 26400, BiosVersion = "2.05" };
+
+            // 3. Apply and restore on updated OS/BIOS -> must capture new identity and restore cleanly without mismatch!
+            Assert(exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Portable), PowerControlStrategy.DuplicatedScheme, ctx, alsoApplyPreferredRefreshRate: false).Succeeded,
+                "Apply after OS/BIOS update must succeed.");
+            RestoreSummary r2 = exec.RestoreAllDetailed();
+            Assert(r2.IsComplete && r2.Resources.All(res => res.Outcome != RestoreResourceOutcome.Deferred),
+                "T06: Restore after OS/BIOS update must succeed without stale DeviceIdentityKey mismatch.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestWave1F09StrictGpuD0GateAndMinimizedStartup()
+    {
+        // D0 (1) -> confirmed awake
+        var (sD0, d0Ok) = GpuActivityClassifier.MapWin32DevicePowerState(1, displayRequired: false);
+        Assert(sD0 == GpuPowerState.AwakeD0Idle && d0Ok, "D0 without display must map to AwakeD0Idle + confirmed D0.");
+
+        var (sD0Disp, d0DispOk) = GpuActivityClassifier.MapWin32DevicePowerState(1, displayRequired: true);
+        Assert(sD0Disp == GpuPowerState.DisplayRequired && d0DispOk, "D0 with display must map to DisplayRequired + confirmed D0.");
+
+        // D1 (2), D2 (3), D3 (4) -> sleeping, NOT confirmed D0!
+        foreach (int sleepState in new[] { 2, 3, 4 })
+        {
+            var (st, isD0) = GpuActivityClassifier.MapWin32DevicePowerState(sleepState, displayRequired: true);
+            Assert(st == GpuPowerState.SleepingD3 && !isD0,
+                $"DEVICE_POWER_STATE {sleepState} (D{sleepState - 1}) must map to SleepingD3 with ConfirmedHardwareD0=false.");
+        }
+
+        // Unspecified (0) / Invalid (5) -> Unknown, NOT confirmed D0!
+        var (sUnk, unkD0) = GpuActivityClassifier.MapWin32DevicePowerState(0, displayRequired: true);
+        Assert(sUnk == GpuPowerState.Unknown && !unkD0, "Unknown power state must NEVER confirm D0.");
+
+        // Verify App.xaml.cs passes startMinimized to AppController and Win32GpuMonitor gates polling on confirmedHardwareD0.
+        string root = FindRepoRoot();
+        string appCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.App", "App.xaml.cs"));
+        string ctrlCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.App", "AppController.cs"));
+        string gpuCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Windows", "Win32GpuMonitor.cs"));
+        Assert(appCs.Contains("new AppController(startMinimized: startMinimized)", StringComparison.Ordinal),
+            "App.xaml.cs must pass startMinimized into AppController constructor.");
+        Assert(ctrlCs.Contains("startMinimized\r\n            ? TelemetryPollScope.BackgroundMinimal", StringComparison.Ordinal) ||
+               ctrlCs.Contains("startMinimized\n            ? TelemetryPollScope.BackgroundMinimal", StringComparison.Ordinal),
+            "AppController constructor must use BackgroundMinimal scope when started with --minimized.");
+        Assert(gpuCs.Contains("if (confirmedHardwareD0)", StringComparison.Ordinal) &&
+               !gpuCs.Contains("return displayRequired ? GpuPowerState.DisplayRequired : GpuPowerState.Unknown;", StringComparison.Ordinal),
+            "Win32GpuMonitor must only poll live GPU activity when CM_POWER_DATA confirmed D0 and must return Unknown on failed reads.");
+    }
+
+    private static void TestWave1F10StaleChargerAndImmediateSafetyDowngrade()
+    {
+        DateTimeOffset t0 = new(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        BatterySnapshot acBattery = new MockBatteryReader().Snapshot with
+        {
+            IsOnAcPower = Measurement<bool>.Ok(true, "Mock", MeasurementQuality.OperatingSystemReported, timestampUtc: t0),
+            SignedRateMw = Measurement<long>.Ok(15000, "Mock", MeasurementQuality.OperatingSystemReported, "mW", timestampUtc: t0),
+        };
+
+        // T08: Hour-old 330W EC reading MUST NOT unlock OemFullPower!
+        ThermalFanSnapshot stale330W = ThermalFanSnapshot.Empty("stale") with
+        {
+            EcChargerWatts = Measurement<int>.Ok(330, "Razer EC", MeasurementQuality.FirmwareReported, "W", timestampUtc: t0.AddHours(-1)),
+            EcChargerKind = "main",
+        };
+        PowerSourceKind staleClassified = AdaptiveGovernor.ClassifyPowerSource(acBattery, UserDeclaredAdapter.Oem330W, false, stale330W, t0, TimeSpan.FromSeconds(45));
+        Assert(staleClassified == PowerSourceKind.ExternalPowerUnknown,
+            $"T08: Hour-old 330W EC reading must be classified as ExternalPowerUnknown, got {staleClassified}.");
+
+        // Fresh 330W EC reading STILL classifies as OemFullPower.
+        ThermalFanSnapshot fresh330W = stale330W with
+        {
+            EcChargerWatts = Measurement<int>.Ok(330, "Razer EC", MeasurementQuality.FirmwareReported, "W", timestampUtc: t0.AddSeconds(-5)),
+        };
+        Assert(AdaptiveGovernor.ClassifyPowerSource(acBattery, UserDeclaredAdapter.AutoUnknown, false, fresh330W, t0, TimeSpan.FromSeconds(45)) == PowerSourceKind.OemFullPower,
+            "Fresh 330W EC reading must classify as OemFullPower.");
+
+        // T10: Active Performance profile must IMMEDIATELY downshift when AC becomes unknown/limited within 30s dwell!
+        var gov = new AdaptiveGovernor();
+        var cfg = new AppConfig
+        {
+            AccessLevel = AccessLevel.Level1WindowsSafe,
+            AdaptiveEnabled = true,
+            AutoPerformanceForGames = true,
+            MinimumProfileDwellSeconds = 30,
+        };
+        gov.MarkApplied(ProfileId.Performance, constraintStep: 0, appliedAtUtc: t0);
+
+        // Only 5 seconds later (< 30s dwell!), charger becomes stale/unknown -> MUST immediately apply Portable!
+        DateTimeOffset t1 = t0.AddSeconds(5);
+        var snapDown = new TelemetrySnapshot(
+            CapturedAtUtc: t1,
+            Battery: acBattery with { IsOnAcPower = Measurement<bool>.Ok(true, "Mock", MeasurementQuality.OperatingSystemReported, timestampUtc: t1) },
+            CpuUtilizationPercent: Measurement<double>.Ok(20, "Mock", MeasurementQuality.OperatingSystemReported, "%", t1),
+            Gpus: Array.Empty<GpuAdapterInfo>(),
+            PrimaryDisplay: null,
+            DetectedPowerSource: PowerSourceKind.ExternalPowerUnknown,
+            SystemSuspended: false,
+            DisplayOff: false,
+            HasActiveHeavyWorkload: false,
+            HasActiveAiWorkload: false,
+            ActiveForegroundProcess: "chrome",
+            DetectedWorkloadHints: Array.Empty<string>(),
+            ThermalOverride: stale330W);
+
+        GovernorDecision downDecision = gov.Evaluate(snapDown, cfg, fingerprintValid: true, hasConflict: false);
+        Assert(downDecision.TargetProfile == ProfileId.Portable && downDecision.ShouldApply,
+            $"T10: Mandatory safety downgrade from Performance to Portable must bypass 30s dwell (Target={downDecision.TargetProfile}, ShouldApply={downDecision.ShouldApply}).");
+    }
+
+    private static void TestWave1F11IdleDrainMonitorCadenceMath()
+    {
+        var gov = new AdaptiveGovernor();
+        var cfg = new AppConfig
+        {
+            AccessLevel = AccessLevel.Level1WindowsSafe,
+            AdaptiveEnabled = true,
+            DrainAverageWindowSeconds = 30,
+            IdlePollIntervalSeconds = 15,
+            DrainConstrainWatts = 8.0,
+            TelemetryStaleSeconds = 30.0,
+        };
+
+        DateTimeOffset t0 = new(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        // T13: Simulate 3 idle polls spaced 15.1 seconds apart (t=0s, 15.1s, 30.2s) with -15W sustained AC discharge!
+        GovernorDecision? last = null;
+        foreach (double offsetSec in new[] { 0.0, 15.1, 30.2 })
+        {
+            DateTimeOffset ts = t0.AddSeconds(offsetSec);
+            BatterySnapshot bat = new MockBatteryReader().Snapshot with
+            {
+                IsOnAcPower = Measurement<bool>.Ok(true, "Mock", MeasurementQuality.OperatingSystemReported, timestampUtc: ts),
+                SignedRateMw = Measurement<long>.Ok(-15000, "Mock", MeasurementQuality.OperatingSystemReported, "mW", timestampUtc: ts),
+                IsCharging = false,
+                IsDischarging = true,
+            };
+            var snap = new TelemetrySnapshot(
+                CapturedAtUtc: ts,
+                Battery: bat,
+                CpuUtilizationPercent: Measurement<double>.Ok(35, "Mock", MeasurementQuality.OperatingSystemReported, "%", ts),
+                Gpus: Array.Empty<GpuAdapterInfo>(),
+                PrimaryDisplay: null,
+                DetectedPowerSource: PowerSourceKind.UsbPdLimited,
+                SystemSuspended: false,
+                DisplayOff: false,
+                HasActiveHeavyWorkload: false,
+                HasActiveAiWorkload: false,
+                ActiveForegroundProcess: null,
+                DetectedWorkloadHints: Array.Empty<string>());
+            last = gov.Evaluate(snap, cfg, fingerprintValid: true, hasConflict: false);
+        }
+
+        Assert(last is not null && last.DrainConstraintStep >= 1 && last.State == GovernorState.PowerConstrained && last.ShouldApply,
+            $"T13: Sustained -15W AC discharge at 15.1s idle spacing MUST trigger drain constraint (Step={last?.DrainConstraintStep}, State={last?.State}).");
+    }
+
+    private static void TestWave1F13ConfigBackupStripsWriteConsent()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string cfgPath = Path.Combine(dir, "config.json");
+            var store = new ConfigStore(cfgPath);
+
+            // Save a config with ALL write permissions enabled + custom UI preference -> populates .bak on second save.
+            var privileged = new AppConfig
+            {
+                AccessLevel = AccessLevel.Level1WindowsSafe,
+                AdaptiveEnabled = true,
+                ManualPinnedProfile = ProfileId.Balanced,
+                AllowAuditedOemHidControls = true,
+                AllowRegistryGpuPreferences = true,
+                AutoSwitchRefreshRate = true,
+                UseWindowsAccentColor = false,
+            };
+            store.Save(privileged);
+            // User revokes permissions on second save (previous enabled state is now in .bak!).
+            var revoked = new AppConfig
+            {
+                AccessLevel = AccessLevel.Level0Monitoring,
+                AdaptiveEnabled = false,
+                AllowAuditedOemHidControls = false,
+                UseWindowsAccentColor = false,
+            };
+            store.Save(revoked);
+
+            // Corrupt primary config.json -> Load() falls back to .bak!
+            File.WriteAllText(cfgPath, "{ corrupt json");
+            var (loaded, warning) = store.Load();
+            Assert(warning is not null, "Corrupt config must produce a warning.");
+            Assert(loaded.AccessLevel == AccessLevel.Level0Monitoring &&
+                   !loaded.AdaptiveEnabled &&
+                   loaded.ManualPinnedProfile is null &&
+                   !loaded.AllowAuditedOemHidControls &&
+                   !loaded.AllowRegistryGpuPreferences &&
+                   !loaded.AutoSwitchRefreshRate,
+                "T14: Backup config recovery MUST strip all write-consent permissions back to Level 0.");
+            Assert(!loaded.UseWindowsAccentColor, "Non-write UI preference from backup may still be preserved.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestWave1F14SetOemFanAutoPresetEnforcesSafeCore()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var oem = new MockRazerOemControlBackend();
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader(), oem);
+
+            // T15a: Level 0 context + arbitrary Performance preset -> MUST reject with zero writes!
+            var lvl0 = ValidLevel1Ctx(PowerSourceKind.OemFullPower) with
+            {
+                ConfiguredAccessLevel = AccessLevel.Level0Monitoring,
+                AllowAuditedOemHidControls = false,
+                VerifiedRazerBlade16Hid = true,
+            };
+            OperationResult r1 = exec.SetOemFanAuto(lvl0, RazerSafePerfPreset.Performance);
+            Assert(!r1.Succeeded && r1.WasRejectedBySafeCore && oem.WriteCount == 0,
+                "T15: SetOemFanAuto(Performance) MUST be rejected under Level 0 / opt-out.");
+
+            // T15b: Level 1 + opt-in + Battery + Performance preset -> MUST reject with zero writes!
+            var battCtx = ValidLevel1Ctx(PowerSourceKind.Battery) with
+            {
+                AllowAuditedOemHidControls = true,
+                VerifiedRazerBlade16Hid = true,
+            };
+            OperationResult r2 = exec.SetOemFanAuto(battCtx, RazerSafePerfPreset.Performance);
+            Assert(!r2.Succeeded && r2.WasRejectedBySafeCore && oem.WriteCount == 0,
+                "T15: SetOemFanAuto(Performance) MUST be rejected on Battery power.");
+
+            // Emergency Auto WITHOUT an arbitrary preset still works when a fan safety obligation exists!
+            var lvl1 = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true, FirmwareTempsFresh = true };
+            Assert(exec.SetOemFanManualRpm(2400, lvl1, 55, 45).Succeeded, "Manual apply should succeed.");
+            OperationResult rEmergency = exec.SetOemFanAuto(lvl0, perfPreset: null);
+            Assert(rEmergency.Succeeded && oem.CurrentFanMode == "Auto" && oem.CurrentPerfPreset == RazerSafePerfPreset.Balanced,
+                "Safety-restoring SetOemFanAuto(null) must still recover an active manual fan obligation back to Balanced Auto.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestWave1F15GpuPrefCaseInsensitivityAndTriStateRead()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            string jPath = Path.Combine(dir, "journal.json");
+            var journal = new RecoveryJournal(jPath);
+            var gpuPrefs = new MockGpuPreferenceStore();
+            gpuPrefs.RawEntries[@"C:\Apps\Tool.exe"] = "GpuPreference=2;AutoHDREnable=1;";
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), gpuPrefs, new MockSystemInfoReader());
+            var ctx = ValidLevel1Ctx() with { AllowRegistryGpuPreferences = true };
+
+            // First write with PascalCase path.
+            Assert(exec.SetGpuPreference(@"C:\Apps\Tool.exe", GpuPreferenceMode.PowerSavingIntegrated, ctx).Succeeded,
+                "First GPU preference apply must succeed.");
+
+            // Reload journal fresh from disk (JSON deserialization!), then write again with lowercase path (T07).
+            var journal2 = new RecoveryJournal(jPath);
+            var exec2 = new SafeExecutor(new SafeCore(), journal2, new MockPowerBackend(), new MockDisplayBackend(), gpuPrefs, new MockSystemInfoReader());
+            Assert(exec2.SetGpuPreference(@"c:\apps\tool.exe", GpuPreferenceMode.LetWindowsDecide, ctx).Succeeded,
+                "Second mixed-case GPU preference apply must succeed.");
+
+            RecoveryJournalData loaded = journal2.ReadDetailed().Data;
+            Assert(loaded.OriginalGpuPreferenceRawValues.Count == 1 &&
+                   loaded.OriginalGpuPreferenceRawValues.TryGetValue(@"C:\APPS\TOOL.EXE", out string? orig) &&
+                   orig == "GpuPreference=2;AutoHDREnable=1;",
+                $"T07: Deserialized journal must stay case-insensitive and preserve original value (count={loaded.OriginalGpuPreferenceRawValues.Count}).");
+
+            // Restore must revert back to the true original value (GpuPreference=2;AutoHDREnable=1;), NOT the intermediate value!
+            RestoreSummary restored = exec2.RestoreAllDetailed();
+            Assert(restored.IsComplete && gpuPrefs.RawEntries[@"C:\Apps\Tool.exe"] == "GpuPreference=2;AutoHDREnable=1;",
+                "T07: Restore must revert to exact first original HKCU string.");
+
+            // Tri-state registry read error MUST block writing instead of assuming 'missing' (null).
+            gpuPrefs.FailRead = true;
+            OperationResult unreadableRes = exec2.SetGpuPreference(@"C:\Apps\Other.exe", GpuPreferenceMode.PowerSavingIntegrated, ctx);
+            Assert(!unreadableRes.Succeeded && !gpuPrefs.RawEntries.ContainsKey(@"C:\Apps\Other.exe"),
+                "Unreadable HKCU registry must block GPU preference writes.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestWave1F20DiagnosticsExportRedactsLocalAppPaths()
+    {
+        var inv = new SystemInventory(
+            CapturedAtUtc: DateTimeOffset.UtcNow,
+            Fingerprint: new MockSystemInfoReader().Fingerprint,
+            WindowsDisplayVersion: "26H2",
+            OsArchitecture: "X64",
+            BiosReleaseDate: "09/19/2023",
+            CpuTopology: new MockSystemInfoReader().Topology,
+            Gpus: Array.Empty<GpuAdapterInfo>(),
+            CurrentDisplayModes: Array.Empty<DisplayModeInfo>(),
+            AvailablePrimaryRefreshRates: Array.Empty<DisplayModeInfo>(),
+            RazerUsbDevices: Array.Empty<RazerDeviceInfo>(),
+            PowerSchemes: Array.Empty<PowerSchemeInfo>(),
+            ActivePowerSettings: null,
+            Conflicts: Array.Empty<ConflictEntry>(),
+            GpuPreferences: new[]
+            {
+                new GpuPreferenceEntry(@"D:\Clients\Acme\secret.exe", "secret", GpuPreferenceMode.PowerSavingIntegrated, true, false),
+                new GpuPreferenceEntry(@"C:\Program Files\Google\Chrome\Application\chrome.exe", "Google Chrome", GpuPreferenceMode.PowerSavingIntegrated, true, true),
+            },
+            Battery: new MockBatteryReader().Snapshot,
+            IsElevatedProcess: false);
+
+        string exported = DiagnosticsRedactor.SerializeSafeDiagnosticsExport(
+            version: "1.3.1",
+            accessLevel: AccessLevel.Level0Monitoring,
+            inventory: inv,
+            capabilities: Array.Empty<CapabilityEntry>(),
+            journalStatus: JournalReadStatus.Valid,
+            journalOriginalGpuPreferenceKeys: new[] { @"D:\Clients\Acme\secret.exe" },
+            journalHasPending: false,
+            journalHasFanObligation: false,
+            journalHasRecordedChanges: true,
+            journalOriginalSchemeName: "Balanced",
+            safeCoreAudit: Array.Empty<string>(),
+            recentDecision: null,
+            userName: "alice",
+            machineName: "ALICE-PC");
+
+        Assert(!exported.Contains("Clients", StringComparison.OrdinalIgnoreCase) &&
+               !exported.Contains("Acme", StringComparison.OrdinalIgnoreCase) &&
+               !exported.Contains("secret", StringComparison.OrdinalIgnoreCase) &&
+               !exported.Contains(@"D:\", StringComparison.OrdinalIgnoreCase),
+            $"T17: Exported diagnostics leaked private local app path or name: {exported}");
+        Assert(exported.Contains("[REDACTED_APP#", StringComparison.Ordinal) &&
+               exported.Contains("chrome.exe", StringComparison.OrdinalIgnoreCase),
+            "T17: Export should replace private apps with deterministic hash tokens while preserving allowlisted public apps.");
+    }
+
+    private static void TestWave2F06GuidBasedPlanOwnership()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            Guid foreignGuid = new("99999999-8888-7777-6666-555555555555");
+            var power = new MockPowerBackend
+            {
+                ForeignSameNameSchemeGuid = foreignGuid,
+                ActiveSchemeGuid = foreignGuid,
+            };
+            var exec = new SafeExecutor(new SafeCore(), journal, power, new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader());
+            var ctx = ValidLevel1Ctx();
+
+            // Active scheme happens to be named "Power Tray" but is NOT our persisted GUID ->
+            // MUST record foreignGuid as OriginalActiveSchemeGuid (NOT assume Balanced) and create our own managed GUID!
+            OperationResult apply = exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Portable), PowerControlStrategy.DuplicatedScheme, ctx, alsoApplyPreferredRefreshRate: false, knownManagedSchemeGuid: null);
+            Assert(apply.Succeeded, $"Apply must succeed: {apply.Message}");
+            RecoveryJournalData jd = journal.ReadDetailed().Data;
+            Assert(jd.OriginalActiveSchemeGuid == foreignGuid,
+                $"F06: Foreign plan named 'Power Tray' must be preserved as original ({jd.OriginalActiveSchemeGuid} != {foreignGuid}).");
+            Assert(jd.ManagedSchemeGuid == power.ManagedSchemeGuid && jd.ManagedSchemeGuid != foreignGuid,
+                "F06: Must create and track Power Tray's own distinct managed GUID.");
+
+            RestoreSummary restored = exec.RestoreAllDetailed();
+            Assert(restored.IsComplete && power.ActiveSchemeGuid == foreignGuid,
+                "F06: Restore must reactivate the user's exact original foreign scheme GUID.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestWave2F07OverlayFullBaselineAndPartialWrite()
+    {
+        // Unknown OEM overlay GUID must be rejected by PowerOverlayCodec (never coerced to Balanced).
+        Guid unknownOemGuid = new("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        Assert(!PowerOverlayCodec.TryFromGuid(unknownOemGuid, out _), "Unknown overlay GUID must be rejected.");
+        Assert(PowerOverlayCodec.TryFromGuid(WindowsPowerGuids.PowerModeOverlayBestEfficiency, out var eff) && eff == WindowsPowerModeOverlay.BestPowerEfficiency,
+            "Documented BestPowerEfficiency GUID must parse.");
+
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var power = new MockPowerBackend { FailReadDcOverlay = true };
+            var exec = new SafeExecutor(new SafeCore(), journal, power, new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader());
+            var ctx = ValidLevel1Ctx();
+
+            // T04a: Half-baseline (AC readable, DC unreadable) MUST abort with zero writes!
+            OperationResult halfRes = exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Portable), PowerControlStrategy.BalancedWithOverlay, ctx, alsoApplyPreferredRefreshRate: false);
+            Assert(!halfRes.Succeeded && power.WriteCount == 0,
+                "T04: Overlay apply MUST refuse when only half of the AC/DC baseline can be read.");
+
+            // T04b: Partial overlay write (AC changed, DC failed) while rollback also fails -> MUST retain PendingOverlay!
+            power.FailReadDcOverlay = false;
+            power.AcOverlay = WindowsPowerModeOverlay.Balanced;
+            power.DcOverlay = WindowsPowerModeOverlay.Balanced;
+            power.SimulatePartialOverlayFailure = true;
+            OperationResult partialRes = exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Portable), PowerControlStrategy.BalancedWithOverlay, ctx, alsoApplyPreferredRefreshRate: false);
+            Assert(!partialRes.Succeeded && !partialRes.RolledBack, "Partial overlay write with failed rollback must report RolledBack=false.");
+            RecoveryJournalData jd = journal.ReadDetailed().Data;
+            Assert(jd.PendingOverlay && jd.OriginalAcOverlay == WindowsPowerModeOverlay.Balanced && jd.OriginalDcOverlay == WindowsPowerModeOverlay.Balanced,
+                "T04: Partial overlay failure must preserve PendingOverlay and full AC/DC original baseline.");
+
+            // Subsequent restore recovers cleanly once writes succeed.
+            power.SimulatePartialOverlayFailure = false;
+            RestoreSummary restored = exec.RestoreAllDetailed();
+            Assert(restored.IsComplete && power.AcOverlay == WindowsPowerModeOverlay.Balanced && power.DcOverlay == WindowsPowerModeOverlay.Balanced,
+                "T04: Restore after partial overlay write must revert AC/DC back to originals.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestWave2F08VerifiedWindowsRestoresAndDisplayIdentity()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var power = new MockPowerBackend();
+            var display = new MockDisplayBackend { DeviceName = @"\\.\DISPLAY1", Width = 2560, Height = 1600, CurrentHz = 240 };
+            var gpuPrefs = new MockGpuPreferenceStore();
+            gpuPrefs.RawEntries[@"C:\Apps\Browser.exe"] = "GpuPreference=2;";
+            var exec = new SafeExecutor(new SafeCore(), journal, power, display, gpuPrefs, new MockSystemInfoReader());
+            var ctx = ValidLevel1Ctx() with { AllowRegistryGpuPreferences = true, AutoSwitchRefreshRate = true };
+
+            Assert(exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Portable), PowerControlStrategy.DuplicatedScheme, ctx, alsoApplyPreferredRefreshRate: true).Succeeded, "Apply scheme + 60Hz.");
+            Assert(exec.SetGpuPreference(@"C:\Apps\Browser.exe", GpuPreferenceMode.PowerSavingIntegrated, ctx).Succeeded, "Apply GPU pref.");
+
+            // T16: Silent no-op restores (setter returns true without actually changing OS state) MUST fail read-back and keep journal!
+            power.SimulateSilentActivateNoOp = true;
+            display.SimulateSilentNoOp = true;
+            gpuPrefs.SimulateSilentRawWriteNoOp = true;
+            RestoreSummary silentFail = exec.RestoreAllDetailed();
+            Assert(!silentFail.IsComplete && silentFail.PendingCount == 3,
+                $"T16: Silent no-op Windows restores must fail verification and keep all 3 items pending (pending={silentFail.PendingCount}).");
+
+            // Dock switch: primary display changed to external 4K 60Hz monitor -> MUST defer refresh restore instead of falsely matching 60Hz!
+            power.SimulateSilentActivateNoOp = false;
+            display.SimulateSilentNoOp = false;
+            gpuPrefs.SimulateSilentRawWriteNoOp = false;
+            display.DeviceName = @"\\.\DISPLAY2";
+            display.Width = 3840;
+            display.Height = 2160;
+            display.CurrentHz = 60;
+            RestoreSummary dockedRestore = exec.RestoreAllDetailed();
+            Assert(!dockedRestore.IsComplete &&
+                   dockedRestore.Resources.Any(r => r.ResourceId == "RestoreRefreshRate" && r.Outcome == RestoreResourceOutcome.Deferred),
+                "F08: Docked external display must defer laptop refresh-rate restore instead of matching/mutating wrong monitor.");
+
+            // Undock back to original internal panel -> completes cleanly and verifies 240 Hz!
+            display.DeviceName = @"\\.\DISPLAY1";
+            display.Width = 2560;
+            display.Height = 1600;
+            display.CurrentHz = 60;
+            RestoreSummary finalRestore = exec.RestoreAllDetailed();
+            Assert(finalRestore.IsComplete && display.CurrentHz == 240,
+                "F08: Returning to original display must restore 240 Hz and complete cleanly.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestWave2F12CliAndInstallerCoordination()
+    {
+        string root = FindRepoRoot();
+        string cliCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Cli", "Program.cs"));
+        string iss = File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss"));
+
+        Assert(cliCs.Contains("config.ManualPinnedProfile = null;", StringComparison.Ordinal) &&
+               cliCs.Contains("config.AccessLevel = AccessLevel.Level0Monitoring;", StringComparison.Ordinal) &&
+               cliCs.Contains("--stop-tray", StringComparison.Ordinal) &&
+               cliCs.Contains("TryWaitForRunningTrayExit", StringComparison.Ordinal),
+            "T09/F12: CLI must clear ManualPinnedProfile on adaptive enable, pause Level 1 on restore, and support --stop-tray.");
+        Assert(iss.Contains("AppMutex=Local\\PowerTray.SingleInstance.{username}", StringComparison.Ordinal) &&
+               iss.Contains("restore --stop-tray --timeout-seconds 25", StringComparison.Ordinal),
+            "F12: Inno installer must declare AppMutex and pass --stop-tray before running CLI restore.");
+    }
+
+    private static void TestWave2F16PartialApplyAndStrategyDrift()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var power = new MockPowerBackend();
+            var display = new MockDisplayBackend { FailSet = true, CurrentHz = 240 };
+            var exec = new SafeExecutor(new SafeCore(), journal, power, display, new MockGpuPreferenceStore(), new MockSystemInfoReader());
+            var ctx = ValidLevel1Ctx() with { AutoSwitchRefreshRate = true };
+
+            // T11: Scheme succeeds, requested 60Hz display switch fails -> MUST report WasVerifiedByReadBack=false!
+            OperationResult partial = exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Portable), PowerControlStrategy.DuplicatedScheme, ctx, alsoApplyPreferredRefreshRate: true);
+            Assert(partial.Succeeded && !partial.WasVerifiedByReadBack,
+                "T11: Partial profile apply (failed refresh switch) MUST NOT report WasVerifiedByReadBack=true.");
+
+            // Strategy change in AdaptiveGovernor forces immediate re-apply!
+            var gov = new AdaptiveGovernor();
+            DateTimeOffset t0 = new(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+            var cfg = new AppConfig
+            {
+                AccessLevel = AccessLevel.Level1WindowsSafe,
+                AdaptiveEnabled = true,
+                PowerStrategy = PowerControlStrategy.DuplicatedScheme,
+                MinimumProfileDwellSeconds = 30,
+            };
+            gov.MarkApplied(ProfileId.Portable, 0, t0, PowerControlStrategy.DuplicatedScheme);
+            cfg.PowerStrategy = PowerControlStrategy.BalancedWithOverlay;
+            TelemetrySnapshot snap = MakeSnapshot(t0.AddSeconds(5), onAc: true, rateMw: 10000);
+            GovernorDecision dec = gov.Evaluate(snap, cfg, fingerprintValid: true, hasConflict: false);
+            Assert(dec.ShouldApply, "F16: Changing PowerStrategy must trigger re-apply in AdaptiveGovernor.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestWave2F17UncleanCrashAndCancelShutdownSafety()
+    {
+        string root = FindRepoRoot();
+        string ctrlCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.App", "AppController.cs"));
+        string appCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.App", "App.xaml.cs"));
+
+        Assert(ctrlCs.Contains("CachedCrashGuard.ConsecutiveUncleanExits > 0", StringComparison.Ordinal),
+            "F17: Startup recovery must reconcile committed routine changes after an unclean crash even without an abandoned journal mutex.");
+        Assert(ctrlCs.Contains("_shutdownCancelled", StringComparison.Ordinal) &&
+               !appCs.Contains("if (!timedOut)\r\n                            {\r\n                                ctrl.CancelShutdown();", StringComparison.Ordinal) &&
+               !appCs.Contains("if (!timedOut)\n                            {\n                                ctrl.CancelShutdown();", StringComparison.Ordinal),
+            "F17: Interactive Cancel after 8s timeout must call CancelShutdown() and prevent late Shutdown() task from disposing _host.");
+    }
+
+    private static void TestWave2F18BatteryUnitAndMultiPackGuards()
+    {
+        string root = FindRepoRoot();
+        string batCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Windows", "Win32BatteryReader.cs"));
+        Assert(batCs.Contains("bool unitsVerifiedNonRelative = false;", StringComparison.Ordinal) &&
+               batCs.Contains("if (status.Rate != BatteryUnknownRate && unitsVerifiedNonRelative)", StringComparison.Ordinal) &&
+               batCs.Contains("SetupDiEnumDeviceInterfaces(devInfo, IntPtr.Zero, ref guid, 1, ref secondIface)", StringComparison.Ordinal),
+            "F18: Win32BatteryReader must require verified non-relative units before emitting mW/mWh and avoid mixing single-pack IOCTL on multi-battery systems.");
+    }
+
+    private static void TestWave2F19WorkloadActivityPrecision()
+    {
+        var externalDisplayIdleGpu = new[]
+        {
+            new GpuAdapterInfo("NVIDIA RTX 4080 Laptop GPU", "560", "NVIDIA", "PCI\\VEN_10DE", true, false,
+                GpuPowerState.DisplayRequired, HasAttachedDisplay: true, AttachedDisplays: new[] { @"\\.\DISPLAY2" },
+                UtilizationPercent: 0.0, DedicatedVramUsedMb: 120.0),
+        };
+
+        // 2 idle ollama processes + external monitor at 0% GPU util -> MUST NOT trigger active AI!
+        var (hintsIdle, aiIdle, heavyIdle) = WorkloadActivityClassifier.Evaluate(
+            new[] { "ollama", "ollama", "blender" },
+            foregroundProcessName: "chrome",
+            externalDisplayIdleGpu);
+        Assert(!aiIdle && !heavyIdle,
+            "F19: Idle 2-process Ollama or background Blender on a 0% DisplayRequired external monitor must NOT trigger active AI/Heavy.");
+
+        // Active GPU compute (AwakeD0Active) + ollama_llama_server -> MUST trigger active AI!
+        var activeComputeGpu = new[]
+        {
+            new GpuAdapterInfo("NVIDIA RTX 4080 Laptop GPU", "560", "NVIDIA", "PCI\\VEN_10DE", true, false,
+                GpuPowerState.AwakeD0Active, HasAttachedDisplay: false, AttachedDisplays: Array.Empty<string>(),
+                UtilizationPercent: 68.0, DedicatedVramUsedMb: 6400.0),
+        };
+        var (_, aiActive, _) = WorkloadActivityClassifier.Evaluate(
+            new[] { "ollama_llama_server" },
+            foregroundProcessName: "chrome",
+            activeComputeGpu);
+        Assert(aiActive, "F19: Confirmed active dGPU compute with inference runner must trigger active AI.");
+    }
+
+    private static void TestWave3F02WatchdogIsolationHandleRecoveryAndDisclosure()
+    {
+        // Behavioral proof: EmergencyRevertFanToAuto succeeds immediately on dedicated _fanEmergencyLock
+        // even while another thread is blocked inside a routine transaction on _txLock!
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var oem = new MockRazerOemControlBackend { CurrentFanMode = "Manual" };
+            var entered = new ManualResetEventSlim(false);
+            var release = new ManualResetEventSlim(false);
+            var slowDisplay = new BlockingDisplayBackend(entered, release);
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), slowDisplay, new MockGpuPreferenceStore(), new MockSystemInfoReader(), oem);
+            var ctx = ValidLevel1Ctx() with { AutoSwitchRefreshRate = true };
+
+            var bgTx = Task.Factory.StartNew(
+                () => exec.SetRefreshRate(60, ctx),
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
+
+            Assert(entered.Wait(TimeSpan.FromSeconds(3)), "Routine refresh transaction should hold _txLock.");
+            try
+            {
+                // Emergency Auto MUST NOT block behind _txLock!
+                var emergencyTask = Task.Run(() => exec.EmergencyRevertFanToAuto("Watchdog priority revert test"));
+                Assert(emergencyTask.Wait(TimeSpan.FromSeconds(2)),
+                    "F02: EmergencyRevertFanToAuto MUST NOT stall behind routine transactions holding _txLock.");
+                OperationResult emRes = emergencyTask.Result;
+                Assert(emRes.Succeeded && oem.CurrentFanMode == "Auto",
+                    $"F02: Emergency Auto must succeed while routine tx holds _txLock (ok={emRes.Succeeded}, mode={oem.CurrentFanMode}).");
+            }
+            finally
+            {
+                release.Set();
+                bgTx.Wait(TimeSpan.FromSeconds(3));
+            }
+        }
+        finally { Directory.Delete(dir, true); }
+
+        // Source-level architecture invariants for F02 & modular splits.
+        string root = FindRepoRoot();
+        string tfCore = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Windows", "Win32ThermalFanReader.cs"));
+        string tfOem = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Windows", "Win32ThermalFanReader.OemControls.cs"));
+        string host = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Windows", "WindowsPlatformHost.cs"));
+        Assert(tfCore.Contains("!RazerEcProtocol.IsCoolingWrite(command)", StringComparison.Ordinal) &&
+               tfOem.Contains("RazerBlade16FanTransaction.SetFanManualRpm", StringComparison.Ordinal) &&
+               host.Contains("GpuPreferences, SystemInfo, ThermalFans)", StringComparison.Ordinal),
+               "The production adapter must use the cooling-only transport and verified transaction.");
+        foreach (ushort value in Enumerable.Range(0, 65536).Select(i => (ushort)i))
+            Assert(RazerEcProtocol.IsCoolingWrite((RazerAuditedWriteCommand)value) == (value is 0x0d01 or 0x0d02),
+                "No other operation is permitted on the live HID transport.");
+        var old = System.Text.Json.JsonSerializer.Deserialize<AppConfig>(
+            """{"enableReadOnlyEcSensors":true,"allowAuditedOemHidControls":true}""", JsonDefaults.Options)!;
+        Assert(old.EnableReadOnlyEcSensors && !old.AllowAuditedOemHidControls, "Legacy write consent must not enable fan control.");
+        var cooling = new AppConfig { EnableReadOnlyEcSensors = true, AllowAuditedOemHidControls = true };
+        string saved = System.Text.Json.JsonSerializer.Serialize(cooling.SanitizeAndValidate(), JsonDefaults.Options);
+        var reloaded = System.Text.Json.JsonSerializer.Deserialize<AppConfig>(saved, JsonDefaults.Options)!;
+        Assert(reloaded.AllowAuditedOemHidControls, "Explicit cooling opt-in must persist.");
+        reloaded.EnableReadOnlyEcSensors = false;
+        Assert(!reloaded.SanitizeAndValidate().AllowAuditedOemHidControls, "No fan permission without EC telemetry.");
+        Assert(File.Exists(Path.Combine(root, "src", "PowerTray.Safety", "SafeExecutor.OemControls.cs")) &&
+               File.Exists(Path.Combine(root, "src", "PowerTray.Safety", "SafeExecutor.Restore.cs")),
+            "Wave 3 modularity: SafeExecutor must be split cleanly into core, OemControls, and Restore partials.");
+    }
+
+    private sealed class BlockingDisplayBackend : IDisplayBackend
+    {
+        private readonly ManualResetEventSlim _entered;
+        private readonly ManualResetEventSlim _release;
+        private int _hz = 240;
+        public BlockingDisplayBackend(ManualResetEventSlim entered, ManualResetEventSlim release)
+        {
+            _entered = entered;
+            _release = release;
+        }
+        public IReadOnlyList<DisplayModeInfo> GetCurrentModes() => new[] { GetPrimaryCurrentMode()! };
+        public IReadOnlyList<DisplayModeInfo> GetPrimaryAvailableModes() => new[]
+        {
+            new DisplayModeInfo(@"\\.\DISPLAY1", 2560, 1600, 32, 60, true, _hz == 60),
+            new DisplayModeInfo(@"\\.\DISPLAY1", 2560, 1600, 32, 240, true, _hz == 240),
+        };
+        public DisplayModeInfo? GetPrimaryCurrentMode() => new(@"\\.\DISPLAY1", 2560, 1600, 32, _hz, true, true);
+        public bool TryValidateRefreshRate(int refreshHz, out string error) { error = string.Empty; return true; }
+        public bool TrySetRefreshRate(int refreshHz, out string error)
+        {
+            _entered.Set();
+            _release.Wait();
+            _hz = refreshHz;
+            error = string.Empty;
+            return true;
+        }
     }
 
     private static void AssertThrows<TException>(Action action) where TException : Exception

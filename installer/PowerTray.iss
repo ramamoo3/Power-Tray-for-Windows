@@ -5,7 +5,7 @@
 ; Cancels uninstall cleanly (leaving files, registry, and recovery journal intact) if restore fails.
 
 #ifndef AppVersion
-  #define AppVersion "1.3.1"
+  #define AppVersion "1.4.0"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\dist\publish-x64"
@@ -41,6 +41,7 @@ SolidCompression=yes
 WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
+AppMutex=Local\PowerTray.SingleInstance.{username}
 LicenseFile=..\LICENSE
 
 [Languages]
@@ -106,6 +107,8 @@ var
   ResultCode: Integer;
 begin
   Result := False;
+  { Kept until uninstaller process exit, including the post-restore removal phase. }
+  CreateMutex(ExpandConstant('Local\PowerTray.Removing.{username}'));
   CliPath := ExpandConstant('{app}\PowerTray.Cli.exe');
 
   if not FileExists(CliPath) then
@@ -116,7 +119,7 @@ begin
     exit;
   end;
 
-  if not Exec(CliPath, 'restore --timeout-seconds 25', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  if not Exec(CliPath, 'restore --stop-tray --timeout-seconds 25', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
   begin
     Log('Failed to launch restore CLI, error ' + IntToStr(ResultCode));
     Result := ConfirmAbandonRestore(

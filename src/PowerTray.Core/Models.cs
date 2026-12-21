@@ -53,6 +53,23 @@ public sealed record GpuAdapterInfo(
 /// </summary>
 public static class GpuActivityClassifier
 {
+    /// <summary>
+    /// Maps Win32 CM_POWER_DATA.PD_MostRecentPowerState (DEVICE_POWER_STATE) strictly:
+    /// 1 = D0 (confirmed awake), 2 = D1 / 3 = D2 / 4 = D3 (non-D0 low-power sleep — NEVER triggers live GPU polling) (F09).
+    /// </summary>
+    public static (GpuPowerState State, bool ConfirmedHardwareD0) MapWin32DevicePowerState(
+        int mostRecentPowerState,
+        bool displayRequired)
+    {
+        return mostRecentPowerState switch
+        {
+            1 when displayRequired => (GpuPowerState.DisplayRequired, true),
+            1 => (GpuPowerState.AwakeD0Idle, true),
+            2 or 3 or 4 => (GpuPowerState.SleepingD3, false),
+            _ => (GpuPowerState.Unknown, false),
+        };
+    }
+
     public static GpuPowerState RefineAwakeState(
         GpuPowerState pnpState,
         double? utilizationPercent,
@@ -81,6 +98,138 @@ public static class GpuActivityClassifier
         }
         string total = totalMb.Value >= 1024.0 ? $"{totalMb.Value / 1024.0:F1} GB" : $"{Math.Round(totalMb.Value):F0} MB";
         return $"{used} / {total}";
+    }
+}
+
+/// <summary>
+/// Strict codec for documented Windows power mode overlay GUIDs.
+/// Refuses unknown/OEM custom overlay GUIDs instead of silently coercing them to Balanced (F07).
+/// </summary>
+public static class PowerOverlayCodec
+{
+    public static Guid ToGuid(WindowsPowerModeOverlay overlay) => overlay switch
+    {
+        WindowsPowerModeOverlay.BestPowerEfficiency => WindowsPowerGuids.PowerModeOverlayBestEfficiency,
+        WindowsPowerModeOverlay.BestPerformance => WindowsPowerGuids.PowerModeOverlayBestPerformance,
+        _ => WindowsPowerGuids.PowerModeOverlayBalanced,
+    };
+
+    public static bool TryFromGuid(Guid guid, out WindowsPowerModeOverlay overlay)
+    {
+        if (guid == WindowsPowerGuids.PowerModeOverlayBalanced)
+        {
+            overlay = WindowsPowerModeOverlay.Balanced;
+            return true;
+        }
+
+        if (guid == WindowsPowerGuids.PowerModeOverlayBestEfficiency)
+        {
+            overlay = WindowsPowerModeOverlay.BestPowerEfficiency;
+            return true;
+        }
+
+        if (guid == WindowsPowerGuids.PowerModeOverlayBestPerformance)
+        {
+            overlay = WindowsPowerModeOverlay.BestPerformance;
+            return true;
+        }
+
+        overlay = default;
+        return false;
+    }
+}
+
+/// <summary>
+/// Pure workload activity classifier distinguishing active GPU compute/heavy work from mere process presence
+/// or an external monitor holding the dGPU in DisplayRequired at 0% idle (F19).
+/// </summary>
+public static class WorkloadActivityClassifier
+{
+    private static readonly string[] AiInferenceProcesses = { "ollama_llama_server", "llama-server", "lm studio", "lmstudio" };
+    private static readonly string[] HeavyProcesses = { "blender", "fusion360" };
+
+    public static bool IsDiscreteGpuActivelyComputing(IReadOnlyList<GpuAdapterInfo> gpus)
+    {
+        foreach (GpuAdapterInfo g in gpus)
+        {
+            if (!g.IsDiscrete) continue;
+            if (g.PowerState == GpuPowerState.AwakeD0Active && g.UtilizationPercent is >= 2.0)
+            {
+                return true;
+            }
+            if (g.PowerState == GpuPowerState.DisplayRequired && g.UtilizationPercent is >= 5.0)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static (IReadOnlyList<string> Hints, bool HasActiveAi, bool HasActiveHeavy) Evaluate(
+        IReadOnlyList<string> runningProcessNames,
+        string? foregroundProcessName,
+        IReadOnlyList<GpuAdapterInfo> gpus)
+    {
+        var hints = new List<string>();
+        bool gpuComputing = IsDiscreteGpuActivelyComputing(gpus);
+        bool hasActiveAi = false;
+        bool hasActiveHeavy = false;
+        int ollamaCount = 0;
+        var heavyMatched = new List<string>();
+
+        foreach (string name in runningProcessNames)
+        {
+            if (string.IsNullOrWhiteSpace(name)) continue;
+
+            if (AiInferenceProcesses.Any(a => name.Contains(a, StringComparison.OrdinalIgnoreCase)))
+            {
+                hints.Add(name);
+                if (!gpuComputing && gpus.Any(g => g.IsDiscrete && g.UtilizationPercent is null))
+                    hints.Add("Compute activity unconfirmed (no live counters)");
+                if (gpuComputing)
+                {
+                    hasActiveAi = true;
+                }
+            }
+            else if (name.Equals("ollama", StringComparison.OrdinalIgnoreCase))
+            {
+                ollamaCount++;
+            }
+            else if (HeavyProcesses.Any(h => name.Contains(h, StringComparison.OrdinalIgnoreCase)))
+            {
+                hints.Add(name);
+                heavyMatched.Add(name);
+            }
+        }
+
+        if (ollamaCount >= 2)
+        {
+            if (gpuComputing)
+            {
+                hints.Add("ollama (active GPU runner)");
+                hasActiveAi = true;
+            }
+            else
+            {
+                hints.Add("ollama (background processes, compute activity unconfirmed)");
+            }
+        }
+        else if (ollamaCount == 1)
+        {
+            hints.Add("ollama (idle server ignored unless inference active)");
+        }
+
+        foreach (string heavy in heavyMatched)
+        {
+            // Require active GPU compute — OR foreground presence without treating idle background DisplayRequired as active (F19).
+            if (gpuComputing || string.Equals(foregroundProcessName, heavy, StringComparison.OrdinalIgnoreCase))
+            {
+                hasActiveHeavy = true;
+                break;
+            }
+        }
+
+        return (hints.Distinct(StringComparer.OrdinalIgnoreCase).ToList(), hasActiveAi, hasActiveHeavy);
     }
 }
 
@@ -638,6 +787,13 @@ public sealed record GovernorDecision(
     IReadOnlyList<string> Reasons,
     IReadOnlyList<string> Warnings);
 
+public enum OemWriteOutcome
+{
+    VerifiedApplied,
+    RejectedBeforeWrite,
+    WriteSentUnconfirmed,
+}
+
 public enum JournalReadStatus
 {
     Missing,
@@ -645,6 +801,7 @@ public enum JournalReadStatus
     Corrupt,
     UnsupportedSchema,
     IoError,
+    MissingPrimaryWithBackup,
 }
 
 public enum RestoreResourceOutcome

@@ -32,6 +32,7 @@ public partial class DashboardWindow : Window
     {
         _controller = controller;
         InitializeComponent();
+        BuildCurveEditor();
         SourceInitialized += (_, _) => ThemeManager.ApplyWindowChrome(this, isFlyout: false);
         Loaded += (_, _) =>
         {
@@ -447,8 +448,9 @@ public partial class DashboardWindow : Window
         // Fan Control Card Visibility
         bool verified029F = _controller.IsVerifiedBlade16Hid;
         bool oemReady = verified029F && cfg.AllowAuditedOemHidControls && level1;
-        DashFanControlCard.Visibility = verified029F && cfg.AllowAuditedOemHidControls ? Visibility.Visible : Visibility.Collapsed;
-        DashFanOptInNote.Visibility = verified029F && !cfg.AllowAuditedOemHidControls ? Visibility.Visible : Visibility.Collapsed;
+        bool showControls = oemReady || _controller.HasPendingFanRecovery || _controller.FanStatus.NeedsSupervision;
+        DashFanControlCard.Visibility = showControls ? Visibility.Visible : Visibility.Collapsed;
+        DashFanOptInNote.Visibility = verified029F && !showControls ? Visibility.Visible : Visibility.Collapsed;
         DashFanNonRazerNote.Visibility = !verified029F ? Visibility.Visible : Visibility.Collapsed;
 
         if (DashFanControlCard.Visibility == Visibility.Visible)
@@ -467,7 +469,7 @@ public partial class DashboardWindow : Window
             }
             else if (fanStatus.State is FanControlState.ManualConfirmed or FanControlState.Applying)
             {
-                DashWatchdogBadge.Text = "Watchdog active (≥82°C CPU / ≥78°C GPU)";
+                DashWatchdogBadge.Text = fanStatus.CurveActive ? fanStatus.BadgeText : "Watchdog active (≥82°C CPU / ≥78°C GPU)";
                 DashWatchdogBadge.Foreground = green;
                 DashWatchdogBadgeBorder.Background = (Brush)FindResource("PbSuccessFillBrush");
             }
@@ -479,15 +481,21 @@ public partial class DashboardWindow : Window
             }
             else
             {
-                DashWatchdogBadge.Text = oemReady
-                    ? "OEM Auto (watchdog standby)"
-                    : "Monitoring only (watchdog inactive)";
+                DashWatchdogBadge.Text = th.EcFanMode is { IsAvailable: true, Value: "Auto" }
+                    ? "Razer Auto • watchdog standby" : "Fan mode unconfirmed";
                 DashWatchdogBadge.Foreground = secondary;
                 DashWatchdogBadgeBorder.Background = (Brush)FindResource("PbControlBg");
             }
 
             bool manualAllowed = oemReady && !fanStatus.BlocksManualRequests;
             DashBtnFanAuto.IsEnabled = true;
+            CurveStopButton.IsEnabled = true;
+            _curveAllowed = manualAllowed;
+            StartCurveButton.IsEnabled = _curveAllowed && _curveDraft != null;
+            StartCurveButton.Content = fanStatus.CurveActive ? "Save & update curves" : "Save & start curves";
+            CurveStatus.Text = fanStatus.CurveActive
+                ? $"Dynamic cooling active · {fanStatus.ConfirmedRpm:N0} RPM target. Edits take effect when saved."
+                : "The higher CPU or GPU demand drives both fans. Speeds rise promptly and decrease after six seconds of lower demand.";
             foreach (Button b in new[] { DashBtnFanQuiet, DashBtnFanMid, DashBtnFanCool, DashBtnFanMax })
             {
                 b.IsEnabled = manualAllowed;
@@ -495,25 +503,25 @@ public partial class DashboardWindow : Window
             DashFanSlider.IsEnabled = manualAllowed;
             BtnDashApplyFanRpm.IsEnabled = manualAllowed;
 
-            StyleChip(DashBtnFanAuto, !isManual);
-            StyleChip(DashBtnFanQuiet, isManual && targetRpm == 2200);
-            StyleChip(DashBtnFanMid, isManual && targetRpm == 3000);
-            StyleChip(DashBtnFanCool, isManual && targetRpm == 4000);
-            StyleChip(DashBtnFanMax, isManual && targetRpm == 5000);
+            StyleChip(DashBtnFanAuto, !fanStatus.NeedsSupervision && th.EcFanMode is { IsAvailable: true, Value: "Auto" });
+            StyleChip(DashBtnFanQuiet, !fanStatus.CurveActive && isManual && targetRpm == 2200);
+            StyleChip(DashBtnFanMid, !fanStatus.CurveActive && isManual && targetRpm == 3000);
+            StyleChip(DashBtnFanCool, !fanStatus.CurveActive && isManual && targetRpm == 4000);
+            StyleChip(DashBtnFanMax, !fanStatus.CurveActive && isManual && targetRpm == 5000);
 
             if (!_isDraggingDashFanSlider)
             {
                 DashFanSlider.Value = Math.Clamp(targetRpm ?? 2400, 2000, 5000);
                 DashFanSliderValueText.Text = isManual && targetRpm.HasValue
                     ? $"{targetRpm.Value:N0} RPM"
-                    : "Auto (OEM)";
+                    : $"Target {DashFanSlider.Value:N0} RPM";
             }
 
             string? perf = th.EcPerfMode.IsAvailable ? th.EcPerfMode.Value : null;
             bool onFullPower = snap.DetectedPowerSource == PowerSourceKind.OemFullPower;
-            DashBtnPresetSilent.IsEnabled = oemReady;
-            DashBtnPresetBalanced.IsEnabled = oemReady;
-            DashBtnPresetPerformance.IsEnabled = oemReady && onFullPower;
+            DashBtnPresetSilent.IsEnabled = manualAllowed;
+            DashBtnPresetBalanced.IsEnabled = manualAllowed;
+            DashBtnPresetPerformance.IsEnabled = manualAllowed && onFullPower;
             StyleChip(DashBtnPresetSilent, string.Equals(perf, "Silent", StringComparison.OrdinalIgnoreCase) && !isManual);
             StyleChip(DashBtnPresetBalanced, string.Equals(perf, "Balanced", StringComparison.OrdinalIgnoreCase) && !isManual);
             StyleChip(DashBtnPresetPerformance, string.Equals(perf, "Performance", StringComparison.OrdinalIgnoreCase) && !isManual);
@@ -528,7 +536,7 @@ public partial class DashboardWindow : Window
             ((th.Fan1Rpm.IsAvailable && th.Fan1Rpm.Value >= 3000) || (th.Fan2Rpm.IsAvailable && th.Fan2Rpm.Value >= 3000)) &&
             th.CpuTempC.IsAvailable && th.CpuTempC.Value <= 68;
 
-        if (manualHighWhileCool)
+        if (manualHighWhileCool && !_controller.FanStatus.CurveActive)
         {
             ThReadOnlyNote.Text = cfg.AllowAuditedOemHidControls && level1
                 ? $"Notice: EC Fan Mode is currently Manual ({(th.Fan1Rpm.IsAvailable ? th.Fan1Rpm.Value.ToString("N0") : "--")} RPM) while CPU is cool ({th.CpuTempC.Value} °C). Click 'Auto (OEM)' above to let the fans drop quietly."
@@ -542,7 +550,7 @@ public partial class DashboardWindow : Window
         }
         else
         {
-            ThReadOnlyNote.Text = "Power Tray reads temperatures and fan speeds via standard-user APIs. Hardware thermal protection and emergency shutdown always stay under OEM firmware control.";
+            ThReadOnlyNote.Text = th.StatusNote;
             ThReadOnlyNote.Foreground = secondary;
         }
     }
@@ -627,41 +635,7 @@ public partial class DashboardWindow : Window
         BatPctChart.SetData(samples.Select(s => s.BatteryPercent).ToList());
         BatPowerChart.SetData(samples.Select(s => s.SignedBatteryWatts).ToList());
 
-        bool verified029F = _controller.IsVerifiedBlade16Hid;
-        bool oemReady = verified029F && cfg.AllowAuditedOemHidControls && level1;
-        BatCareCard.Visibility = verified029F ? Visibility.Visible : Visibility.Collapsed;
-        if (verified029F)
-        {
-            int? cap = snap.Thermal.EcBatteryChargeLimitPercent is { IsAvailable: true }
-                ? snap.Thermal.EcBatteryChargeLimitPercent.Value
-                : null;
-            BatCareStatusText.Text = cap.HasValue
-                ? (cap.Value == 100 ? "Limit: Off (100%)" : $"Limit: {cap.Value}%")
-                : "Unavailable";
-            BatCareHintText.Text = oemReady
-                ? "Caps charging at the firmware level (50–99%) to slow battery wear while plugged in. 100% disables the limit."
-                : "Read-only preview. Enable opt-in Razer Blade 16 HID controls (and Power Control) in Settings to adjust the charge cap.";
-
-            foreach (var (btn, val) in new[]
-            {
-                (BtnBatCare60, 60),
-                (BtnBatCare70, 70),
-                (BtnBatCare80, 80),
-                (BtnBatCare90, 90),
-                (BtnBatCare100, 100),
-            })
-            {
-                btn.IsEnabled = oemReady;
-                StyleChip(btn, cap == val);
-            }
-
-            BatCareSlider.IsEnabled = oemReady;
-            if (!_isDraggingBatCareSlider && cap.HasValue)
-            {
-                BatCareSlider.Value = cap.Value;
-                BatCareSliderValText.Text = cap.Value == 100 ? "100% (Off)" : $"{cap.Value}%";
-            }
-        }
+        BatCareCard.Visibility = Visibility.Collapsed;
 
         BuildBatteryDetailsPanel(bat, snap.CpuPower, snap.Thermal);
     }
@@ -700,38 +674,14 @@ public partial class DashboardWindow : Window
 
         bool verified029F = _controller.IsVerifiedBlade16Hid;
         SetOemHidToggle.IsChecked = cfg.AllowAuditedOemHidControls;
-        SetOemHidToggle.IsEnabled = verified029F;
-        string oemStatus = verified029F
-            ? (cfg.AllowAuditedOemHidControls
-                ? (level1
-                    ? "Verified Razer Blade 16 (PID 0x029F) connected — controls active."
-                    : "Verified Razer Blade 16 (PID 0x029F) connected — turn on Power Control to apply writes.")
-                : "Verified Razer Blade 16 (PID 0x029F) detected — currently read-only.")
-            : "No verified Razer Blade 16 (2023, PID 0x029F) HID control interface detected on this laptop.";
+        SetOemHidToggle.IsEnabled = verified029F || cfg.AllowAuditedOemHidControls;
+        SetOemHardwareStatusText.Text = !verified029F ? "Requires Razer Blade 16 (2023, PID 0x029F)."
+            : !cfg.AllowAuditedOemHidControls ? "Read-only until you opt in. Enabling cooling also enables EC sensors."
+            : !level1 ? "Turn on Power Control to use manual RPM and presets."
+            : "Open Thermals & Fans for manual RPM, Auto and presets.";
         if (_controller.HasRazerOemCoexistenceWarning)
-        {
-            oemStatus += "\nAdvisory: Razer Synapse is running — avoid changing fan, performance, or battery-limit settings in both apps simultaneously. Power Tray yields if an external controller switches fans back to Auto.";
-        }
-        SetOemHardwareStatusText.Text = oemStatus;
-
-        bool showLighting = verified029F && cfg.AllowAuditedOemHidControls;
-        SetOemLightingPanel.Visibility = showLighting ? Visibility.Visible : Visibility.Collapsed;
-        if (showLighting)
-        {
-            bool oemReady = level1;
-            int? kbdPct = snap.Thermal.EcKeyboardBrightnessPercent is { IsAvailable: true }
-                ? snap.Thermal.EcKeyboardBrightnessPercent.Value
-                : null;
-            SetKbdSlider.IsEnabled = oemReady;
-            if (!_isDraggingSetKbdSlider && kbdPct.HasValue)
-            {
-                SetKbdSlider.Value = kbdPct.Value;
-                SetKbdValText.Text = $"{kbdPct.Value}%";
-            }
-
-            SetLidLogoToggle.IsEnabled = oemReady;
-            SetLidLogoToggle.IsChecked = snap.Thermal.EcLidLogoOn is { IsAvailable: true, Value: true };
-        }
+            SetOemHardwareStatusText.Text += " Avoid changing fan settings in Synapse at the same time.";
+        SetOemLightingPanel.Visibility = Visibility.Collapsed;
 
         var crash = _controller.CachedCrashGuard;
         FingerprintStatusText.Text =
@@ -1180,6 +1130,81 @@ public partial class DashboardWindow : Window
     {
         if (_updatingUi) return;
         _controller.SetPersistDiagnosticLogs(SetPersistLogsToggle.IsChecked == true);
+    }
+
+    private readonly List<System.Windows.Controls.TextBox> _pointInputs = new();
+    private FanCurves? _curveDraft;
+    private bool _curveAllowed;
+    private bool _loadingPoints;
+
+    private void BuildCurveEditor()
+    {
+        for (int i = 0; i < FanCurves.PointCount; i++)
+        {
+            foreach (string column in new[] { "CPU Celsius", "CPU RPM", "GPU Celsius", "GPU RPM" })
+            {
+                var input = new System.Windows.Controls.TextBox();
+                System.Windows.Automation.AutomationProperties.SetName(input, $"{column}, point {i + 1}");
+                input.TextChanged += (_, _) => { if (!_loadingPoints) PreviewCurve(); };
+                _pointInputs.Add(input);
+                CurvePoints.Children.Add(input);
+            }
+        }
+        CurvePlot.SizeChanged += (_, _) => DrawCurve();
+        LoadPoints(_controller.Config.CoolingCurves);
+    }
+
+    private void LoadPoints(FanCurves curves)
+    {
+        _loadingPoints = true;
+        for (int i = 0; i < FanCurves.PointCount; i++)
+        {
+            _pointInputs[4 * i].Text = curves.Cpu[i].Celsius.ToString();
+            _pointInputs[4 * i + 1].Text = curves.Cpu[i].Rpm.ToString();
+            _pointInputs[4 * i + 2].Text = curves.Gpu[i].Celsius.ToString();
+            _pointInputs[4 * i + 3].Text = curves.Gpu[i].Rpm.ToString();
+        }
+        _loadingPoints = false;
+        PreviewCurve();
+    }
+
+    private void PreviewCurve()
+    {
+        int Read(int index) => int.TryParse(_pointInputs[index].Text, out int n) ? n : 0;
+        FanCurvePoint PointAt(int index) => new(Read(index), Read(index + 1));
+        var indices = Enumerable.Range(0, FanCurves.PointCount);
+        var candidate = new FanCurves([.. indices.Select(i => PointAt(4 * i))],
+            [.. indices.Select(i => PointAt(4 * i + 2))]);
+        string? error = candidate.ValidationError();
+        _curveDraft = error == null ? candidate : null;
+        CurveHint.Text = error ?? "Use steps of 100 RPM. Power Tray requests Auto at 82 °C CPU, 78 °C GPU or on missing readings. Restart curves manually after Auto or exit.";
+        StartCurveButton.IsEnabled = _curveAllowed && error == null;
+        DrawCurve();
+    }
+
+    private void DrawCurve()
+    {
+        System.Windows.Media.PointCollection Line(IEnumerable<FanCurvePoint> points, int limit)
+        {
+            var line = new System.Windows.Media.PointCollection();
+            double width = Math.Max(0, CurvePlot.ActualWidth - 4);
+            double height = Math.Max(0, CurvePlot.ActualHeight - 4);
+            void Add(int c, int rpm) => line.Add(new System.Windows.Point(
+                2 + width * c / FanCurves.CpuReleaseC, 2 + height * (5000 - rpm) / 3000));
+            Add(0, points.First().Rpm);
+            foreach (var point in points) Add(point.Celsius, point.Rpm);
+            Add(limit, points.Last().Rpm);
+            return line;
+        }
+        CpuCurveLine.Points = _curveDraft == null ? new() : Line(_curveDraft.Cpu, FanCurves.CpuReleaseC);
+        GpuCurveLine.Points = _curveDraft == null ? new() : Line(_curveDraft.Gpu, FanCurves.GpuReleaseC);
+    }
+
+    private void OnResetCurve(object sender, RoutedEventArgs e) => LoadPoints(FanCurves.Default);
+
+    private void OnStartCurve(object sender, RoutedEventArgs e)
+    {
+        if (_curveAllowed && _curveDraft != null) _controller.StartDynamicCooling(_curveDraft);
     }
 
     private void OnDashFanPresetClick(object sender, RoutedEventArgs e)

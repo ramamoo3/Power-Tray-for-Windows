@@ -295,11 +295,11 @@ public class Program {
         $sentinel = Join-Path $dir "user-keep.txt"
         [System.IO.File]::WriteAllText($sentinel, "keep")
 
-        $code1 = Invoke-UninstallerProcess @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$(Join-Path $dir 'Uninstall-PowerTray.ps1')`"", "-InstallDir", "`"$dir`"", "-ForceSkipFailedRestore", "-NoShortcut", "-SkipRegistry", "-DataDir", "`"$dataDir`"", "-ExitEventName", ("Local\PowerTray.TestExit." + [Guid]::NewGuid().ToString("N")))
+        $code1 = Invoke-UninstallerProcess @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$(Join-Path $dir 'Uninstall-PowerTray.ps1')`"", "-InstallDir", "`"$dir`"", "-ForceSkipFailedRestore", "-RemoveUserData", "-NoShortcut", "-SkipRegistry", "-DataDir", "`"$dataDir`"", "-ExitEventName", ("Local\PowerTray.TestExit." + [Guid]::NewGuid().ToString("N")))
         Assert-True ($code1 -eq 0) "ForceSkipFailedRestore should allow uninstall on CLI exit 1 (got $code1)."
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $dir "dummy.dll"))) "Owned dummy.dll should be removed."
         Assert-True (Test-Path -LiteralPath $sentinel) "Unrelated sentinel must survive forced uninstall."
-        Assert-True (Test-Path -LiteralPath $journalFile) "Recovery journal must survive without -RemoveUserData."
+        Assert-True (Test-Path -LiteralPath $journalFile) "Failed restore must preserve the journal even with -RemoveUserData."
 
         # Also test missing CLI with -ForceSkipFailedRestore
         $dir2 = Join-Path $rootTmp "ForceMissingCliApp"
@@ -312,10 +312,11 @@ public class Program {
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $dir2 "dummy.dll"))) "Owned files should be removed when CLI missing + forced."
     }
 
-    # 11. Verify Inno Setup timeout and abandon-and-warn escape hatch
+    # 11. Verify Inno Setup timeout, tray-stop coordination, AppMutex and abandon-and-warn escape hatch
     Run-Test "Inno Setup script uses restore timeout and interactive/silent force override" {
         $iss = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $scriptDir) "installer\PowerTray.iss") -Raw
-        Assert-True ($iss.Contains("restore --timeout-seconds 25")) "Inno must pass --timeout-seconds 25 to CLI restore."
+        Assert-True ($iss.Contains("AppMutex=Local\PowerTray.SingleInstance.{username}")) "Inno must declare AppMutex to coordinate with running tray."
+        Assert-True ($iss.Contains("restore --stop-tray --timeout-seconds 25")) "Inno must pass --stop-tray --timeout-seconds 25 to CLI restore."
         Assert-True ($iss.Contains("MB_YESNO or MB_DEFBUTTON2")) "Inno must default interactive abandon prompt to No."
         Assert-True ($iss.Contains("/FORCEUNINSTALL")) "Inno must support /FORCEUNINSTALL for silent overrides."
     }

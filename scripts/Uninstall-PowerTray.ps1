@@ -81,6 +81,9 @@ if (-not $SkipRegistry -and (Test-Path $uninstallKey)) {
 
 $installedExe = Join-Path $canonicalInstallDir "PowerTray.exe"
 
+# Keep the tray and ordinary CLI writers out until file removal is complete.
+$removalLease = [System.Threading.Mutex]::new($false, "Local\PowerTray.Removing.$([Environment]::UserName)")
+try {
 # 1. Request graceful shutdown ONLY for processes running from this exact install directory.
 $exitResult = Request-PowerTrayGracefulExit -CanonicalExePath $installedExe -ExitEventName $ExitEventName -TimeoutMs 8000
 if (-not $exitResult.Exited) {
@@ -102,7 +105,8 @@ if (-not $restore.Succeeded) {
     Write-Warning "WARNING: Proceeding with uninstall despite incomplete restore (-ForceSkipFailedRestore): $($restore.Error)"
     Write-Warning "Persistent firmware settings (such as a Razer Battery Care charge limit) may remain active until the device is reconnected and reset."
     if ($RemoveUserData) {
-        Write-Warning "WARNING: -RemoveUserData was also specified; local recovery journal will be deleted even though restore did not complete."
+        Write-Warning "Preserving recovery data because the restore did not complete."
+        $RemoveUserData = $false
     }
 }
 
@@ -166,9 +170,14 @@ if ($RemoveUserData) {
     Write-Host "Kept config & logs in $env:LOCALAPPDATA\PowerTray (pass -RemoveUserData to delete)."
 }
 
-if ($cleanup.DirectoryRemoved) {
+if (-not $restore.Succeeded) {
+    Write-Warning "Power Tray removed with unresolved settings. Recovery data was retained."
+} elseif ($cleanup.DirectoryRemoved) {
     Write-Host "Power Tray for Windows uninstalled cleanly and original settings restored." -ForegroundColor Green
 } else {
     Write-Host "Power Tray owned files removed and original settings restored. Unrelated files in '$canonicalInstallDir' were preserved." -ForegroundColor Green
+}
+} finally {
+    $removalLease.Dispose()
 }
 exit 0

@@ -14,8 +14,8 @@ public readonly record struct WatchdogVerdict(bool MustRevertToAuto, string? Rea
 /// </summary>
 public sealed class OemThermalWatchdog
 {
-    public const int CpuAutoRevertThresholdC = 82;
-    public const int GpuAutoRevertThresholdC = 78;
+    public const int CpuAutoRevertThresholdC = FanCurves.CpuReleaseC;
+    public const int GpuAutoRevertThresholdC = FanCurves.GpuReleaseC;
     public const int MaxMissingTelemetrySeconds = 10;
 
     /// <summary>

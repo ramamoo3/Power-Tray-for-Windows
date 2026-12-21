@@ -77,11 +77,19 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        if (Mutex.TryOpenExisting($"Local\\PowerTray.Removing.{Environment.UserName}", out var removal))
+        {
+            removal.Dispose();
+            Shutdown();
+            return;
+        }
         StartSingleInstanceListener(activateName, requestExitName);
 
         DispatcherUnhandledException += OnDispatcherUnhandledException;
 
-        _controller = new AppController();
+        // Parse --minimized BEFORE creating AppController so silent logon never triggers FullUiVisible GPU/EC polling (F09).
+        bool startMinimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
+        _controller = new AppController(startMinimized: startMinimized);
         ThemeManager.ApplySystemTheme(this, _controller.Config.UseWindowsAccentColor);
         _controller.StateUpdated += OnStateUpdated;
         _controller.NotificationRequested += OnNotificationRequested;
@@ -100,7 +108,6 @@ public partial class App : System.Windows.Application
 
         // Show the compact G-Helper-style flyout right away on interactive launch
         // unless started with --minimized.
-        bool startMinimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
         if (!startMinimized)
         {
             ShowQuickFlyout();
@@ -653,153 +660,160 @@ public partial class App : System.Windows.Application
         try
         {
             if (ctrl is not null && !skipControllerShutdown)
-        {
-            if (interactive)
             {
-                // Never spawn overlapping Shutdown() calls if a prior attempt is still blocked in synchronous HID I/O.
-                Task<AppController.ShutdownAttemptResult> shutdownTask;
-                bool reusingHungTask = false;
-                if (_activeShutdownTask is { IsCompleted: false } existing)
+                if (interactive)
                 {
-                    if (forceExitWithPending)
+                    // Never spawn overlapping Shutdown() calls if a prior attempt is still blocked in synchronous HID I/O.
+                    Task<AppController.ShutdownAttemptResult> shutdownTask;
+                    if (_activeShutdownTask is { IsCompleted: false } existing)
                     {
-                        // User explicitly asked to exit while the prior shutdown is stuck in driver I/O:
-                        // skip second Shutdown() and let durable journal recover on next launch.
-                        skipControllerShutdown = true;
-                        shutdownTask = existing;
-                    }
-                    else
-                    {
-                        reusingHungTask = true;
-                        shutdownTask = existing;
-                    }
-                }
-                else
-                {
-                    shutdownTask = Task.Run(() => ctrl.Shutdown(performRestoreIfConfigured: true, forceExitWithRecoveryPending: forceExitWithPending));
-                    _activeShutdownTask = shutdownTask;
-                }
-
-                if (!skipControllerShutdown)
-                {
-                    var completed = await Task.WhenAny(shutdownTask, Task.Delay(TimeSpan.FromSeconds(8)));
-                    AppController.ShutdownAttemptResult result;
-                    bool timedOut = completed != shutdownTask;
-                    if (!timedOut)
-                    {
-                        _activeShutdownTask = null;
-                        result = await shutdownTask;
-                    }
-                    else
-                    {
-                        result = new AppController.ShutdownAttemptResult(false, true,
-                            reusingHungTask
-                                ? "Still waiting on the previous hardware Auto-revert call (no duplicate call started)."
-                                : "Timed out confirming fans returned to OEM Auto.");
-                    }
-
-                    if (!result.CanExit && !forceExitWithPending)
-                    {
-                        _exiting = false;
-                        MessageBoxResult choice = System.Windows.MessageBox.Show(
-                            $"Power Tray could not confirm that fans returned to OEM Auto.\n\nDetails: {result.ErrorMessage}\n\n" +
-                            "Yes = Retry / keep waiting for Auto confirmation (recommended)\n" +
-                            "No = Exit anyway with recovery pending (fans may stay in manual mode until next start/reboot; Power Tray will retry at startup)\n" +
-                            "Cancel = Stay running in the tray",
-                            "Power Tray — Fan Auto Unconfirmed",
-                            MessageBoxButton.YesNoCancel,
-                            MessageBoxImage.Warning,
-                            MessageBoxResult.Yes);
-
-                        if (choice == MessageBoxResult.Yes)
+                        if (forceExitWithPending)
                         {
-                            ExitApplicationCore(interactive: true, forceExitWithPending: false);
-                        }
-                        else if (choice == MessageBoxResult.No)
-                        {
-                            ExitApplicationCore(interactive: true, forceExitWithPending: true, skipControllerShutdown: timedOut);
+                            // User explicitly asked to exit while the prior shutdown is stuck in driver I/O:
+                            // skip second Shutdown() and let durable journal recover on next launch.
+                            skipControllerShutdown = true;
+                            shutdownTask = existing;
                         }
                         else
                         {
-                            if (!timedOut)
-                            {
-                                ctrl.CancelShutdown();
-                            }
-                            UpdateTrayVisuals();
-                            if (_flyout is { IsVisible: true }) _flyout.RefreshView();
+                            shutdownTask = existing;
                         }
-                        return;
+                    }
+                    else
+                    {
+                        shutdownTask = Task.Run(() => ctrl.Shutdown(performRestoreIfConfigured: true, forceExitWithRecoveryPending: forceExitWithPending));
+                        _activeShutdownTask = shutdownTask;
+                    }
+
+                    if (!skipControllerShutdown)
+                    {
+                        var completed = await Task.WhenAny(shutdownTask, Task.Delay(TimeSpan.FromSeconds(8)));
+                        AppController.ShutdownAttemptResult result;
+                        bool timedOut = completed != shutdownTask;
+                        if (!timedOut)
+                        {
+                            _activeShutdownTask = null;
+                            result = await shutdownTask;
+                        }
+                        else
+                        {
+                            if (!ctrl.CancelShutdown())
+                            {
+                                // Teardown already committed. Finish the exit instead of offering a dead tray.
+                                result = await shutdownTask;
+                                _activeShutdownTask = null;
+                            }
+                            else
+                            {
+                                result = new AppController.ShutdownAttemptResult(false, false,
+                                    "Recovery timed out. Fan Auto may still be unconfirmed. Check Razer Synapse before exiting.");
+                            }
+                        }
+
+                        if (!result.CanExit && !forceExitWithPending)
+                        {
+                            _exiting = false;
+                            MessageBoxResult choice = System.Windows.MessageBox.Show(
+                                $"Power Tray could not finish closing.\n\n{result.ErrorMessage}\n\n" +
+                                "Yes = Retry or wait for recovery\n" +
+                                "No = Exit without confirmed recovery. Manual fans may remain active\n" +
+                                "Cancel = Stay running in the tray",
+                                "Power Tray — Recovery pending",
+                                MessageBoxButton.YesNoCancel,
+                                MessageBoxImage.Warning,
+                                MessageBoxResult.Yes);
+
+                            if (choice == MessageBoxResult.Yes)
+                            {
+                                ExitApplicationCore(interactive: true, forceExitWithPending: false);
+                            }
+                            else if (choice == MessageBoxResult.No)
+                            {
+                                ExitApplicationCore(interactive: true, forceExitWithPending: true, skipControllerShutdown: timedOut);
+                            }
+                            else
+                            {
+                                // Always cancel shutdown — even after 8s timeout — so a late-completing HID call
+                                // never tears down workers or disposes _host while the user chose to stay running (F17).
+                                ctrl.CancelShutdown();
+                                UpdateTrayVisuals();
+                                if (_flyout is { IsVisible: true }) _flyout.RefreshView();
+                            }
+                            return;
+                        }
                     }
                 }
-            }
-            else if (!forceExitWithPending)
-            {
-                if (_activeShutdownTask is { IsCompleted: false })
+                else if (!forceExitWithPending)
                 {
-                    _exiting = false;
-                    UpdateTrayVisuals();
-                    return;
-                }
-
-                var shutdownTask = Task.Run(() => ctrl.Shutdown(performRestoreIfConfigured: true, forceExitWithRecoveryPending: false));
-                _activeShutdownTask = shutdownTask;
-                var completed = await Task.WhenAny(shutdownTask, Task.Delay(TimeSpan.FromSeconds(8)));
-                if (completed == shutdownTask)
-                {
-                    _activeShutdownTask = null;
-                    AppController.ShutdownAttemptResult res = await shutdownTask;
-                    if (!res.CanExit)
+                    if (_activeShutdownTask is { IsCompleted: false })
                     {
                         _exiting = false;
                         UpdateTrayVisuals();
                         return;
                     }
-                }
-                else
-                {
-                    _exiting = false;
-                    UpdateTrayVisuals();
-                    return;
+
+                    var shutdownTask = Task.Run(() => ctrl.Shutdown(performRestoreIfConfigured: true, forceExitWithRecoveryPending: false));
+                    _activeShutdownTask = shutdownTask;
+                    var completed = await Task.WhenAny(shutdownTask, Task.Delay(TimeSpan.FromSeconds(8)));
+                    if (completed == shutdownTask)
+                    {
+                        _activeShutdownTask = null;
+                        AppController.ShutdownAttemptResult res = await shutdownTask;
+                        if (!res.CanExit)
+                        {
+                            _exiting = false;
+                            UpdateTrayVisuals();
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        if (ctrl.CancelShutdown() || !(await shutdownTask).CanExit)
+                        {
+                            _exiting = false;
+                            UpdateTrayVisuals();
+                            return;
+                        }
+                    }
                 }
             }
-        }
 
-        _shutdownSignal?.Set();
-        if (_activateListenerThread is { IsAlive: true })
-        {
-            _activateListenerThread.Join(TimeSpan.FromMilliseconds(500));
-        }
+            _shutdownSignal?.Set();
+            if (_activateListenerThread is { IsAlive: true })
+            {
+                _activateListenerThread.Join(TimeSpan.FromMilliseconds(500));
+            }
 
-        DispatcherUnhandledException -= OnDispatcherUnhandledException;
-        SessionEnding -= OnSessionEnding;
-        SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
-        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
-        SystemEvents.SessionSwitch -= OnSessionSwitch;
-        SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+            DispatcherUnhandledException -= OnDispatcherUnhandledException;
+            SessionEnding -= OnSessionEnding;
+            SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
+            SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
 
-        _bgTrimTimer?.Dispose();
-        _bgTrimTimer = null;
+            _bgTrimTimer?.Dispose();
+            _bgTrimTimer = null;
 
-        if (ctrl is not null)
-        {
-            ctrl.StateUpdated -= OnStateUpdated;
-            ctrl.NotificationRequested -= OnNotificationRequested;
-            ctrl.ThemePreferenceChanged -= OnThemePreferenceChanged;
-        }
+            if (ctrl is not null)
+            {
+                ctrl.StateUpdated -= OnStateUpdated;
+                ctrl.NotificationRequested -= OnNotificationRequested;
+                ctrl.ThemePreferenceChanged -= OnThemePreferenceChanged;
+            }
 
-        _flyout?.Close();
-        _dashboard?.Close();
+            _flyout?.Close();
+            _dashboard?.Close();
 
-        if (_trayIcon is not null)
-        {
-            _trayIcon.Visible = false;
-            _trayIcon.Dispose();
-            _trayIcon = null;
-        }
-        _trayMenu?.Dispose();
-        _trayMenu = null;
-        _currentTrayIconHandle?.Dispose();
-        _currentTrayIconHandle = null;
+            if (_trayIcon is not null)
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.Dispose();
+                _trayIcon = null;
+            }
+            _trayMenu?.Dispose();
+            _trayMenu = null;
+            _currentTrayIconHandle?.Dispose();
+            _currentTrayIconHandle = null;
 
             _activateEvent?.Dispose();
             _requestExitEvent?.Dispose();

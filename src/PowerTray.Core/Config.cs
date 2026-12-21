@@ -36,11 +36,19 @@ public static class AppVersionInfo
 public sealed class AppConfig
 {
     public int SchemaVersion { get; set; } = 1;
+    [JsonIgnore] internal string? LoadedJson { get; set; }
+    [JsonIgnore] internal bool LoadedFromDisk { get; set; }
 
     /// <summary>Strictly defaults to Level 0 (Read-Only Monitoring) until user explicitly approves Level 1.</summary>
     public AccessLevel AccessLevel { get; set; } = AccessLevel.Level0Monitoring;
 
     public PowerControlStrategy PowerStrategy { get; set; } = PowerControlStrategy.DuplicatedScheme;
+
+    /// <summary>
+    /// Exact GUID of the Windows power scheme created and owned by Power Tray (F06).
+    /// Prevents mutating or misclassifying any unrelated plan that happens to share the friendly name.
+    /// </summary>
+    public Guid? ManagedSchemeGuid { get; set; }
 
     /// <summary>Disabled by default until physical validation passes.</summary>
     public bool StartWithWindows { get; set; }
@@ -75,18 +83,12 @@ public sealed class AppConfig
     /// <summary>Show subtle Windows tray notification when refresh rate or mode changes.</summary>
     public bool NotifyOnChange { get; set; } = true;
 
-    /// <summary>
-    /// Enable audited read-only Razer EC sensor queries (CPU/GPU temp, dual fan RPM, charger rating)
-    /// on verified Razer Blade hardware (0x029F).
-    /// </summary>
-    public bool EnableReadOnlyEcSensors { get; set; } = true;
+    /// <summary>Read-only vendor telemetry on the matching Blade 16 only.</summary>
+    public bool EnableReadOnlyEcSensors { get; set; }
+    public FanCurves CoolingCurves { get; set; } = FanCurves.Default;
 
-    /// <summary>
-    /// Opt-in (strictly OFF by default): enable audited standard-user USB HID controls on verified
-    /// Razer Blade 16 (2023, PID 0x029F) — bounded fan speed (2000–5000 RPM + thermal watchdog auto-revert),
-    /// Battery Care charge limit (50–100%), keyboard backlight, lid logo, and safe OEM presets.
-    /// Zero kernel drivers, zero admin elevation, zero voltage/overclock/BIOS writes.
-    /// </summary>
+    /// <summary>Fresh opt-in for cooling only. Never inherit the broader legacy permission.</summary>
+    [JsonPropertyName("allowRazerCooling")]
     public bool AllowAuditedOemHidControls { get; set; }
 
     /// <summary>
@@ -122,6 +124,11 @@ public sealed class AppConfig
     public AppConfig SanitizeAndValidate()
     {
         var copy = (AppConfig)MemberwiseClone();
+        if (SchemaVersion != 1) return new AppConfig();
+        if (copy.CoolingCurves is null || copy.CoolingCurves.ValidationError() != null)
+            copy.CoolingCurves = FanCurves.Default;
+        if (!copy.EnableReadOnlyEcSensors) copy.AllowAuditedOemHidControls = false;
+        if (copy.AdaptiveEnabled) copy.ManualPinnedProfile = null;
         copy.SchemaVersion = 1;
 
         // Hard safety clamp: Level 2 is disabled in v1.0, and no Level 3 exists.
@@ -214,31 +221,54 @@ public sealed class ConfigStore
     {
         lock (_lock)
         {
+            string? json = null;
             try
             {
-                if (File.Exists(_path))
+                json = File.ReadAllText(_path);
+                using var document = JsonDocument.Parse(json);
+                if (!document.RootElement.TryGetProperty("schemaVersion", out var schema) ||
+                    schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out int version) || version != 1)
+                    return (new AppConfig { LoadedJson = json, LoadedFromDisk = true },
+                        "Unsupported configuration version. Write permissions paused in monitoring mode.");
+                AppConfig? parsed = JsonSerializer.Deserialize<AppConfig>(json, JsonDefaults.Options);
+                if (parsed is not null)
                 {
-                    string json = File.ReadAllText(_path);
-                    AppConfig? parsed = JsonSerializer.Deserialize<AppConfig>(json, JsonDefaults.Options);
-                    if (parsed is not null)
-                    {
-                        return (parsed.SanitizeAndValidate(), null);
-                    }
+                    if (parsed.SchemaVersion != 1) throw new JsonException("Incompatible configuration.");
+                    parsed.LoadedJson = json;
+                    parsed.LoadedFromDisk = true;
+                    return (parsed.SanitizeAndValidate(), null);
                 }
+
+                throw new JsonException("Configuration file deserialized to null.");
+            }
+            catch (FileNotFoundException)
+            {
+                return (new AppConfig { LoadedFromDisk = true }, null);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                return (new AppConfig { LoadedFromDisk = true }, null);
             }
             catch (Exception ex)
             {
-                // Attempt backup recovery before falling back to conservative defaults.
+                // Attempt backup recovery for UI/non-write preferences, but NEVER silently reinstate
+                // write permissions that the user may have revoked before corruption (F13).
                 try
                 {
-                    if (File.Exists(_backupPath))
+                    string backupJson = File.ReadAllText(_backupPath);
+                    AppConfig? backup = JsonSerializer.Deserialize<AppConfig>(backupJson, JsonDefaults.Options);
+                    if (backup is not null)
                     {
-                        string backupJson = File.ReadAllText(_backupPath);
-                        AppConfig? backup = JsonSerializer.Deserialize<AppConfig>(backupJson, JsonDefaults.Options);
-                        if (backup is not null)
-                        {
-                            return (backup.SanitizeAndValidate(), $"Configuration was corrupted ({ex.Message}); restored from backup.");
-                        }
+                        AppConfig recovered = backup.SanitizeAndValidate();
+                        recovered.LoadedFromDisk = true;
+                        recovered.LoadedJson = json;
+                        recovered.AccessLevel = AccessLevel.Level0Monitoring;
+                        recovered.AdaptiveEnabled = false;
+                        recovered.ManualPinnedProfile = null;
+                        recovered.AllowAuditedOemHidControls = false;
+                        recovered.AllowRegistryGpuPreferences = false;
+                        recovered.AutoSwitchRefreshRate = false;
+                        return (recovered, $"Configuration was corrupted ({ex.Message}); restored preferences from backup with write permissions paused in Level 0.");
                     }
                 }
                 catch
@@ -246,10 +276,8 @@ public sealed class ConfigStore
                     // Ignore secondary failure and fall back to safe defaults.
                 }
 
-                return (new AppConfig(), $"Configuration was unreadable ({ex.Message}); loaded safe Level 0 defaults.");
+                return (new AppConfig { LoadedFromDisk = true, LoadedJson = json }, $"Configuration was unreadable ({ex.Message}); loaded safe Level 0 defaults.");
             }
-
-            return (new AppConfig(), null);
         }
     }
 
@@ -264,6 +292,21 @@ public sealed class ConfigStore
                 Directory.CreateDirectory(dir);
             }
 
+            // Serialize the compare and replace across CLI/tray processes. A stale
+            // settings dialog must never restore a previously revoked permission.
+            using var lease = new FileStream(_path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            string? current = File.Exists(_path) ? File.ReadAllText(_path) : null;
+            if (config.LoadedFromDisk && config.LoadedJson != current)
+            {
+                config.AccessLevel = AccessLevel.Level0Monitoring;
+                config.AdaptiveEnabled = false;
+                config.ManualPinnedProfile = null;
+                config.AllowAuditedOemHidControls = false;
+                config.AllowRegistryGpuPreferences = false;
+                config.AutoSwitchRefreshRate = false;
+                throw new IOException("Settings changed in another session. Changes paused. Reload before saving.");
+            }
+
             string json = JsonSerializer.Serialize(clean, JsonDefaults.Options);
             string tempPath = $"{_path}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
             try
@@ -276,6 +319,8 @@ public sealed class ConfigStore
                 }
 
                 File.Move(tempPath, _path, overwrite: true);
+                config.LoadedFromDisk = true;
+                config.LoadedJson = json;
             }
             finally
             {

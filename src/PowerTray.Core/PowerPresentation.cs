@@ -217,7 +217,7 @@ public static class PowerPresentationBuilder
         else if (!ecSensorsEnabled)
         {
             sourceDetail = "Firmware class unavailable (EC sensors paused)";
-            fallbackReason = "Read-only EC sensors are turned off in Settings.";
+            fallbackReason = "Read-only Razer EC sensors are off in Settings.";
         }
         else if (isMismatch && expectedWatts.HasValue && ecWatts.HasValue)
         {
@@ -507,7 +507,7 @@ public static class PowerPresentationBuilder
         }
         if (!ecSensorsEnabled && onAc == true)
         {
-            return "Enable read-only EC sensors in Settings if you want to inspect the 0x078c charger category.";
+            return "Enable read-only Razer EC sensors on a supported laptop to inspect its charger class.";
         }
         if (ecWatts is <= 65 && onAc == true)
         {

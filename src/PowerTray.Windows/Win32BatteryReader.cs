@@ -469,12 +469,16 @@ public sealed class Win32BatteryReader : IBatteryReader
             }
 
             present = true;
+            // Require IOCTL_BATTERY_QUERY_INFORMATION to explicitly confirm non-relative mWh/mW units
+            // before emitting capacity or signed power rate from IOCTL_BATTERY_QUERY_STATUS (F18).
+            bool unitsVerifiedNonRelative = false;
             var qInfo = new BatteryQueryInformation { BatteryTag = tag, InformationLevel = 0 };
             if (DeviceIoControl(handle, IoctlBatteryQueryInformation, ref qInfo, (uint)Marshal.SizeOf<BatteryQueryInformation>(),
                 out BatteryInformation info, (uint)Marshal.SizeOf<BatteryInformation>(), out _, IntPtr.Zero))
             {
                 relativeUnits = (info.Capabilities & BatteryCapacityRelative) != 0;
-                if (!relativeUnits)
+                unitsVerifiedNonRelative = !relativeUnits;
+                if (unitsVerifiedNonRelative)
                 {
                     if (info.DesignedCapacity > 0 && info.DesignedCapacity != BatteryUnknownCapacity)
                     {
@@ -501,7 +505,7 @@ public sealed class Win32BatteryReader : IBatteryReader
                     critical = (status.PowerState & BatteryCritical) != 0;
                     isAc = Measurement<bool>.Ok((status.PowerState & BatteryPowerOnline) != 0, "BatteryIOCTL", MeasurementQuality.OperatingSystemReported);
 
-                    if (!relativeUnits && status.Capacity != BatteryUnknownCapacity)
+                    if (unitsVerifiedNonRelative && status.Capacity != BatteryUnknownCapacity)
                     {
                         currentMwh = Measurement<uint>.Ok(status.Capacity, "BatteryIOCTL", MeasurementQuality.FirmwareReported, "mWh");
                         if (!percent.IsAvailable && fullMwh.IsAvailable && fullMwh.Value > 0)
@@ -516,7 +520,7 @@ public sealed class Win32BatteryReader : IBatteryReader
                         voltageMv = Measurement<int>.Ok((int)status.Voltage, "BatteryIOCTL", MeasurementQuality.FirmwareReported, "mV");
                     }
 
-                    if (status.Rate != BatteryUnknownRate && !relativeUnits)
+                    if (status.Rate != BatteryUnknownRate && unitsVerifiedNonRelative)
                     {
                         // Signed value: positive = charging, negative = discharging.
                         rateMw = Measurement<long>.Ok(status.Rate, "BatteryIOCTL", MeasurementQuality.FirmwareReported, "mW");
@@ -584,6 +588,17 @@ public sealed class Win32BatteryReader : IBatteryReader
             };
 
             if (!SetupDiEnumDeviceInterfaces(devInfo, IntPtr.Zero, ref guid, 0, ref ifaceData))
+            {
+                return null;
+            }
+
+            // On multi-battery systems (e.g., dual-pack laptops), skip single-pack IOCTL so we never mix
+            // battery 0 capacity/rate with OS-aggregated SystemBatteryState (F18).
+            var secondIface = new SpDeviceInterfaceData
+            {
+                cbSize = (uint)Marshal.SizeOf<SpDeviceInterfaceData>(),
+            };
+            if (SetupDiEnumDeviceInterfaces(devInfo, IntPtr.Zero, ref guid, 1, ref secondIface))
             {
                 return null;
             }

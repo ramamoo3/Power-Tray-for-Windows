@@ -3,6 +3,22 @@
 All notable changes to **Power Tray for Windows** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] — 2026-12-21 (Public Beta)
+
+### Dynamic fan curves on the Razer Blade 16
+- Edit five CPU and five GPU temperature/RPM points and preview both curves in **Thermals & Fans**. Both fans receive the higher interpolated target. Individual tachometers show actual speeds.
+- Use 2,000–5,000 RPM in 100 RPM steps. Speeds can rise at the next eligible poll. After six seconds of lower demand, the target drops by at most 300 RPM per update.
+- The independent watchdog requests OEM Auto at 82°C CPU, 78°C GPU or when the curve worker stalls. Missing curve inputs or loss of control also end the session. Both zones must confirm Auto. An unconfirmed release remains pending for retry.
+- Curve points persist. Control never resumes on its own after Auto, sleep or restart. See the [setup guide](README.md#dynamic-fan-curves) and [reference device results](docs/HARDWARE_REPORT.md#dynamic-fan-curve-tests).
+
+### Upgrade notes
+- **Return fans to Auto and exit before upgrading.** On the Blade 16 (2023, PID `0x029F`), enable **Power Control** and **Enable Razer cooling** in Settings. Previous general OEM permissions do not enable writes. Windows monitoring is available independently.
+- **Battery charge limits and lighting controls are disabled.** Check any previous overrides in the manufacturer's utility. Older unresolved recovery records can require attention before uninstalling.
+
+### Reliability and distribution
+- Hardened recovery journal handling, overlapping fan commands, CLI ownership, conflict checks and restore verification. Improved power-source classification, battery discharge tracking and background GPU monitoring.
+- Pinned the .NET 10 SDK, checked shared app and CLI binaries before packaging and added installer recovery tests. The suite covers 183 automated checks and 11 installer fixtures.
+
 ## [1.3.1] — 2026-12-21 (Public Beta)
 
 ### Fixed (Post-v1.3.0 Deep Audit Fixes)

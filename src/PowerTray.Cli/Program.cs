@@ -34,90 +34,116 @@ internal static class Program
             return 0;
         }
 
-        using var host = new WindowsPlatformHost();
-        var (config, cfgWarning) = host.ConfigStore.Load();
-        if (cfgWarning is not null)
+        string verb = args[0].ToLowerInvariant();
+        bool writes = verb is "adaptive" or "restore" ||
+            (verb == "profile" && args.Length > 1 && args[1].Equals("set", StringComparison.OrdinalIgnoreCase));
+        using var lease = writes ? new Mutex(false, $"Local\\PowerTray.SingleInstance.{Environment.UserName}") : null;
+        if (lease is not null && !TryWaitForRunningTrayExit(lease,
+            verb == "restore" && args.Any(a => a.Equals("--stop-tray", StringComparison.OrdinalIgnoreCase)), out string reason))
         {
-            Console.Error.WriteLine($"Warning: {cfgWarning}");
+            Console.Error.WriteLine(reason);
+            return 1;
         }
 
-        bool asJson = args.Any(a => a.Equals("--json", StringComparison.OrdinalIgnoreCase));
-        string cmd = args[0].ToLowerInvariant();
-        string sub = args.Length > 1 ? args[1].ToLowerInvariant() : string.Empty;
-
-        switch (cmd)
+        try
         {
-            case "probe":
-            case "hardware":
-                return HandleProbe(host, config, asJson);
+            if (writes && verb != "restore" && Mutex.TryOpenExisting($"Local\\PowerTray.Removing.{Environment.UserName}", out var removal))
+            {
+                removal.Dispose();
+                Console.Error.WriteLine("Power Tray removal is in progress.");
+                return 1;
+            }
+            using var host = new WindowsPlatformHost();
+            var (config, cfgWarning) = host.ConfigStore.Load();
+            if (cfgWarning is not null)
+            {
+                Console.Error.WriteLine($"Warning: {cfgWarning}");
+            }
 
-            case "status":
-                return HandleStatus(host, config, asJson);
+            bool asJson = args.Any(a => a.Equals("--json", StringComparison.OrdinalIgnoreCase));
+            string cmd = args[0].ToLowerInvariant();
+            string sub = args.Length > 1 ? args[1].ToLowerInvariant() : string.Empty;
 
-            case "capabilities":
-                return HandleCapabilities(host, config, asJson);
+            switch (cmd)
+            {
+                case "probe":
+                case "hardware":
+                    return HandleProbe(host, config, asJson);
 
-            case "battery":
-                return HandleBattery(host, asJson);
+                case "status":
+                    return HandleStatus(host, config, asJson);
 
-            case "gpu":
-                if (sub == "prefs")
-                {
-                    return HandleGpuPrefs(host, asJson);
-                }
-                return HandleGpuStatus(host, asJson);
+                case "capabilities":
+                    return HandleCapabilities(host, config, asJson);
 
-            case "profiles":
-                return HandleProfilesList(asJson);
+                case "battery":
+                    return HandleBattery(host, asJson);
 
-            case "profile":
-                if (sub == "get" || string.IsNullOrEmpty(sub))
-                {
-                    Console.WriteLine($"Access level: {config.AccessLevel}");
-                    Console.WriteLine($"Pinned profile: {config.ManualPinnedProfile?.ToString() ?? "None (automatic/adaptive)"}");
-                    Console.WriteLine($"Adaptive enabled: {config.AdaptiveEnabled}");
-                    return 0;
-                }
-                if (sub == "set" && args.Length >= 3)
-                {
-                    return HandleProfileSet(host, config, args[2]);
-                }
-                Console.Error.WriteLine("Usage: PowerTray.Cli profile get | profile set <eco|portable|balanced|compute|performance>");
-                return 2;
+                case "gpu":
+                    if (sub == "prefs")
+                    {
+                        return HandleGpuPrefs(host, asJson);
+                    }
+                    return HandleGpuStatus(host, asJson);
 
-            case "adaptive":
-                if (sub == "enable")
-                {
-                    config.AdaptiveEnabled = true;
-                    host.ConfigStore.Save(config);
-                    Console.WriteLine(config.AccessLevel == AccessLevel.Level1WindowsSafe
-                        ? "Adaptive mode enabled."
-                        : "Adaptive mode saved, but currently paused because Access Level is Level 0 (Monitoring).");
-                    return 0;
-                }
-                if (sub == "disable")
-                {
-                    config.AdaptiveEnabled = false;
-                    host.ConfigStore.Save(config);
-                    Console.WriteLine("Adaptive mode disabled.");
-                    return 0;
-                }
-                Console.Error.WriteLine("Usage: PowerTray.Cli adaptive enable|disable");
-                return 2;
+                case "profiles":
+                    return HandleProfilesList(asJson);
 
-            case "diagnostics":
-            case "explain":
-                return HandleDiagnostics(host, config);
+                case "profile":
+                    if (sub == "get" || string.IsNullOrEmpty(sub))
+                    {
+                        Console.WriteLine($"Access level: {config.AccessLevel}");
+                        Console.WriteLine($"Pinned profile: {config.ManualPinnedProfile?.ToString() ?? "None (automatic/adaptive)"}");
+                        Console.WriteLine($"Adaptive enabled: {config.AdaptiveEnabled}");
+                        return 0;
+                    }
+                    if (sub == "set" && args.Length >= 3)
+                    {
+                        return HandleProfileSet(host, config, args[2]);
+                    }
+                    Console.Error.WriteLine("Usage: PowerTray.Cli profile get | profile set <eco|portable|balanced|compute|performance>");
+                    return 2;
 
-            case "restore":
-                return HandleRestore(host, args);
+                case "adaptive":
+                    if (sub == "enable")
+                    {
+                        config.AdaptiveEnabled = true;
+                        // Clear manual pin so Adaptive Mode actually takes effect (F12 / T09).
+                        config.ManualPinnedProfile = null;
+                        host.ConfigStore.Save(config);
+                        Console.WriteLine(config.AccessLevel == AccessLevel.Level1WindowsSafe
+                            ? "Adaptive mode enabled (manual profile pin cleared)."
+                            : "Adaptive mode saved (manual pin cleared), currently paused because Access Level is Level 0 (Monitoring).");
+                        return 0;
+                    }
+                    if (sub == "disable")
+                    {
+                        config.AdaptiveEnabled = false;
+                        host.ConfigStore.Save(config);
+                        Console.WriteLine("Adaptive mode disabled.");
+                        return 0;
+                    }
+                    Console.Error.WriteLine("Usage: PowerTray.Cli adaptive enable|disable");
+                    return 2;
 
-            case "export-diagnostics":
-                return HandleExportDiagnostics(host, config);
+                case "diagnostics":
+                case "explain":
+                    return HandleDiagnostics(host, config);
 
-            default:
-                Console.Error.WriteLine($"Unknown command '{cmd}'. Run with --help for usage.");
-                return 2;
+                case "restore":
+                    return HandleRestore(host, config, args);
+
+                case "export-diagnostics":
+                    return HandleExportDiagnostics(host, config);
+
+                default:
+                    Console.Error.WriteLine($"Unknown command '{cmd}'. Run with --help for usage.");
+                    return 2;
+            }
+        }
+        finally
+        {
+            lease?.ReleaseMutex();
         }
     }
 
@@ -358,15 +384,21 @@ internal static class Program
             config.PowerStrategy,
             ctx,
             alsoApplyPreferredRefreshRate: config.AutoSwitchRefreshRate,
-            preferredHighRefreshHz: config.PreferredHighRefreshHz);
+            preferredHighRefreshHz: config.PreferredHighRefreshHz,
+            knownManagedSchemeGuid: config.ManagedSchemeGuid);
 
         Console.WriteLine(res.Message);
         if (res.Succeeded)
         {
+            JournalReadResult jr = host.Journal.ReadDetailed();
+            if (jr.IsReadable && jr.Data.ManagedSchemeGuid.HasValue)
+            {
+                config.ManagedSchemeGuid = jr.Data.ManagedSchemeGuid;
+            }
             config.ManualPinnedProfile = id.Value;
             config.AdaptiveEnabled = false;
             host.ConfigStore.Save(config);
-            return 0;
+            return res.WasVerifiedByReadBack ? 0 : 1;
         }
         return res.WasRejectedBySafeCore ? 3 : 1;
     }
@@ -414,7 +446,7 @@ internal static class Program
         return 0;
     }
 
-    private static int HandleRestore(WindowsPlatformHost host, string[] args)
+    private static int HandleRestore(WindowsPlatformHost host, AppConfig config, string[] args)
     {
         int timeoutSeconds = 25;
         for (int i = 1; i < args.Length - 1; i++)
@@ -429,11 +461,15 @@ internal static class Program
 
         using var watchdog = new System.Threading.Timer(_ =>
         {
-            Console.Error.WriteLine($"Restore timed out after {timeoutSeconds}s (a hardware HID call may be stalled).");
+            Console.Error.WriteLine($"Windows recovery timed out after {timeoutSeconds}s.");
             Console.Error.Flush();
             Environment.Exit(2);
         }, null, TimeSpan.FromSeconds(timeoutSeconds), Timeout.InfiniteTimeSpan);
-
+        // Pause automation before attempting recovery, including deferred and timed-out restores.
+        config.AccessLevel = AccessLevel.Level0Monitoring;
+        config.AdaptiveEnabled = false;
+        config.ManualPinnedProfile = null;
+        host.ConfigStore.Save(config);
         Console.WriteLine("Restoring original settings recorded by Power Tray...");
         RestoreSummary summary = host.Executor.RestoreAllDetailed();
         foreach (RestoreResourceResult r in summary.Resources)
@@ -474,22 +510,45 @@ internal static class Program
         return 1;
     }
 
+    private static bool TryWaitForRunningTrayExit(Mutex lease, bool requestExit, out string error)
+    {
+        error = "Power Tray is busy. Close the tray before changing settings.";
+        try
+        {
+            if (lease.WaitOne(0)) return true;
+            if (!requestExit) return false;
+            using var signal = EventWaitHandle.OpenExisting($"Local\\PowerTray.RequestExit.{Environment.UserName}");
+            signal.Set();
+            return lease.WaitOne(TimeSpan.FromSeconds(10));
+        }
+        catch (AbandonedMutexException) { return true; }
+        catch (Exception ex)
+        {
+            error = $"Could not acquire exclusive control. {ex.Message}";
+            return false;
+        }
+    }
+
     private static int HandleExportDiagnostics(WindowsPlatformHost host, AppConfig config)
     {
         SystemInventory inv = host.CollectInventory();
         IReadOnlyList<CapabilityEntry> caps = host.EvaluateCapabilities(config, inv);
-        var payload = new
-        {
-            ExportedAtUtc = DateTimeOffset.UtcNow,
-            Version = AppVersionInfo.Current,
-            AccessLevel = config.AccessLevel,
-            Inventory = inv,
-            Capabilities = caps,
-            Journal = host.Journal.Load(),
-            SafeCoreAudit = host.SafeCore.GetRecentAuditEntries(),
-        };
-        string json = JsonSerializer.Serialize(payload, JsonDefaults.Options);
-        string redacted = DiagnosticsRedactor.RedactText(json, Environment.UserName, Environment.MachineName);
+        JournalReadResult journalRead = host.Journal.ReadDetailed();
+        string redacted = DiagnosticsRedactor.SerializeSafeDiagnosticsExport(
+            version: AppVersionInfo.Current,
+            accessLevel: config.AccessLevel,
+            inventory: inv,
+            capabilities: caps,
+            journalStatus: journalRead.Status,
+            journalOriginalGpuPreferenceKeys: journalRead.Data.OriginalGpuPreferenceRawValues.Keys,
+            journalHasPending: journalRead.Data.HasPendingTransaction,
+            journalHasFanObligation: journalRead.Data.HasFanSafetyObligation,
+            journalHasRecordedChanges: journalRead.Data.HasAnyRecordedChanges,
+            journalOriginalSchemeName: journalRead.Data.OriginalActiveSchemeName,
+            safeCoreAudit: host.SafeCore.GetRecentAuditEntries(),
+            recentDecision: null,
+            userName: Environment.UserName,
+            machineName: Environment.MachineName);
         Console.WriteLine(redacted);
         return 0;
     }
@@ -521,7 +580,7 @@ internal static class Program
         Console.WriteLine("  profile set <name>           Apply eco|portable|balanced|compute|performance (requires Level 1)");
         Console.WriteLine("  adaptive enable|disable      Toggle adaptive policy switching");
         Console.WriteLine("  diagnostics / explain        Show human-readable decision & recovery diagnostics");
-        Console.WriteLine("  restore [--timeout-seconds]  Restore original Windows power scheme/display/GPU prefs");
+        Console.WriteLine("  restore [--stop-tray] [--timeout-seconds N]  Pause control and restore recorded Windows settings");
         Console.WriteLine("  export-diagnostics           Output redacted JSON diagnostics");
     }
 }

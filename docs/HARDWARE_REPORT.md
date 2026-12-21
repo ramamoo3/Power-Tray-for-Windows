@@ -17,3 +17,18 @@ Captured via `PowerTray.Cli.exe probe --read-only` (zero settings modified):
 | Battery (probe snapshot) | `80%`, `AC Online`, `0.0 W (no net change; near 80% cap)`, `80,527 mWh` full charge capacity |
 | Razer Installed Services | 10 services installed (Chroma SDK, Elevation, Game Manager 3, Update, `RzActionSvc`); 0 matched running names during probe; all left untouched |
 | App GPU Preferences Found | `chrome`, `Antigravity`, `Microsoft Edge` → `LetWindowsDecide` (**recommended: Power saving / Intel UHD**); `AcCoreConsole` → `HighPerformanceDiscrete` |
+
+## Dynamic fan curve tests
+
+Short, attended tests on the same Blade 16 model used the installed Windows controller and temporary curves. The test build was labeled 1.3.1 locally before the v1.4.0 version bump. These results apply to the cooling code on this device only.
+
+| Check | Observation |
+|---|---|
+| Increasing demand | A real CPU rise from 70°C to 71°C raised the shared target from 3,800 to 4,000 RPM. |
+| GPU demand | At 70°C CPU and 51°C GPU, the GPU curve requested 4,000 RPM and the CPU curve requested 3,800 RPM. Both fans received the higher request. |
+| Decreasing demand | As the CPU cooled from 72°C to 69°C, the target stepped down from 4,500 to 4,200 RPM after sustained lower demand. The tachometers reached 4,200 and 4,100 RPM. |
+| Stalled worker | With the polling worker paused, the independent watchdog returned both zones to Auto in about 6.6 seconds. |
+| Temperature cutoffs | Injected 82°C CPU and 78°C GPU readings separately triggered a real return to Auto. The laptop was not heated to either threshold. |
+| Explicit release | **Return to Razer Auto** restored Balanced/Auto on both zones. No manual recovery remained pending. |
+
+One session ended early when both zones switched to Auto externally. The app yielded. An isolated mode check was inconclusive, then six successive checks confirmed Balanced/Auto. Avoid competing fan utilities. These tests did not cover prolonged workloads, driver hangs or power loss. Use [attended sessions](../SECURITY.md) and confirm Auto before leaving the device.
