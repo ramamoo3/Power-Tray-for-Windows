@@ -279,6 +279,46 @@ public class Program {
         Assert-True ($iss.Contains("ResultCode <> 0")) "Inno must check restore exit code."
         Assert-True ($iss -notmatch 'CloseApplications=force') "Inno must not force-close running app."
     }
+
+    # 10. Explicit -ForceSkipFailedRestore escape hatch works for deferred/failed restore and missing CLI
+    Run-Test "ForceSkipFailedRestore allows uninstall on restore exit 1 and missing CLI while preserving sentinels & data" {
+        $dir = Join-Path $rootTmp "ForceFailApp"
+        $dataDir = Join-Path $rootTmp "ForceFailData"
+        $null = [System.IO.Directory]::CreateDirectory($dataDir)
+        $journalFile = Join-Path $dataDir "recovery-journal.json"
+        [System.IO.File]::WriteAllText($journalFile, "{deferred}")
+
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installScript `
+            -SourceDir $srcDir -InstallDir $dir -NoLaunch -NoShortcut -SkipRegistry `
+            -ExitEventName ("Local\PowerTray.TestExit." + [Guid]::NewGuid().ToString("N")) | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $dir "cli-exit-code.txt"), "1")
+        $sentinel = Join-Path $dir "user-keep.txt"
+        [System.IO.File]::WriteAllText($sentinel, "keep")
+
+        $code1 = Invoke-UninstallerProcess @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$(Join-Path $dir 'Uninstall-PowerTray.ps1')`"", "-InstallDir", "`"$dir`"", "-ForceSkipFailedRestore", "-NoShortcut", "-SkipRegistry", "-DataDir", "`"$dataDir`"", "-ExitEventName", ("Local\PowerTray.TestExit." + [Guid]::NewGuid().ToString("N")))
+        Assert-True ($code1 -eq 0) "ForceSkipFailedRestore should allow uninstall on CLI exit 1 (got $code1)."
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $dir "dummy.dll"))) "Owned dummy.dll should be removed."
+        Assert-True (Test-Path -LiteralPath $sentinel) "Unrelated sentinel must survive forced uninstall."
+        Assert-True (Test-Path -LiteralPath $journalFile) "Recovery journal must survive without -RemoveUserData."
+
+        # Also test missing CLI with -ForceSkipFailedRestore
+        $dir2 = Join-Path $rootTmp "ForceMissingCliApp"
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installScript `
+            -SourceDir $srcDir -InstallDir $dir2 -NoLaunch -NoShortcut -SkipRegistry `
+            -ExitEventName ("Local\PowerTray.TestExit." + [Guid]::NewGuid().ToString("N")) | Out-Null
+        Remove-Item -LiteralPath (Join-Path $dir2 "PowerTray.Cli.exe") -Force
+        $code2 = Invoke-UninstallerProcess @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$(Join-Path $dir2 'Uninstall-PowerTray.ps1')`"", "-InstallDir", "`"$dir2`"", "-ForceSkipFailedRestore", "-NoShortcut", "-SkipRegistry", "-ExitEventName", ("Local\PowerTray.TestExit." + [Guid]::NewGuid().ToString("N")))
+        Assert-True ($code2 -eq 0) "ForceSkipFailedRestore should allow uninstall when CLI is missing (got $code2)."
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $dir2 "dummy.dll"))) "Owned files should be removed when CLI missing + forced."
+    }
+
+    # 11. Verify Inno Setup timeout and abandon-and-warn escape hatch
+    Run-Test "Inno Setup script uses restore timeout and interactive/silent force override" {
+        $iss = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $scriptDir) "installer\PowerTray.iss") -Raw
+        Assert-True ($iss.Contains("restore --timeout-seconds 25")) "Inno must pass --timeout-seconds 25 to CLI restore."
+        Assert-True ($iss.Contains("MB_YESNO or MB_DEFBUTTON2")) "Inno must default interactive abandon prompt to No."
+        Assert-True ($iss.Contains("/FORCEUNINSTALL")) "Inno must support /FORCEUNINSTALL for silent overrides."
+    }
 }
 finally {
     try {

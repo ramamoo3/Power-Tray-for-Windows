@@ -188,10 +188,10 @@ internal static class Program
         Run("[Audit] RecoveryJournal lock order (OS mutex -> _lock) prevents AB-BA deadlock under contention", TestPreInstallJournalLockOrderNoDeadlock);
         Run("[Audit] FanControlCoordinator.ResumeAfterCancelledShutdown keeps RecoveryPending safe & restores OEM presets", TestPreInstallCancelShutdownAllowsPresetsAgain);
         Run("[Audit] Sidebar icon badges meet WCAG >=4.5:1 in dark/light mode & external EC Manual badges stay honest", TestPreInstallDarkSidebarBadgeContrastAndExternalManual);
-        Run("[Audit] Version 1.2.4 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestPreInstallVersionSyncedTo120);
+        Run("[Audit] Version 1.3.0 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestPreInstallVersionSyncedTo120);
         Run("[Audit] Shutdown re-entry guard, journal status sync & flyout Escape button label reset", TestPreInstallShutdownAndEscapeGuards);
         Run("[Audit] Dashboard RecoveryPending fan button gating & Flyout external EC Manual Auto chip fix", TestFinalAuditFanButtonAndAutoChipStates);
-        Run("[Audit] CHANGELOG & README document v1.2.4 release notes accurately", TestFinalAuditReleaseNotesSynced);
+        Run("[Audit] CHANGELOG & README document v1.3.0 release notes accurately", TestFinalAuditReleaseNotesSynced);
 
         // 22. Version Badge & Allowlisted SHA-256 GitHub Releases Updater
         Run("[Updater] TryParseSemVer & URL allowlists enforce strict HTTPS repo/redirect rules", TestUpdaterSemVerAndAllowlists);
@@ -206,6 +206,13 @@ internal static class Program
         Run("[v1.2.4] DisplayRefreshSelector.SelectQuickRefreshRates picks [60,120,240] with clean non-Blade fallback", TestV124QuickRefreshRateSelector);
         Run("[v1.2.4] TelemetryHistoryBuffer records dGPU usage/power/VRAM% when awake & zeroes cleanly in SleepingD3", TestV124GpuVramHistoryRecording);
         Run("[v1.2.4] Flyout/Dashboard XAML invariants & Win32GpuMonitor D0-only NVML shutdown guards", TestV124UiAndNvmlWakeSafetyInvariants);
+
+        // 24. v1.3.0 — External Audit Hardening (Updater Signing, Inno, Rate Limits, Dual-EC, CI & Docs)
+        Run("[v1.3.0] Updater ECDSA P-256 signature verification passes valid bytes, rejects tampering & fails closed when unsigned", TestV130UpdaterEcdsaSignatureAndFailClosed);
+        Run("[v1.3.0] Updater ETag 304 reuse, 403 redirect fallback, Setup EXE parsing & Inno install detection", TestV130UpdaterInnoDetectionEtagAndRateLimitFallback);
+        Run("[v1.3.0] Dual-EC coexistence advisory & FanControlCoordinator.HandleExternalAutoOverride yield cleanly", TestV130DualEcArbitrationAndExternalAutoYield);
+        Run("[v1.3.0] ExitApplicationCore top-level try/catch cleanup & CLI restore --timeout-seconds watchdog", TestV130ShutdownGuardAndCliRestoreTimeout);
+        Run("[v1.3.0] Workflows use .NET 10 LTS without run-block expression injection & docs reconcile with code", TestV130WorkflowSecurityNet10AndDocsReconciled);
 
         Console.WriteLine(new string('-', 64));
         Console.WriteLine($"TOTAL: {_passed} passed, {_failed} failed");
@@ -2827,13 +2834,17 @@ internal static class Program
             var coord = new FanControlCoordinator(exec, new OemThermalWatchdog(mono), clock, mono);
             var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true, FirmwareTempsFresh = true };
 
-            var manualTask = Task.Run(() => coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true));
+            var manualTask = Task.Factory.StartNew(
+                () => coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true),
+                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             Assert(enteredWrite.Wait(TimeSpan.FromSeconds(5)), "Manual apply never reached backend.");
 
-            // Emergency Auto fires concurrently and finishes while manual is still returning!
-            var autoTask = Task.Run(() => coord.RequestAutoRevert("Emergency CPU 82C."));
-            // Release manual slightly later
-            Thread.Sleep(50);
+            // Emergency Auto fires concurrently and deterministically bumps _epoch (State == ReturningToAuto) before manual is released!
+            var autoTask = Task.Factory.StartNew(
+                () => coord.RequestAutoRevert("Emergency CPU 82C."),
+                CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            Assert(SpinWait.SpinUntil(() => coord.GetStatus().State == FanControlState.ReturningToAuto, TimeSpan.FromSeconds(5)),
+                "Emergency Auto revert never transitioned coordinator to ReturningToAuto.");
             releaseWrite.Set();
             var manualRes = manualTask.Result;
             var autoRes = autoTask.Result;
@@ -2848,9 +2859,15 @@ internal static class Program
     {
         private readonly ManualResetEventSlim _entered;
         private readonly ManualResetEventSlim _release;
-        public BlockingOemBackend(ManualResetEventSlim entered, ManualResetEventSlim release) { _entered = entered; _release = release; }
+        private readonly ManualResetEventSlim? _enteredAuto;
+        public BlockingOemBackend(ManualResetEventSlim entered, ManualResetEventSlim release, ManualResetEventSlim? enteredAuto = null)
+        {
+            _entered = entered;
+            _release = release;
+            _enteredAuto = enteredAuto;
+        }
         public bool IsVerifiedBlade16Available => true;
-        public bool TrySetFanAuto(RazerSafePerfPreset perfPreset, out string error) { error = string.Empty; return true; }
+        public bool TrySetFanAuto(RazerSafePerfPreset perfPreset, out string error) { _enteredAuto?.Set(); error = string.Empty; return true; }
         public bool TrySetFanManualRpm(int rpm, out string error) { _entered.Set(); _release.Wait(); error = string.Empty; return true; }
         public bool TrySetBatteryChargeLimit(int percent, out string error) { error = string.Empty; return true; }
         public bool TrySetKeyboardBrightness(int percent, out string error) { error = string.Empty; return true; }
@@ -3521,13 +3538,13 @@ internal static class Program
     private static void TestPreInstallVersionSyncedTo120()
     {
         string root = FindRepoRoot();
-        Assert(AppVersionInfo.Current == "1.2.4", $"Expected AppVersionInfo.Current == '1.2.4', got '{AppVersionInfo.Current}'.");
-        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.2.4</Version>", StringComparison.Ordinal),
-            "Directory.Build.props must declare <Version>1.2.4</Version>.");
-        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.2.4\"", StringComparison.Ordinal),
-            "PowerTray.iss must define AppVersion 1.2.4.");
-        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.2.4\"", StringComparison.Ordinal),
-            "Install-PowerTray.ps1 fallback version must be 1.2.4.");
+        Assert(AppVersionInfo.Current == "1.3.0", $"Expected AppVersionInfo.Current == '1.3.0', got '{AppVersionInfo.Current}'.");
+        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.3.0</Version>", StringComparison.Ordinal),
+            "Directory.Build.props must declare <Version>1.3.0</Version>.");
+        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.3.0\"", StringComparison.Ordinal),
+            "PowerTray.iss must define AppVersion 1.3.0.");
+        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.3.0\"", StringComparison.Ordinal),
+            "Install-PowerTray.ps1 fallback version must be 1.3.0.");
     }
 
     private static void TestPreInstallShutdownAndEscapeGuards()
@@ -3575,12 +3592,12 @@ internal static class Program
     private static void TestFinalAuditReleaseNotesSynced()
     {
         string root = FindRepoRoot();
-        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.2.4]", StringComparison.Ordinal),
-            "CHANGELOG.md must contain [1.2.4] release notes.");
+        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.3.0]", StringComparison.Ordinal),
+            "CHANGELOG.md must contain [1.3.0] release notes.");
         string readme = File.ReadAllText(Path.Combine(root, "README.md"));
-        Assert(readme.Contains("Key Features Built (v1.2.4)", StringComparison.Ordinal) &&
-               readme.Contains("145 automated tests", StringComparison.Ordinal),
-            "README.md must reflect v1.2.4 and 145 automated tests.");
+        Assert(readme.Contains("Key Features Built (v1.3.0)", StringComparison.Ordinal) &&
+               readme.Contains("150 automated tests", StringComparison.Ordinal),
+            "README.md must reflect v1.3.0 and 150 automated tests.");
     }
 
     private static void TestUpdaterSemVerAndAllowlists()
@@ -3598,9 +3615,13 @@ internal static class Program
 
         var dl = new Uri("https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.3.0/PowerTray-Portable-1.3.0-win-x64.zip");
         var cdn = new Uri("https://objects.githubusercontent.com/github-production-release-asset-123/asset");
+        var cdn2 = new Uri("https://release-assets.githubusercontent.com/github-production-release-asset-123/asset");
         Assert(ReleaseUpdateService.IsAllowedDownloadUri(dl, isRedirect: false), "Official release download URL must be allowed.");
         Assert(!ReleaseUpdateService.IsAllowedDownloadUri(cdn, isRedirect: false), "CDN host must only be allowed on redirect.");
-        Assert(ReleaseUpdateService.IsAllowedDownloadUri(cdn, isRedirect: true), "Official githubusercontent redirect must be allowed.");
+        Assert(ReleaseUpdateService.IsAllowedDownloadUri(cdn, isRedirect: true), "objects.githubusercontent.com redirect must be allowed.");
+        Assert(ReleaseUpdateService.IsAllowedDownloadUri(cdn2, isRedirect: true), "release-assets.githubusercontent.com redirect must be allowed.");
+        Assert(!ReleaseUpdateService.IsAllowedDownloadUri(new Uri("https://raw.githubusercontent.com/foo/bar"), isRedirect: true), "raw.githubusercontent.com must be rejected.");
+        Assert(!ReleaseUpdateService.IsAllowedDownloadUri(new Uri("https://githubusercontent.com/foo"), isRedirect: true), "Bare githubusercontent.com must be rejected.");
         Assert(!ReleaseUpdateService.IsAllowedDownloadUri(new Uri("https://evil.example.com/file.zip"), isRedirect: true), "Untrusted redirect must be blocked.");
         Assert(!ReleaseUpdateService.IsAllowedDownloadUri(new Uri("http://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.3.0/a.zip"), isRedirect: false), "HTTP download must be blocked.");
     }
@@ -3857,6 +3878,222 @@ internal static class Program
                gpuMonCs.Contains("if (!anyDiscreteAwake || !includeLiveActivityWhenAwake)", StringComparison.Ordinal) &&
                gpuMonCs.Contains("nvmlDeviceGetEnforcedPowerLimit", StringComparison.Ordinal),
             "Win32GpuMonitor must shut down NVML whenever dGPU sleeps or live polling is off, and prefer enforced power limit.");
+    }
+
+    private sealed class StubHttpMessageHandler : System.Net.Http.HttpMessageHandler
+    {
+        private readonly Func<System.Net.Http.HttpRequestMessage, System.Net.Http.HttpResponseMessage> _handler;
+        public StubHttpMessageHandler(Func<System.Net.Http.HttpRequestMessage, System.Net.Http.HttpResponseMessage> handler) => _handler = handler;
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(_handler(request));
+    }
+
+    private static void TestV130UpdaterEcdsaSignatureAndFailClosed()
+    {
+        using var ecdsa = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        using var other = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        string pubPem = new string(System.Security.Cryptography.PemEncoding.Write("PUBLIC KEY", ecdsa.ExportSubjectPublicKeyInfo()));
+        string otherPem = new string(System.Security.Cryptography.PemEncoding.Write("PUBLIC KEY", other.ExportSubjectPublicKeyInfo()));
+
+        byte[] payload = System.Text.Encoding.UTF8.GetBytes("deadbeef  PowerTray-Portable-1.3.0-win-x64.zip\n");
+        string sigB64 = Convert.ToBase64String(ecdsa.SignData(payload, System.Security.Cryptography.HashAlgorithmName.SHA256));
+
+        Assert(ReleaseUpdateService.VerifyDetachedSignature(payload, sigB64, pubPem), "Valid ECDSA P-256 signature must verify.");
+        byte[] tampered = System.Text.Encoding.UTF8.GetBytes("deadbeee  PowerTray-Portable-1.3.0-win-x64.zip\n");
+        Assert(!ReleaseUpdateService.VerifyDetachedSignature(tampered, sigB64, pubPem), "Tampered payload must fail ECDSA verification.");
+        Assert(!ReleaseUpdateService.VerifyDetachedSignature(payload, sigB64, otherPem), "Wrong public key must fail ECDSA verification.");
+        Assert(!ReleaseUpdateService.VerifyDetachedSignature(payload, "not-base64!!!", pubPem), "Malformed Base64 signature must return false.");
+        Assert(!ReleaseUpdateService.VerifyDetachedSignature(Array.Empty<byte>(), sigB64, pubPem), "Empty payload must return false.");
+
+        // Default build ships with no pinned key -> DownloadAndStageUpdateAsync MUST fail closed.
+        Assert(!ReleaseUpdateService.IsCryptographicAuthenticityConfigured, "Pinned key must remain null until offline signing is provisioned.");
+        string dir = NewTempDir();
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "PowerTray.exe"), "stub");
+            using var svc = new ReleaseUpdateService();
+            var unsignedCheck = new UpdateCheckResult(
+                UpdateCheckStatus.UpdateAvailable, "1.2.4", "1.3.0", "notes", ReleaseUpdateService.ReleasesPageUrl,
+                new ReleaseAssetInfo("PowerTray-Portable-1.3.0-win-x64.zip", "https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.3.0/PowerTray-Portable-1.3.0-win-x64.zip", 100),
+                new ReleaseAssetInfo("SHA256SUMS.txt", "https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.3.0/SHA256SUMS.txt", 100),
+                "Update available", DateTimeOffset.UtcNow);
+            var blocked = svc.DownloadAndStageUpdateAsync(unsignedCheck, dir).GetAwaiter().GetResult();
+            Assert(!blocked.Succeeded && blocked.Message.Contains("not yet cryptographically signed", StringComparison.OrdinalIgnoreCase),
+                $"Unsigned update must fail closed: {blocked.Message}");
+
+            var missingSig = svc.DownloadAndStageUpdateAsync(unsignedCheck, dir, pinnedPublicKeyPemOverride: pubPem).GetAwaiter().GetResult();
+            Assert(!missingSig.Succeeded, "Release missing SHA256SUMS.txt.sig must fail closed even when key is pinned.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestV130UpdaterInnoDetectionEtagAndRateLimitFallback()
+    {
+        string validJson = "{\"tag_name\":\"v9.9.9\",\"html_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/tag/v9.9.9\",\"assets\":[" +
+            "{\"name\":\"PowerTray-Setup-9.9.9-x64.exe\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v9.9.9/PowerTray-Setup-9.9.9-x64.exe\",\"size\":2048}," +
+            "{\"name\":\"PowerTray-Portable-9.9.9-win-x64.zip\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v9.9.9/PowerTray-Portable-9.9.9-win-x64.zip\",\"size\":1024}," +
+            "{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v9.9.9/SHA256SUMS.txt\",\"size\":200}," +
+            "{\"name\":\"SHA256SUMS.txt.sig\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v9.9.9/SHA256SUMS.txt.sig\",\"size\":120}]}";
+        var parsed = ReleaseUpdateService.ParseReleaseJson(validJson, "1.3.0");
+        Assert(parsed.SetupExeAsset is not null && parsed.SignatureAsset is not null, "ParseReleaseJson must capture SetupExeAsset and SignatureAsset.");
+
+        string dir = NewTempDir();
+        try
+        {
+            Assert(!ReleaseUpdateService.IsInnoSetupInstall(dir), "Dir without unins000.exe must not detect as Inno install.");
+            File.WriteAllText(Path.Combine(dir, "unins000.exe"), "stub");
+            Assert(ReleaseUpdateService.IsInnoSetupInstall(dir), "Dir with unins000.exe must detect as Inno install.");
+        }
+        finally { Directory.Delete(dir, true); }
+
+        int calls = 0;
+        string? seenEtag = null;
+        using var etagClient = new System.Net.Http.HttpClient(new StubHttpMessageHandler(req =>
+        {
+            calls++;
+            if (calls == 1)
+            {
+                var r = new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new System.Net.Http.StringContent(validJson, System.Text.Encoding.UTF8, "application/json"),
+                };
+                r.Headers.ETag = new System.Net.Http.Headers.EntityTagHeaderValue("\"abc123\"");
+                return r;
+            }
+            seenEtag = req.Headers.IfNoneMatch.ToString();
+            return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotModified);
+        }));
+        using (var svc = new ReleaseUpdateService(etagClient))
+        {
+            var r1 = svc.CheckForUpdatesAsync("1.3.0").GetAwaiter().GetResult();
+            var r2 = svc.CheckForUpdatesAsync("1.3.0").GetAwaiter().GetResult();
+            Assert(r1.LatestVersion == "9.9.9" && r2.LatestVersion == "9.9.9" && seenEtag == "\"abc123\"",
+                $"Expected ETag 304 reuse with If-None-Match='\"abc123\"', got '{seenEtag}'.");
+        }
+
+        using var rateClient = new System.Net.Http.HttpClient(new StubHttpMessageHandler(req =>
+        {
+            if (req.RequestUri!.Host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase))
+            {
+                return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.Forbidden);
+            }
+            var redir = new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.Redirect);
+            redir.Headers.Location = new Uri("https://github.com/ramamoo3/Power-Tray-for-Windows/releases/tag/v9.9.9");
+            return redir;
+        }));
+        using (var svc = new ReleaseUpdateService(rateClient))
+        {
+            var fb = svc.CheckForUpdatesAsync("1.3.0").GetAwaiter().GetResult();
+            Assert(fb.Status == UpdateCheckStatus.UpdateAvailable && fb.IsRateLimitedFallback && fb.LatestVersion == "9.9.9",
+                $"403 fallback should resolve latest tag via redirect: {fb}");
+        }
+    }
+
+    private static void TestV130DualEcArbitrationAndExternalAutoYield()
+    {
+        string root = FindRepoRoot();
+        string conflictCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Windows", "Win32ConflictAndTelemetry.cs"));
+        Assert(!conflictCs.Contains("Razer EC writes stay disabled", StringComparison.Ordinal),
+            "Win32ConflictAndTelemetry.cs must not falsely claim Razer EC writes stay disabled.");
+        Assert(conflictCs.Contains("HasRazerOemControllerRunning", StringComparison.Ordinal),
+            "Win32ConflictAndTelemetry.cs must expose HasRazerOemControllerRunning.");
+
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var oem = new ScriptedOemBackend();
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader(), oem);
+            var mono = new MockMonotonicClock();
+            var clock = new MockClock();
+            var coord = new FanControlCoordinator(exec, new OemThermalWatchdog(mono), clock, mono);
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true, FirmwareTempsFresh = true };
+
+            // Put coordinator into ManualConfirmed via valid write
+            var manualRes = coord.RequestManualRpm(2400, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true);
+            Assert(manualRes.Succeeded && coord.GetStatus().State == FanControlState.ManualConfirmed, "Coordinator should enter ManualConfirmed.");
+
+            int autoWritesBefore = oem.AutoWrites;
+            bool yielded = coord.HandleExternalAutoOverride("Synapse returned fans to Auto.");
+            Assert(yielded && coord.GetStatus().State == FanControlState.AutoConfirmed && oem.AutoWrites == autoWritesBefore,
+                "HandleExternalAutoOverride must yield ManualConfirmed -> AutoConfirmed with zero EC writes.");
+            Assert(!coord.HandleExternalAutoOverride("Second call should no-op."), "Second yield call must return false.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestV130ShutdownGuardAndCliRestoreTimeout()
+    {
+        string root = FindRepoRoot();
+        string appCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.App", "App.xaml.cs"));
+        Assert(appCs.Contains("Shutdown exception:", StringComparison.Ordinal) &&
+               appCs.Contains("ExitApplicationCore(bool interactive", StringComparison.Ordinal),
+            "App.xaml.cs ExitApplicationCore must wrap shutdown in a top-level try/catch that logs redacted crash details and disposes tray/mutex.");
+
+        string cliCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Cli", "Program.cs"));
+        Assert(cliCs.Contains("--timeout-seconds", StringComparison.Ordinal) &&
+               cliCs.Contains("Environment.Exit(2)", StringComparison.Ordinal),
+            "PowerTray.Cli HandleRestore must enforce --timeout-seconds deadline.");
+    }
+
+    private static void TestV130WorkflowSecurityNet10AndDocsReconciled()
+    {
+        string root = FindRepoRoot();
+        string releaseYml = File.ReadAllText(Path.Combine(root, ".github", "workflows", "release.yml"));
+        string ciYml = File.ReadAllText(Path.Combine(root, ".github", "workflows", "ci.yml"));
+
+        Assert(releaseYml.Contains("dotnet-version: '10.0.x'", StringComparison.Ordinal) &&
+               ciYml.Contains("dotnet-version: '10.0.x'", StringComparison.Ordinal) &&
+               !releaseYml.Contains("net8.0", StringComparison.Ordinal) &&
+               !ciYml.Contains("net8.0", StringComparison.Ordinal),
+            "Both CI and Release workflows must target .NET 10 LTS with zero leftover net8.0 references.");
+
+        // Ensure zero ${{ expressions inside any `run:` block in release.yml.
+        string[] lines = releaseYml.Split('\n');
+        bool inRun = false;
+        int runIndent = 0;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string line = lines[i].TrimEnd('\r');
+            string trimmed = line.TrimStart();
+            int indent = line.Length - trimmed.Length;
+            if (trimmed.StartsWith("run:", StringComparison.Ordinal))
+            {
+                inRun = true;
+                runIndent = indent;
+                Assert(!trimmed.Contains("${{", StringComparison.Ordinal), $"Expression injection in release.yml line {i + 1}: {line}");
+                continue;
+            }
+            if (inRun)
+            {
+                if (trimmed.Length > 0 && indent <= runIndent)
+                {
+                    inRun = false;
+                }
+                else
+                {
+                    Assert(!line.Contains("${{", StringComparison.Ordinal), $"Expression injection in release.yml run block line {i + 1}: {line}");
+                }
+            }
+        }
+
+        string securityMd = File.ReadAllText(Path.Combine(root, "SECURITY.md"));
+        Assert(!securityMd.Contains("zero NVML", StringComparison.OrdinalIgnoreCase) &&
+               !securityMd.Contains("Zero BIOS or embedded-controller firmware modifications or writes.", StringComparison.Ordinal),
+            "SECURITY.md must reconcile opt-in EC writes and D0-only NVML accurately.");
+
+        string readmeMd = File.ReadAllText(Path.Combine(root, "README.md"));
+        Assert(!readmeMd.Contains("zero outbound network calls", StringComparison.OrdinalIgnoreCase) &&
+               !readmeMd.Contains("never loads NVML", StringComparison.OrdinalIgnoreCase) &&
+               !readmeMd.Contains("135 Tests", StringComparison.OrdinalIgnoreCase) &&
+               !readmeMd.Contains("135%20Tests", StringComparison.OrdinalIgnoreCase) &&
+               !readmeMd.Contains("93 Unit Tests", StringComparison.OrdinalIgnoreCase) &&
+               !readmeMd.Contains("93 unit", StringComparison.OrdinalIgnoreCase),
+            "README.md must reconcile network, NVML, and stale test-count claims.");
+
+        string auditMd = File.ReadAllText(Path.Combine(root, "docs", "SAFETY_AUDIT.md"));
+        Assert(auditMd.Contains("historical internal engineering log", StringComparison.OrdinalIgnoreCase),
+            "docs/SAFETY_AUDIT.md must declare itself a historical internal engineering log.");
     }
 
     private static void AssertThrows<TException>(Action action) where TException : Exception

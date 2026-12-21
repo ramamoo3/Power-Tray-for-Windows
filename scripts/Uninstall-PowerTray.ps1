@@ -11,6 +11,7 @@
 param(
     [string]$InstallDir = "",
     [switch]$RemoveUserData,
+    [switch]$ForceSkipFailedRestore,
     [switch]$NoShortcut,
     [switch]$SkipRegistry,
     [string]$DataDir = "",
@@ -94,8 +95,15 @@ if (-not [string]::IsNullOrWhiteSpace($restore.Output)) {
     Write-Host $restore.Output
 }
 if (-not $restore.Succeeded) {
-    Write-Error "Uninstall aborted because settings restoration did not complete: $($restore.Error)`nBinaries, registration, recovery journal, and user data were preserved so you can fix the issue and retry."
-    exit 1
+    if (-not $ForceSkipFailedRestore) {
+        Write-Error "Uninstall aborted because settings restoration did not complete: $($restore.Error)`nBinaries, registration, recovery journal, and user data were preserved so you can fix the issue and retry.`nIf the hardware is absent and you need to uninstall anyway, re-run with -ForceSkipFailedRestore (warning: persistent firmware settings such as a Battery Care charge limit may remain active until reset)."
+        exit 1
+    }
+    Write-Warning "WARNING: Proceeding with uninstall despite incomplete restore (-ForceSkipFailedRestore): $($restore.Error)"
+    Write-Warning "Persistent firmware settings (such as a Razer Battery Care charge limit) may remain active until the device is reconnected and reset."
+    if ($RemoveUserData) {
+        Write-Warning "WARNING: -RemoveUserData was also specified; local recovery journal will be deleted even though restore did not complete."
+    }
 }
 
 # 3. Remove ONLY manifest-owned files and empty directories bottom-up.

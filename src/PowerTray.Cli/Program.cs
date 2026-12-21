@@ -110,7 +110,7 @@ internal static class Program
                 return HandleDiagnostics(host, config);
 
             case "restore":
-                return HandleRestore(host);
+                return HandleRestore(host, args);
 
             case "export-diagnostics":
                 return HandleExportDiagnostics(host, config);
@@ -141,7 +141,7 @@ internal static class Program
         Console.WriteLine($"Elevated:        {inv.IsElevatedProcess} (expected: False)");
         Console.WriteLine($"Access Level:    {config.AccessLevel}");
         Console.WriteLine();
-        Console.WriteLine("GPUs (wake-safe PnP power state, zero NVML):");
+        Console.WriteLine("GPUs (wake-safe PnP power state, D0-only NVML):");
         foreach (GpuAdapterInfo g in inv.Gpus)
         {
             Console.WriteLine($"  - {g.Name} [Driver {g.DriverVersion}] -> {g.PowerState} | ExternalDisplay={g.HasAttachedDisplay}");
@@ -414,8 +414,25 @@ internal static class Program
         return 0;
     }
 
-    private static int HandleRestore(WindowsPlatformHost host)
+    private static int HandleRestore(WindowsPlatformHost host, string[] args)
     {
+        int timeoutSeconds = 25;
+        for (int i = 1; i < args.Length - 1; i++)
+        {
+            if (args[i].Equals("--timeout-seconds", StringComparison.OrdinalIgnoreCase) &&
+                int.TryParse(args[i + 1], out int parsed))
+            {
+                timeoutSeconds = Math.Clamp(parsed, 5, 120);
+                break;
+            }
+        }
+
+        using var watchdog = new System.Threading.Timer(_ =>
+        {
+            Console.Error.WriteLine($"Restore timed out after {timeoutSeconds}s (a hardware HID call may be stalled).");
+            Environment.Exit(2);
+        }, null, TimeSpan.FromSeconds(timeoutSeconds), Timeout.InfiniteTimeSpan);
+
         Console.WriteLine("Restoring original settings recorded by Power Tray...");
         RestoreSummary summary = host.Executor.RestoreAllDetailed();
         foreach (RestoreResourceResult r in summary.Resources)
@@ -496,14 +513,14 @@ internal static class Program
         Console.WriteLine("  status [--json]              Show current state and governor explanation");
         Console.WriteLine("  capabilities [--json]        List verified, read-only, and disabled capabilities");
         Console.WriteLine("  battery [--json]             Show battery telemetry and health estimate");
-        Console.WriteLine("  gpu status [--json]          Wake-safe dGPU D-state (no NVML)");
+        Console.WriteLine("  gpu status [--json]          Wake-safe dGPU D-state (D0-only NVML power/temp)");
         Console.WriteLine("  gpu prefs list [--json]      List HKCU per-app GPU preferences");
         Console.WriteLine("  profiles list [--json]       List safe Level 1 profiles");
         Console.WriteLine("  profile get                  Show active profile settings");
         Console.WriteLine("  profile set <name>           Apply eco|portable|balanced|compute|performance (requires Level 1)");
         Console.WriteLine("  adaptive enable|disable      Toggle adaptive policy switching");
         Console.WriteLine("  diagnostics / explain        Show human-readable decision & recovery diagnostics");
-        Console.WriteLine("  restore                      Restore original Windows power scheme/display/GPU prefs");
+        Console.WriteLine("  restore [--timeout-seconds]  Restore original Windows power scheme/display/GPU prefs");
         Console.WriteLine("  export-diagnostics           Output redacted JSON diagnostics");
     }
 }

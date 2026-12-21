@@ -94,10 +94,10 @@ public sealed class Win32ConflictDetector : IConflictDetector
 {
     private static readonly (string Pattern, string DisplayName, string Impact)[] KnownTools =
     {
-        ("razer synapse", "Razer Synapse", "Coexists in Level 1 — Power Tray manages only its separate Windows plan & display; Razer EC writes stay disabled."),
-        ("razersynapse", "Razer Synapse", "Coexists in Level 1 — Power Tray manages only its separate Windows plan & display; Razer EC writes stay disabled."),
-        ("synapseservice", "Razer Synapse Service", "Coexists in Level 1 — Power Tray manages only its separate Windows plan & display; Razer EC writes stay disabled."),
-        ("razerappengine", "Razer Synapse AppEngine", "Coexists in Level 1 — Power Tray manages only its separate Windows plan & display; Razer EC writes stay disabled."),
+        ("razer synapse", "Razer Synapse", "Coexists with Level 1 Windows plans; if opt-in OEM HID controls are enabled, avoid changing fan, performance, or battery-limit settings in Synapse simultaneously."),
+        ("razersynapse", "Razer Synapse", "Coexists with Level 1 Windows plans; if opt-in OEM HID controls are enabled, avoid changing fan, performance, or battery-limit settings in Synapse simultaneously."),
+        ("synapseservice", "Razer Synapse Service", "Coexists with Level 1 Windows plans; if opt-in OEM HID controls are enabled, avoid changing fan, performance, or battery-limit settings in Synapse simultaneously."),
+        ("razerappengine", "Razer Synapse AppEngine", "Coexists with Level 1 Windows plans; if opt-in OEM HID controls are enabled, avoid changing fan, performance, or battery-limit settings in Synapse simultaneously."),
         ("rzaction", "Razer Action Service", "Background Razer service (coexists in Level 1)."),
         ("razerchroma", "Razer Chroma SDK", "Lighting service; can cause light background activity."),
         ("xtuservice", "Intel XTU Background Service", "Razer factory background service — coexists in Level 1 Windows plan mode."),
@@ -164,7 +164,8 @@ public sealed class Win32ConflictDetector : IConflictDetector
     /// Returns active competing Windows power-plan / CPU-tuning apps that would fight Power Tray
     /// (Intel XTU UI, ThrottleStop, razer-ctl, R-Helper, G-Helper).
     /// RazerAppEngine / Razer Synapse and the factory Intel XTU Background Service coexist cleanly
-    /// with Level 1 because Power Tray never writes to the Razer EC or MSRs.
+    /// with Level 1 Windows power plans; when opt-in Razer OEM HID controls are enabled, Power Tray
+    /// shows a dual-writer advisory and yields if an external controller switches fans back to Auto.
     /// </summary>
     public static IReadOnlyList<string> GetBlockingConflictNames(IReadOnlyList<ConflictEntry> conflicts) =>
         conflicts
@@ -179,6 +180,13 @@ public sealed class Win32ConflictDetector : IConflictDetector
             .Select(c => c.Name)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
+
+    public static bool HasRazerOemControllerRunning(IReadOnlyList<ConflictEntry> conflicts) =>
+        conflicts.Any(c =>
+            c.IsRunning &&
+            (c.Name.Equals("Razer Synapse", StringComparison.OrdinalIgnoreCase) ||
+             c.Name.Equals("Razer Synapse Service", StringComparison.OrdinalIgnoreCase) ||
+             c.Name.Equals("Razer Synapse AppEngine", StringComparison.OrdinalIgnoreCase)));
 
     public static bool HasActivePowerControllerConflict(IReadOnlyList<ConflictEntry> conflicts) =>
         GetBlockingConflictNames(conflicts).Count > 0;

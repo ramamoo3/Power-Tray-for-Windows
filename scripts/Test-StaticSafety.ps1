@@ -24,6 +24,17 @@ function Get-ProjectFiles {
     }
 }
 
+function Remove-CSharpComments {
+    param([string]$Code)
+    # Preserve verbatim/quoted string & char literals while removing /* ... */ and // ... comments.
+    $pattern = '(@"(?:""|[^"])*"|"(?:\\.|[^"\\])*"|''(?:\\.|[^''\\])*'')|(/\*[\s\S]*?\*/|//[^\r\n]*)'
+    return [System.Text.RegularExpressions.Regex]::Replace($Code, $pattern, {
+        param($m)
+        if ($m.Groups[1].Success) { return $m.Groups[1].Value }
+        return ''
+    })
+}
+
 $projectFiles = @(Get-ProjectFiles -BaseDir $resolvedRoot)
 $pkgHits = @()
 $unsafeHits = @()
@@ -51,6 +62,9 @@ if ($unsafeHits.Count -gt 0) {
 
 $srcDir = Join-Path $resolvedRoot "src"
 $elevHits = @()
+$csCount = 0
+$opcodeStatus = "skipped"
+
 if (Test-Path -LiteralPath $srcDir) {
     foreach ($manifest in @(Get-ChildItem -LiteralPath $srcDir -Recurse -File -Filter *.manifest)) {
         $raw = [System.IO.File]::ReadAllText($manifest.FullName)
@@ -59,11 +73,77 @@ if (Test-Path -LiteralPath $srcDir) {
             $elevHits += $manifest.FullName
         }
     }
-}
 
-if ($elevHits.Count -gt 0) {
-    Write-Error ("Elevated application manifest is prohibited in v1: " + ($elevHits -join ", "))
-    exit 1
+    if ($elevHits.Count -gt 0) {
+        Write-Error ("Elevated application manifest is prohibited in v1: " + ($elevHits -join ", "))
+        exit 1
+    }
+
+    # Golden call-site allowlists across src/**/*.cs (excluding bin/obj/.git).
+    $hidAllowlist = @("src/PowerTray.Windows/Win32ThermalFanReader.cs")
+    $httpAllowlist = @("src/PowerTray.Core/ReleaseUpdateService.cs")
+    $nvmlAllowlist = @("src/PowerTray.Windows/Win32GpuMonitor.cs")
+    $violations = @()
+
+    $csFiles = @(Get-ChildItem -LiteralPath $srcDir -Recurse -File -Filter *.cs | Where-Object {
+        $relCheck = $_.FullName.Substring($resolvedRoot.Length)
+        $relCheck -notmatch '(^|[\\/])(obj|bin|\.git)([\\/]|$)'
+    })
+    $csCount = $csFiles.Count
+
+    foreach ($cs in $csFiles) {
+        $rel = $cs.FullName.Substring($resolvedRoot.Length).TrimStart('\', '/').Replace('\', '/')
+        $raw = [System.IO.File]::ReadAllText($cs.FullName)
+        $code = Remove-CSharpComments -Code $raw
+
+        if ($code -match '\bHidD_SetFeature\b' -and ($hidAllowlist -notcontains $rel)) {
+            $violations += "HidD_SetFeature outside allowlist: $rel"
+        }
+        if ($code -match '\b(HttpClient|SocketsHttpHandler|HttpMessageInvoker)\b' -and ($httpAllowlist -notcontains $rel)) {
+            $violations += "HTTP client API outside allowlist: $rel"
+        }
+        if ($code -match '\b(WebClient|HttpWebRequest)\b') {
+            $violations += "Prohibited legacy HTTP API (WebClient/HttpWebRequest): $rel"
+        }
+        if ($code -match '(nvml\.dll|\bnvmlInit)') {
+            if ($nvmlAllowlist -notcontains $rel) {
+                $violations += "NVML reference outside D0-only allowlist: $rel"
+            }
+        }
+    }
+
+    if ($violations.Count -gt 0) {
+        Write-Error ("Static call-site allowlist violation(s):`n - " + ($violations -join "`n - "))
+        exit 1
+    }
+
+    # Verify RazerAuditedWriteCommand enum contains ONLY the 5 audited standard-user SET opcodes.
+    $ecPath = Join-Path $resolvedRoot "src\PowerTray.Core\RazerEcProtocol.cs"
+    if (Test-Path -LiteralPath $ecPath -PathType Leaf) {
+        $ecRaw = [System.IO.File]::ReadAllText($ecPath)
+        $ecCode = Remove-CSharpComments -Code $ecRaw
+        $enumMatch = [System.Text.RegularExpressions.Regex]::Match($ecCode, 'enum\s+RazerAuditedWriteCommand[^{]*\{([^}]*)\}')
+        if (-not $enumMatch.Success) {
+            Write-Error "Could not locate enum RazerAuditedWriteCommand in RazerEcProtocol.cs."
+            exit 1
+        }
+        $body = $enumMatch.Groups[1].Value
+        $foundOpcodes = @([System.Text.RegularExpressions.Regex]::Matches($body, '0x[0-9a-fA-F]+') | ForEach-Object { $_.Value.ToLowerInvariant() } | Sort-Object -Unique)
+        $expectedOpcodes = @("0x0300", "0x0303", "0x0712", "0x0d01", "0x0d02")
+        $forbiddenOpcodes = @("0x0004", "0x0d07", "0x070f")
+        foreach ($bad in $forbiddenOpcodes) {
+            if ($foundOpcodes -contains $bad) {
+                Write-Error "Prohibited Razer EC SET opcode $bad found in RazerAuditedWriteCommand!"
+                exit 1
+            }
+        }
+        $diff = Compare-Object -ReferenceObject $expectedOpcodes -DifferenceObject $foundOpcodes
+        if ($null -ne $diff) {
+            Write-Error ("RazerAuditedWriteCommand opcode set mismatch! Expected: " + ($expectedOpcodes -join ", ") + " | Found: " + ($foundOpcodes -join ", "))
+            exit 1
+        }
+        $opcodeStatus = "5/5-allowlisted"
+    }
 }
 
 if (-not $SkipPsSyntaxCheck) {
@@ -81,5 +161,5 @@ if (-not $SkipPsSyntaxCheck) {
     }
 }
 
-Write-Host "Static safety audit PASSED (files=$($projectFiles.Count), pkgs=0, unsafe=0, elev=0)."
+Write-Host "Static safety audit PASSED (files=$($projectFiles.Count), cs=$csCount, pkgs=0, unsafe=0, elev=0, callSites=ok, ecWriteEnum=$opcodeStatus)."
 exit 0

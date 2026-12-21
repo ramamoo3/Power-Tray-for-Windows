@@ -701,13 +701,18 @@ public partial class DashboardWindow : Window
         bool verified029F = _controller.IsVerifiedBlade16Hid;
         SetOemHidToggle.IsChecked = cfg.AllowAuditedOemHidControls;
         SetOemHidToggle.IsEnabled = verified029F;
-        SetOemHardwareStatusText.Text = verified029F
+        string oemStatus = verified029F
             ? (cfg.AllowAuditedOemHidControls
                 ? (level1
                     ? "Verified Razer Blade 16 (PID 0x029F) connected — controls active."
                     : "Verified Razer Blade 16 (PID 0x029F) connected — turn on Power Control to apply writes.")
                 : "Verified Razer Blade 16 (PID 0x029F) detected — currently read-only.")
             : "No verified Razer Blade 16 (2023, PID 0x029F) HID control interface detected on this laptop.";
+        if (_controller.HasRazerOemCoexistenceWarning)
+        {
+            oemStatus += "\nAdvisory: Razer Synapse is running — avoid changing fan, performance, or battery-limit settings in both apps simultaneously. Power Tray yields if an external controller switches fans back to Auto.";
+        }
+        SetOemHardwareStatusText.Text = oemStatus;
 
         bool showLighting = verified029F && cfg.AllowAuditedOemHidControls;
         SetOemLightingPanel.Visibility = showLighting ? Visibility.Visible : Visibility.Collapsed;
@@ -740,7 +745,11 @@ public partial class DashboardWindow : Window
         bool checking = _controller.IsCheckingForUpdates;
         bool applying = _controller.IsApplyingUpdate;
         UpdateCheckResult? upd = _controller.LatestUpdate;
-        bool canApply = upd is { Status: UpdateCheckStatus.UpdateAvailable, PortableZipAsset: not null, ChecksumsAsset: not null };
+        bool hasDownloadableUpdate = upd is { Status: UpdateCheckStatus.UpdateAvailable };
+        bool canSelfApply = hasDownloadableUpdate &&
+                            ReleaseUpdateService.IsCryptographicAuthenticityConfigured &&
+                            upd!.SignatureAsset is not null &&
+                            (upd.PortableZipAsset is not null || upd.SetupExeAsset is not null);
         bool safetyBlocked = _controller.FanStatus.NeedsSupervision ||
                              _controller.CachedJournal.HasFanSafetyObligation ||
                              _controller.CachedJournal.HasAnyPendingResource;
@@ -748,14 +757,21 @@ public partial class DashboardWindow : Window
         BtnCheckUpdates.IsEnabled = !checking && !applying;
         BtnCheckUpdates.Content = checking ? "Checking…" : "Check for updates";
 
-        if (canApply)
+        if (canSelfApply)
         {
             BtnApplyUpdate.Visibility = Visibility.Visible;
             BtnApplyUpdate.IsEnabled = !applying && !checking && !safetyBlocked;
             BtnApplyUpdate.Content = applying ? "Updating…" : $"Download & Update to v{upd!.LatestVersion}";
             BtnApplyUpdate.ToolTip = safetyBlocked
                 ? "Return fans to OEM Auto and resolve pending restore changes before updating."
-                : "Downloads the portable ZIP + SHA256SUMS.txt, verifies SHA-256, backs up, updates, and restarts.";
+                : "Verifies detached ECDSA signature + SHA-256 checksum, then installs and restarts.";
+        }
+        else if (hasDownloadableUpdate)
+        {
+            BtnApplyUpdate.Visibility = Visibility.Visible;
+            BtnApplyUpdate.IsEnabled = !checking && !applying;
+            BtnApplyUpdate.Content = $"Download v{upd!.LatestVersion} on GitHub…";
+            BtnApplyUpdate.ToolTip = "Automatic in-app install is disabled until releases are cryptographically signed. Download from GitHub Releases and verify SHA256SUMS.txt.";
         }
         else
         {

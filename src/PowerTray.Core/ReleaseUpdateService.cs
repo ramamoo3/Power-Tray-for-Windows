@@ -30,29 +30,48 @@ public sealed record UpdateCheckResult(
     ReleaseAssetInfo? PortableZipAsset,
     ReleaseAssetInfo? ChecksumsAsset,
     string Message,
-    DateTimeOffset CheckedAtUtc);
+    DateTimeOffset CheckedAtUtc,
+    ReleaseAssetInfo? SetupExeAsset = null,
+    ReleaseAssetInfo? SignatureAsset = null,
+    bool IsRateLimitedFallback = false);
 
 /// <summary>
-/// Zero-dependency, allowlisted, SHA-256-verified GitHub Releases updater.
+/// Zero-dependency, allowlisted, fail-closed GitHub Releases updater.
 /// - Never contacts GitHub unless the user clicks "Check for updates" or opts in via Settings.
-/// - Strictly allowlists https://api.github.com/repos/ramamoo3/Power-Tray-for-Windows/...
-///   and https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/... (plus *.githubusercontent.com redirects).
-/// - Hard-aborts on missing/mismatched SHA256SUMS.txt, oversize downloads (>250 MB), or zip-slip entries.
-/// - Note: releases are currently unsigned, so SHA-256 verification protects download integrity
-///   against corruption/wrong-asset swaps, not against a compromised GitHub release account.
+/// - Strictly allowlists https://api.github.com/repos/ramamoo3/Power-Tray-for-Windows/...,
+///   https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/...,
+///   and exact CDN redirect hosts objects.githubusercontent.com / release-assets.githubusercontent.com.
+/// - Protects authenticity with detached ECDSA P-256 signature verification over SHA256SUMS.txt
+///   (SHA256SUMS.txt.sig) against PinnedReleaseSigningPublicKeyPem. Until a signing key is pinned
+///   and releases ship SHA256SUMS.txt.sig, automatic in-app install FAILS CLOSED and directs users
+///   to GitHub Releases manually.
 /// </summary>
 public sealed class ReleaseUpdateService : IDisposable
 {
     public const string RepoOwner = "ramamoo3";
     public const string RepoName = "Power-Tray-for-Windows";
     public const string LatestReleaseApiUrl = $"https://api.github.com/repos/{RepoOwner}/{RepoName}/releases/latest";
+    public const string LatestReleaseHtmlUrl = $"https://github.com/{RepoOwner}/{RepoName}/releases/latest";
     public const string ReleasesPageUrl = $"https://github.com/{RepoOwner}/{RepoName}/releases";
     public const long MaxAssetBytes = 250L * 1024 * 1024;
     public const long MaxMetadataBytes = 2L * 1024 * 1024;
     public const string ChecksumsFileName = "SHA256SUMS.txt";
+    public const string SignatureFileName = "SHA256SUMS.txt.sig";
+
+    /// <summary>
+    /// Pinned offline ECDSA P-256 SPKI PEM public key used to verify SHA256SUMS.txt.sig.
+    /// Intentionally null until a dedicated offline release-signing key is provisioned; while null,
+    /// automatic in-app installation fails closed (check-only + open GitHub Releases).
+    /// </summary>
+    public const string? PinnedReleaseSigningPublicKeyPem = null;
+
+    public static bool IsCryptographicAuthenticityConfigured => !string.IsNullOrWhiteSpace(PinnedReleaseSigningPublicKeyPem);
 
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
+    private readonly object _etagLock = new();
+    private string? _lastEtag;
+    private UpdateCheckResult? _lastCachedCheck;
 
     public ReleaseUpdateService(HttpClient? httpClient = null)
     {
@@ -134,13 +153,49 @@ public sealed class ReleaseUpdateService : IDisposable
         }
 
         if (isRedirect &&
-            (uri.Host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase) ||
-             uri.Host.Equals("githubusercontent.com", StringComparison.OrdinalIgnoreCase)))
+            (uri.Host.Equals("objects.githubusercontent.com", StringComparison.OrdinalIgnoreCase) ||
+             uri.Host.Equals("release-assets.githubusercontent.com", StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }
 
         return false;
+    }
+
+    public static bool IsAllowedReleasesTagUri(Uri uri) =>
+        uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) &&
+        uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) &&
+        uri.AbsolutePath.StartsWith($"/{RepoOwner}/{RepoName}/releases/tag/", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsInnoSetupInstall(string installDir) =>
+        !string.IsNullOrWhiteSpace(installDir) &&
+        File.Exists(Path.Combine(installDir, "unins000.exe"));
+
+    public static bool VerifyDetachedSignature(byte[] payload, string base64Signature, string publicKeyPem)
+    {
+        if (payload is null || payload.Length == 0 ||
+            string.IsNullOrWhiteSpace(base64Signature) ||
+            string.IsNullOrWhiteSpace(publicKeyPem))
+        {
+            return false;
+        }
+
+        try
+        {
+            byte[] sigBytes = Convert.FromBase64String(base64Signature.Trim());
+            if (sigBytes.Length == 0)
+            {
+                return false;
+            }
+
+            using var ecdsa = ECDsa.Create();
+            ecdsa.ImportFromPem(publicKeyPem.AsSpan());
+            return ecdsa.VerifyData(payload, sigBytes, HashAlgorithmName.SHA256);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     public static UpdateCheckResult ParseReleaseJson(string json, string currentVersion, DateTimeOffset? nowUtc = null)
@@ -195,8 +250,11 @@ public sealed class ReleaseUpdateService : IDisposable
             }
 
             string expectedZip = $"PowerTray-Portable-{latestStr}-win-x64.zip";
+            string expectedSetup = $"PowerTray-Setup-{latestStr}-x64.exe";
             ReleaseAssetInfo? zipAsset = null;
+            ReleaseAssetInfo? setupAsset = null;
             ReleaseAssetInfo? sumsAsset = null;
+            ReleaseAssetInfo? sigAsset = null;
 
             if (root.TryGetProperty("assets", out JsonElement assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
             {
@@ -220,6 +278,13 @@ public sealed class ReleaseUpdateService : IDisposable
                             zipAsset = new ReleaseAssetInfo(name, dl, size);
                         }
                     }
+                    else if (name.Equals(expectedSetup, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (size > 0 && size <= MaxAssetBytes)
+                        {
+                            setupAsset = new ReleaseAssetInfo(name, dl, size);
+                        }
+                    }
                     else if (name.Equals(ChecksumsFileName, StringComparison.OrdinalIgnoreCase))
                     {
                         if (size > 0 && size <= MaxMetadataBytes)
@@ -227,17 +292,33 @@ public sealed class ReleaseUpdateService : IDisposable
                             sumsAsset = new ReleaseAssetInfo(name, dl, size);
                         }
                     }
+                    else if (name.Equals(SignatureFileName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (size > 0 && size <= MaxMetadataBytes)
+                        {
+                            sigAsset = new ReleaseAssetInfo(name, dl, size);
+                        }
+                    }
                 }
             }
 
-            if (zipAsset is null || sumsAsset is null)
+            if ((zipAsset is null && setupAsset is null) || sumsAsset is null)
             {
                 return new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, currentVersion, latestStr, body, safePageUrl, zipAsset, sumsAsset,
-                    $"v{latestStr} is available on GitHub (in-app download requires {expectedZip} and {ChecksumsFileName}).", ts);
+                    $"v{latestStr} is available on GitHub (download manually from Releases; missing expected package or {ChecksumsFileName}).", ts,
+                    SetupExeAsset: setupAsset, SignatureAsset: sigAsset);
+            }
+
+            if (!IsCryptographicAuthenticityConfigured || sigAsset is null)
+            {
+                return new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, currentVersion, latestStr, body, safePageUrl, zipAsset, sumsAsset,
+                    $"Update available: v{latestStr} (installed v{currentVersion}). Automatic in-app install is disabled until releases are cryptographically signed — download from GitHub Releases.", ts,
+                    SetupExeAsset: setupAsset, SignatureAsset: sigAsset);
             }
 
             return new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, currentVersion, latestStr, body, safePageUrl, zipAsset, sumsAsset,
-                $"Update available: v{latestStr} (installed v{currentVersion}).", ts);
+                $"Update available: v{latestStr} (installed v{currentVersion}).", ts,
+                SetupExeAsset: setupAsset, SignatureAsset: sigAsset);
         }
         catch (Exception ex)
         {
@@ -379,8 +460,31 @@ public sealed class ReleaseUpdateService : IDisposable
 
         try
         {
+            string? etag;
+            UpdateCheckResult? cached;
+            lock (_etagLock)
+            {
+                etag = _lastEtag;
+                cached = _lastCachedCheck;
+            }
+
             using var req = new HttpRequestMessage(HttpMethod.Get, apiUri);
+            if (!string.IsNullOrWhiteSpace(etag) && cached is not null)
+            {
+                req.Headers.TryAddWithoutValidation("If-None-Match", etag);
+            }
+
             using HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (resp.StatusCode == HttpStatusCode.NotModified && cached is not null)
+            {
+                return cached with { CheckedAtUtc = DateTimeOffset.UtcNow };
+            }
+
+            if (resp.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
+            {
+                return await CheckViaLatestReleaseRedirectAsync(currentVersion, ct).ConfigureAwait(false);
+            }
+
             if (!resp.IsSuccessStatusCode)
             {
                 return new UpdateCheckResult(UpdateCheckStatus.Error, currentVersion, null, null, ReleasesPageUrl, null, null,
@@ -389,7 +493,22 @@ public sealed class ReleaseUpdateService : IDisposable
 
             byte[] bytes = await ReadBoundedBytesAsync(resp.Content, MaxMetadataBytes, ct).ConfigureAwait(false);
             string json = Encoding.UTF8.GetString(bytes);
-            return ParseReleaseJson(json, currentVersion, DateTimeOffset.UtcNow);
+            UpdateCheckResult parsed = ParseReleaseJson(json, currentVersion, DateTimeOffset.UtcNow);
+
+            if (parsed.Status is UpdateCheckStatus.UpToDate or UpdateCheckStatus.UpdateAvailable)
+            {
+                string? newEtag = resp.Headers.ETag?.ToString();
+                if (!string.IsNullOrWhiteSpace(newEtag))
+                {
+                    lock (_etagLock)
+                    {
+                        _lastEtag = newEtag;
+                        _lastCachedCheck = parsed;
+                    }
+                }
+            }
+
+            return parsed;
         }
         catch (Exception ex)
         {
@@ -398,22 +517,89 @@ public sealed class ReleaseUpdateService : IDisposable
         }
     }
 
+    private async Task<UpdateCheckResult> CheckViaLatestReleaseRedirectAsync(string currentVersion, CancellationToken ct)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        if (!TryParseSemVer(currentVersion, out Version currentVer))
+        {
+            return new UpdateCheckResult(UpdateCheckStatus.Error, currentVersion, null, null, ReleasesPageUrl, null, null,
+                "GitHub API rate limit reached and current version is invalid.", now, IsRateLimitedFallback: true);
+        }
+
+        try
+        {
+            using var headReq = new HttpRequestMessage(HttpMethod.Head, new Uri(LatestReleaseHtmlUrl));
+            using HttpResponseMessage headResp = await _http.SendAsync(headReq, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if ((int)headResp.StatusCode is not (301 or 302 or 303 or 307 or 308) || headResp.Headers.Location is null)
+            {
+                return new UpdateCheckResult(UpdateCheckStatus.Error, currentVersion, null, null, ReleasesPageUrl, null, null,
+                    $"GitHub API rate limit reached and redirect fallback returned HTTP {(int)headResp.StatusCode}.", now, IsRateLimitedFallback: true);
+            }
+
+            Uri location = headResp.Headers.Location.IsAbsoluteUri
+                ? headResp.Headers.Location
+                : new Uri(new Uri(LatestReleaseHtmlUrl), headResp.Headers.Location);
+            if (!IsAllowedReleasesTagUri(location))
+            {
+                return new UpdateCheckResult(UpdateCheckStatus.Error, currentVersion, null, null, ReleasesPageUrl, null, null,
+                    "GitHub API rate limit fallback blocked an untrusted redirect URL.", now, IsRateLimitedFallback: true);
+            }
+
+            string tagPrefix = $"/{RepoOwner}/{RepoName}/releases/tag/";
+            string tag = location.AbsolutePath[tagPrefix.Length..].Trim('/');
+            if (!TryParseSemVer(tag, out Version latestVer))
+            {
+                return new UpdateCheckResult(UpdateCheckStatus.UpToDate, currentVersion, null, null, location.ToString(), null, null,
+                    $"Checked via GitHub redirect (API rate-limited); latest tag '{tag}' is not a stable SemVer release.", now, IsRateLimitedFallback: true);
+            }
+
+            string latestStr = $"{latestVer.Major}.{latestVer.Minor}.{latestVer.Build}";
+            if (latestVer <= currentVer)
+            {
+                return new UpdateCheckResult(UpdateCheckStatus.UpToDate, currentVersion, latestStr, null, location.ToString(), null, null,
+                    $"You are up to date (v{currentVersion}, checked via redirect while API rate-limited).", now, IsRateLimitedFallback: true);
+            }
+
+            return new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, currentVersion, latestStr, null, location.ToString(), null, null,
+                $"Update available: v{latestStr} (checked via redirect while GitHub API is rate-limited). Open GitHub Releases to download.", now,
+                IsRateLimitedFallback: true);
+        }
+        catch (Exception ex)
+        {
+            return new UpdateCheckResult(UpdateCheckStatus.Error, currentVersion, null, null, ReleasesPageUrl, null, null,
+                $"GitHub API rate limit reached and redirect fallback failed: {ex.Message}", now, IsRateLimitedFallback: true);
+        }
+    }
+
     /// <summary>
-    /// Downloads the release ZIP and SHA256SUMS.txt into an isolated temp folder, verifies SHA-256,
-    /// validates zero zip-slip, extracts cleanly, and returns the path to the detached PowerShell swap script.
+    /// Downloads SHA256SUMS.txt + detached signature SHA256SUMS.txt.sig into an isolated temp folder,
+    /// verifies the ECDSA P-256 signature against the pinned public key BEFORE downloading any executable,
+    /// verifies SHA-256, chooses Setup EXE for Inno installs or zip-slip-checked portable ZIP otherwise,
+    /// and returns the path to the detached PowerShell apply script.
+    /// Fails closed whenever no signing public key is pinned or the release lacks SHA256SUMS.txt.sig.
     /// </summary>
     public async Task<(bool Succeeded, string? ScriptPath, string? StagingDir, string Message)> DownloadAndStageUpdateAsync(
         UpdateCheckResult check,
         string installDir,
         IProgress<string>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? pinnedPublicKeyPemOverride = null)
     {
+        string? effectivePem = string.IsNullOrWhiteSpace(pinnedPublicKeyPemOverride)
+            ? PinnedReleaseSigningPublicKeyPem
+            : pinnedPublicKeyPemOverride;
+
+        if (string.IsNullOrWhiteSpace(effectivePem) || check.SignatureAsset is null)
+        {
+            return (false, null, null,
+                "Automatic in-app install is disabled because releases are not yet cryptographically signed (missing pinned public key or SHA256SUMS.txt.sig). Download manually from GitHub Releases and verify SHA256SUMS.txt.");
+        }
+
         if (check.Status != UpdateCheckStatus.UpdateAvailable ||
             check.LatestVersion is null ||
-            check.PortableZipAsset is null ||
             check.ChecksumsAsset is null)
         {
-            return (false, null, null, "No verified portable update package is available for in-app installation.");
+            return (false, null, null, "No verified update package is available for in-app installation.");
         }
 
         string canonInstall = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -422,43 +608,70 @@ public sealed class ReleaseUpdateService : IDisposable
             return (false, null, null, "Cannot determine current PowerTray.exe install folder.");
         }
 
-        string assetFileName = Path.GetFileName(check.PortableZipAsset.FileName);
+        bool useInnoSetup = IsInnoSetupInstall(canonInstall) && check.SetupExeAsset is not null;
+        ReleaseAssetInfo? targetAsset = useInnoSetup ? check.SetupExeAsset : check.PortableZipAsset;
+        if (targetAsset is null)
+        {
+            return (false, null, null, "No matching update package asset is available for this installation type.");
+        }
+
+        string assetFileName = Path.GetFileName(targetAsset.FileName);
         if (string.IsNullOrWhiteSpace(assetFileName) ||
-            !string.Equals(assetFileName, check.PortableZipAsset.FileName, StringComparison.Ordinal))
+            !string.Equals(assetFileName, targetAsset.FileName, StringComparison.Ordinal))
         {
             return (false, null, null, "Update asset filename is invalid.");
         }
 
         string workRoot = Path.Combine(Path.GetTempPath(), $"PowerTray-Update-{check.LatestVersion}-{Guid.NewGuid():N}");
         string stagingDir = Path.Combine(workRoot, "staged");
-        string zipPath = Path.Combine(workRoot, assetFileName);
+        string assetPath = Path.Combine(workRoot, assetFileName);
         string sumsPath = Path.Combine(workRoot, ChecksumsFileName);
+        string sigPath = Path.Combine(workRoot, SignatureFileName);
 
         try
         {
             Directory.CreateDirectory(stagingDir);
 
-            progress?.Report($"Downloading {ChecksumsFileName}…");
+            progress?.Report($"Downloading {ChecksumsFileName} & signature…");
             await DownloadAllowlistedFileAsync(new Uri(check.ChecksumsAsset.DownloadUrl), sumsPath, MaxMetadataBytes, ct).ConfigureAwait(false);
-            string sumsText = await File.ReadAllTextAsync(sumsPath, Encoding.UTF8, ct).ConfigureAwait(false);
-            if (!ParseSha256Sums(sumsText, check.PortableZipAsset.FileName, out string expectedSha))
+            await DownloadAllowlistedFileAsync(new Uri(check.SignatureAsset.DownloadUrl), sigPath, MaxMetadataBytes, ct).ConfigureAwait(false);
+
+            progress?.Report("Verifying detached release signature…");
+            byte[] sumsRawBytes = await File.ReadAllBytesAsync(sumsPath, ct).ConfigureAwait(false);
+            string sigText = await File.ReadAllTextAsync(sigPath, Encoding.UTF8, ct).ConfigureAwait(false);
+            if (!VerifyDetachedSignature(sumsRawBytes, sigText, effectivePem))
             {
                 CleanupQuietly(workRoot);
-                return (false, null, null, $"Could not find a valid SHA-256 entry for {check.PortableZipAsset.FileName} in {ChecksumsFileName}.");
+                return (false, null, null, "Release signature verification FAILED — update aborted and temporary files deleted.");
+            }
+
+            string sumsText = Encoding.UTF8.GetString(sumsRawBytes);
+            if (!ParseSha256Sums(sumsText, targetAsset.FileName, out string expectedSha))
+            {
+                CleanupQuietly(workRoot);
+                return (false, null, null, $"Could not find a valid SHA-256 entry for {targetAsset.FileName} in {ChecksumsFileName}.");
             }
 
             progress?.Report($"Downloading v{check.LatestVersion}…");
-            await DownloadAllowlistedFileAsync(new Uri(check.PortableZipAsset.DownloadUrl), zipPath, MaxAssetBytes, ct).ConfigureAwait(false);
+            await DownloadAllowlistedFileAsync(new Uri(targetAsset.DownloadUrl), assetPath, MaxAssetBytes, ct).ConfigureAwait(false);
 
             progress?.Report("Verifying SHA-256 checksum…");
-            if (!VerifyFileSha256(zipPath, expectedSha))
+            if (!VerifyFileSha256(assetPath, expectedSha))
             {
                 CleanupQuietly(workRoot);
                 return (false, null, null, "SHA-256 verification FAILED — update aborted and temporary files deleted.");
             }
 
+            if (useInnoSetup)
+            {
+                string innoScriptPath = Path.Combine(workRoot, "Apply-InnoUpdate.ps1");
+                string innoScript = BuildInnoUpdaterScript(canonInstall, assetPath, workRoot, check.LatestVersion, Environment.UserName);
+                await File.WriteAllTextAsync(innoScriptPath, innoScript, new UTF8Encoding(false), ct).ConfigureAwait(false);
+                return (true, innoScriptPath, workRoot, $"Verified signed v{check.LatestVersion} installer. Ready to restart and apply.");
+            }
+
             progress?.Report("Extracting & validating archive…");
-            using (ZipArchive archive = ZipFile.OpenRead(zipPath))
+            using (ZipArchive archive = ZipFile.OpenRead(assetPath))
             {
                 if (!ValidateZipEntriesNoSlip(archive, stagingDir, out string zipErr))
                 {
@@ -493,13 +706,66 @@ public sealed class ReleaseUpdateService : IDisposable
             string script = BuildUpdaterScript(canonInstall, stagingDir, workRoot, check.LatestVersion, Environment.UserName);
             await File.WriteAllTextAsync(scriptPath, script, new UTF8Encoding(false), ct).ConfigureAwait(false);
 
-            return (true, scriptPath, stagingDir, $"Verified v{check.LatestVersion} (SHA-256 matched). Ready to restart and apply.");
+            return (true, scriptPath, stagingDir, $"Verified signed v{check.LatestVersion} (ECDSA + SHA-256 matched). Ready to restart and apply.");
         }
         catch (Exception ex)
         {
             CleanupQuietly(workRoot);
             return (false, null, null, $"Update download failed: {ex.Message}");
         }
+    }
+
+    public static string BuildInnoUpdaterScript(
+        string installDir,
+        string setupExePath,
+        string workRoot,
+        string targetVersion,
+        string userName)
+    {
+        static string EscPs(string s) => s.Replace("'", "''", StringComparison.Ordinal);
+
+        return $@"$ErrorActionPreference = 'Stop'
+$installDir = '{EscPs(installDir)}'
+$setupExe = '{EscPs(setupExePath)}'
+$workRoot = '{EscPs(workRoot)}'
+$targetVersion = '{EscPs(targetVersion)}'
+$exitEventName = 'Local\PowerTray.RequestExit.{EscPs(userName)}'
+$exePath = Join-Path $installDir 'PowerTray.exe'
+
+function Get-MatchingProcs {{
+    @(Get-Process -Name 'PowerTray' -ErrorAction SilentlyContinue | Where-Object {{
+        try {{ $_.MainModule.FileName.Equals($exePath, [StringComparison]::OrdinalIgnoreCase) }} catch {{ $false }}
+    }})
+}}
+
+try {{
+    $ev = [System.Threading.EventWaitHandle]::OpenExisting($exitEventName)
+    try {{ $null = $ev.Set() }} finally {{ $ev.Dispose() }}
+}} catch {{ }}
+
+$deadline = [DateTime]::UtcNow.AddSeconds(12)
+while ([DateTime]::UtcNow -lt $deadline) {{
+    if ((Get-MatchingProcs).Count -eq 0) {{ break }}
+    Start-Sleep -Milliseconds 250
+}}
+if ((Get-MatchingProcs).Count -gt 0) {{
+    exit 2
+}}
+
+try {{
+    $proc = Start-Process -FilePath $setupExe -ArgumentList '/SILENT','/CLOSEAPPLICATIONS' -Wait -PassThru
+    if ($proc.ExitCode -ne 0) {{
+        exit $proc.ExitCode
+    }}
+    if (Test-Path -LiteralPath $exePath -PathType Leaf) {{
+        Start-Process -FilePath $exePath -WorkingDirectory $installDir -ErrorAction SilentlyContinue | Out-Null
+    }}
+    Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+    exit 0
+}} catch {{
+    exit 1
+}}
+";
     }
 
     public static string BuildUpdaterScript(

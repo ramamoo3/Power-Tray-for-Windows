@@ -5,7 +5,7 @@
 ; Cancels uninstall cleanly (leaving files, registry, and recovery journal intact) if restore fails.
 
 #ifndef AppVersion
-  #define AppVersion "1.2.4"
+  #define AppVersion "1.3.0"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\dist\publish-x64"
@@ -64,6 +64,42 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\PowerTray.exe"; Description: "Launch Power Tray for Windows"; Flags: nowait postinstall skipifsilent
 
 [Code]
+function HasForceUninstallParam(): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+  begin
+    if CompareText(ParamStr(I), '/FORCEUNINSTALL') = 0 then
+    begin
+      Result := True;
+      exit;
+    end;
+  end;
+end;
+
+function ConfirmAbandonRestore(const DetailMsg: string): Boolean;
+begin
+  if UninstallSilent then
+  begin
+    Result := HasForceUninstallParam();
+    if Result then
+      Log('WARNING: /FORCEUNINSTALL supplied; abandoning incomplete restore: ' + DetailMsg)
+    else
+      Log('Uninstall cancelled in silent mode (pass /FORCEUNINSTALL to override): ' + DetailMsg);
+    exit;
+  end;
+
+  Result := MsgBox(
+    DetailMsg + #13#10#13#10 +
+    'Click NO (recommended) to cancel uninstall and keep recovery tools intact.' + #13#10 +
+    'Click YES to abandon restore and uninstall Power Tray anyway (warning: persistent firmware settings such as a Battery Care charge limit may remain active until reset).',
+    mbError, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+  if Result then
+    Log('WARNING: User chose to abandon incomplete restore and continue uninstall: ' + DetailMsg);
+end;
+
 function InitializeUninstall(): Boolean;
 var
   CliPath: string;
@@ -74,42 +110,26 @@ begin
 
   if not FileExists(CliPath) then
   begin
-    if not UninstallSilent then
-    begin
-      MsgBox(
-        'Power Tray cannot verify recovery because PowerTray.Cli.exe is missing:' + #13#10 +
-        CliPath + #13#10#13#10 +
-        'Uninstall has been cancelled so your settings and recovery journal remain intact.',
-        mbError, MB_OK);
-    end;
-    Log('Uninstall cancelled: missing recovery CLI at ' + CliPath);
+    Log('Missing recovery CLI at ' + CliPath);
+    Result := ConfirmAbandonRestore(
+      'Power Tray cannot verify recovery because PowerTray.Cli.exe is missing:' + #13#10 + CliPath);
     exit;
   end;
 
-  if not Exec(CliPath, 'restore', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+  if not Exec(CliPath, 'restore --timeout-seconds 25', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) then
   begin
-    if not UninstallSilent then
-    begin
-      MsgBox(
-        'Power Tray failed to launch PowerTray.Cli.exe restore (error code ' + IntToStr(ResultCode) + ').' + #13#10#13#10 +
-        'Uninstall has been cancelled so binaries and recovery data remain available for retry.',
-        mbError, MB_OK);
-    end;
-    Log('Uninstall cancelled: failed to launch restore CLI, error ' + IntToStr(ResultCode));
+    Log('Failed to launch restore CLI, error ' + IntToStr(ResultCode));
+    Result := ConfirmAbandonRestore(
+      'Power Tray failed to launch PowerTray.Cli.exe restore (error code ' + IntToStr(ResultCode) + ').');
     exit;
   end;
 
   if ResultCode <> 0 then
   begin
-    if not UninstallSilent then
-    begin
-      MsgBox(
-        'Power Tray could not complete restoring original settings (exit code ' + IntToStr(ResultCode) + ').' + #13#10#13#10 +
-        'Uninstall has been cancelled so binaries, registration, and your recovery journal remain intact.' + #13#10 +
-        'Run "' + CliPath + '" restore from a terminal to inspect remaining items, then retry uninstall.',
-        mbError, MB_OK);
-    end;
-    Log('Uninstall cancelled: restore CLI returned exit code ' + IntToStr(ResultCode));
+    Log('Restore CLI returned exit code ' + IntToStr(ResultCode));
+    Result := ConfirmAbandonRestore(
+      'Power Tray could not complete restoring original settings (exit code ' + IntToStr(ResultCode) + ').' + #13#10 +
+      'Run "' + CliPath + '" restore from a terminal to inspect remaining items.');
     exit;
   end;
 

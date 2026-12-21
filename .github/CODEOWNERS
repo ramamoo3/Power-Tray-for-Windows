@@ -1,0 +1,6 @@
+# Security-sensitive paths require maintainer review.
+/src/PowerTray.Safety/ @ramamoo3
+/src/PowerTray.Core/RazerEcProtocol.cs @ramamoo3
+/src/PowerTray.Core/ReleaseUpdateService.cs @ramamoo3
+/scripts/Test-StaticSafety.ps1 @ramamoo3
+/.github/workflows/ @ramamoo3

@@ -79,6 +79,7 @@ internal sealed class AppController : IDisposable
     public long InventoryVersion => Interlocked.Read(ref _inventoryVersion);
     public bool FingerprintValid { get; private set; }
     public bool HasActiveConflict { get; private set; }
+    public bool HasRazerOemCoexistenceWarning { get; private set; }
     public IReadOnlyList<string> BlockingConflictNames { get; private set; } = Array.Empty<string>();
     public string? LastBannerMessage
     {
@@ -260,6 +261,7 @@ internal sealed class AppController : IDisposable
             : _host.FingerprintCache.VerifyReadOnly(Inventory.Fingerprint).Valid;
         BlockingConflictNames = Win32ConflictDetector.GetBlockingConflictNames(Inventory.Conflicts);
         HasActiveConflict = BlockingConflictNames.Count > 0;
+        HasRazerOemCoexistenceWarning = Config.AllowAuditedOemHidControls && Win32ConflictDetector.HasRazerOemControllerRunning(Inventory.Conflicts);
         _lastConflictCheckUtc = _host.Clock.UtcNow;
 
         // Reconcile interrupted/safety obligations BEFORE automation or new OEM writes,
@@ -605,6 +607,7 @@ internal sealed class AppController : IDisposable
             : _host.FingerprintCache.VerifyReadOnly(Inventory.Fingerprint).Valid;
         BlockingConflictNames = Win32ConflictDetector.GetBlockingConflictNames(Inventory.Conflicts);
         HasActiveConflict = BlockingConflictNames.Count > 0;
+        HasRazerOemCoexistenceWarning = Config.AllowAuditedOemHidControls && Win32ConflictDetector.HasRazerOemControllerRunning(Inventory.Conflicts);
         _lastConflictCheckUtc = _host.Clock.UtcNow;
         Capabilities = _host.EvaluateCapabilities(Config, Inventory);
         JournalReadResult journalRead = _host.Journal.ReadDetailed();
@@ -625,8 +628,10 @@ internal sealed class AppController : IDisposable
         bool shouldCheckConflicts = Config.AccessLevel == AccessLevel.Level1WindowsSafe || _isUiVisible;
         if (shouldCheckConflicts && (_host.Clock.UtcNow - _lastConflictCheckUtc) >= TimeSpan.FromSeconds(30))
         {
-            BlockingConflictNames = Win32ConflictDetector.GetBlockingConflictNames(_host.Conflicts.DetectConflicts());
+            IReadOnlyList<ConflictEntry> detected = _host.Conflicts.DetectConflicts();
+            BlockingConflictNames = Win32ConflictDetector.GetBlockingConflictNames(detected);
             HasActiveConflict = BlockingConflictNames.Count > 0;
+            HasRazerOemCoexistenceWarning = Config.AllowAuditedOemHidControls && Win32ConflictDetector.HasRazerOemControllerRunning(detected);
             _lastConflictCheckUtc = _host.Clock.UtcNow;
         }
 
@@ -637,6 +642,15 @@ internal sealed class AppController : IDisposable
         Snapshot = _host.CollectTelemetry(Config, suspended: _isSuspended, displayOff: _isSessionLocked, scope: scope);
         History.Add(Snapshot);
         UpdateMonotonicThermalTimestamps(Snapshot);
+
+        if (_fanCoordinator.GetStatus().State == FanControlState.ManualConfirmed &&
+            Snapshot.Thermal.EcFanMode is { IsAvailable: true, Value: "Auto" } &&
+            _fanCoordinator.HandleExternalAutoOverride("External controller (e.g. Razer Synapse) returned fans to OEM Auto."))
+        {
+            UpdateCachedJournal(_host.Journal.ReadDetailed());
+            _logger.Log("THERMAL_WATCHDOG", "Yielded manual fan supervision: fresh EC read-back reported Auto.", Config.PersistDiagnosticLogs);
+            SetBanner("Fans returned to OEM Auto externally — Power Tray yielded manual control.", isSuccess: true);
+        }
 
         if (_fanCoordinator.IsSupervisionActive)
         {
@@ -983,12 +997,24 @@ internal sealed class AppController : IDisposable
             latest = _latestUpdate;
         }
 
-        if (latest is null || latest.Status != UpdateCheckStatus.UpdateAvailable ||
-            latest.PortableZipAsset is null || latest.ChecksumsAsset is null)
+        if (!ReleaseUpdateService.IsCryptographicAuthenticityConfigured || latest?.SignatureAsset is null)
+        {
+            OpenReleaseUrl(latest?.ReleasePageUrl);
+            lock (_cacheLock)
+            {
+                _updateStatusMessage = "Opened GitHub Releases — automatic in-app install is disabled until releases are cryptographically signed.";
+            }
+            StateUpdated?.Invoke();
+            return;
+        }
+
+        if (latest.Status != UpdateCheckStatus.UpdateAvailable ||
+            (latest.PortableZipAsset is null && latest.SetupExeAsset is null) ||
+            latest.ChecksumsAsset is null)
         {
             lock (_cacheLock)
             {
-                _updateStatusMessage = "No verified portable update package is currently ready to install.";
+                _updateStatusMessage = "No signed update package is currently ready to install.";
             }
             StateUpdated?.Invoke();
             return;
@@ -1113,11 +1139,17 @@ internal sealed class AppController : IDisposable
         });
     }
 
-    public void OpenReleasesPage()
+    public void OpenReleasesPage() => OpenReleaseUrl(ReleaseUpdateService.ReleasesPageUrl);
+
+    private static void OpenReleaseUrl(string? url)
     {
+        string safeUrl = url is not null &&
+                         url.StartsWith($"https://github.com/{ReleaseUpdateService.RepoOwner}/{ReleaseUpdateService.RepoName}/", StringComparison.OrdinalIgnoreCase)
+            ? url
+            : ReleaseUpdateService.ReleasesPageUrl;
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://github.com/ramamoo3/Power-Tray-for-Windows/releases")
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(safeUrl)
             {
                 UseShellExecute = true,
             });
@@ -1248,6 +1280,7 @@ internal sealed class AppController : IDisposable
             }
         }
         Config.AllowAuditedOemHidControls = enabled;
+        HasRazerOemCoexistenceWarning = enabled && Win32ConflictDetector.HasRazerOemControllerRunning(_host.Conflicts.DetectConflicts());
         _host.ConfigStore.Save(Config);
         Capabilities = _host.EvaluateCapabilities(Config, Inventory);
         Interlocked.Increment(ref _inventoryVersion);

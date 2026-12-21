@@ -1,4 +1,10 @@
-# Power Tray v1.0 — Full 5-Batch CTO Audit Report
+# Power Tray v1.0 — Full 5-Batch CTO Audit Report (Historical Snapshot)
+
+> **Important Disclosure:** This document is a **historical internal engineering log** covering `v1.0.0-alpha.7` through the `v1.2-audit` hardening branch — **not** an independent third-party security audit. Later releases intentionally superseded two earlier statements recorded in Batch 6 below:
+> - `v1.1.0` added **5 opt-in, compile-time-allowlisted standard-user `0x029F` HID SET opcodes** (`0x0d02`, `0x0d01`, `0x0712`, `0x0303`, `0x0300`, OFF by default).
+> - `v1.2.4` added **D0-only read-only `nvml.dll` power/temperature telemetry** strictly when an NVIDIA dGPU is already awake in `D0` and UI is visible (`nvmlShutdown()` called on `D3` sleep / hidden / suspend / dispose).
+>
+> For current commitments, automated CI gates, and open hardware checks, see [`SECURITY.md`](../SECURITY.md), [`scripts/Test-StaticSafety.ps1`](../scripts/Test-StaticSafety.ps1), and [`docs/SAFETY_CHECKLIST.md`](SAFETY_CHECKLIST.md).
 
 **Build:** `1.0.0-alpha.7` (`Release`, `TreatWarningsAsErrors=true`, `Nullable=enable`, `AllowUnsafeBlocks=false`)  
 **Date:** 2026-12-20  

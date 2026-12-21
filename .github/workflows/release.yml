@@ -7,9 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 1.0.0)'
+        description: 'Release version (e.g. 1.3.0)'
         required: true
-        default: '1.0.0'
+        default: '1.3.0'
+      prerelease:
+        description: 'Mark GitHub release as prerelease'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -28,51 +33,66 @@ jobs:
       - name: Resolve release version
         id: ver
         shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $v = "${{ inputs.version }}".TrimStart('v')
+          if ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $v = $env:INPUT_VERSION.Trim().TrimStart('v')
             $tag = "v$v"
           } else {
-            $tag = "${{ github.ref_name }}"
+            $tag = $env:REF_NAME.Trim()
             $v = $tag.TrimStart('v')
           }
-          echo "version=$v" >> $env:GITHUB_OUTPUT
-          echo "tag=$tag" >> $env:GITHUB_OUTPUT
-          Write-Host "Building Power Tray for Windows $tag (version $v)"
+          if ($v -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            Write-Error "Invalid release version format: '$v'. Expected SemVer (e.g. 1.3.0 or 1.3.0-beta.1)."
+            exit 1
+          }
+          $isPre = if (($v -match '-') -or ($env:INPUT_PRERELEASE -eq 'true')) { 'true' } else { 'false' }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "is_prerelease=$isPre" >> $env:GITHUB_OUTPUT
+          Write-Host "Building Power Tray for Windows $tag (version $v, prerelease=$isPre)"
 
-      - name: Setup .NET 8 LTS SDK
+      - name: Setup .NET 10 LTS SDK
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '10.0.x'
 
       - name: Run Static Safety Audit & Automated Test Suite
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
         run: |
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Test-StaticSafety.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          dotnet build PowerTray.sln -c Release -p:PowerTrayBaseTfm=net8.0 -p:Version=${{ steps.ver.outputs.version }} -p:ContinuousIntegrationBuild=true
+          dotnet build PowerTray.sln -c Release -p:PowerTrayBaseTfm=net10.0 -p:Version=$env:RELEASE_VERSION -p:ContinuousIntegrationBuild=true
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          dotnet exec tests/PowerTray.Tests/bin/Release/net8.0/PowerTray.Tests.dll
+          dotnet exec tests/PowerTray.Tests/bin/Release/net10.0/PowerTray.Tests.dll
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Test-InstallScripts.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Publish Self-Contained Windows x64 Binaries (.NET 8 LTS)
+      - name: Publish Self-Contained Windows x64 Binaries (.NET 10 LTS)
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
         run: |
           $pub = "dist/publish-x64"
           if (Test-Path $pub) { Remove-Item $pub -Recurse -Force }
 
           dotnet publish src/PowerTray.App/PowerTray.App.csproj -c Release -r win-x64 --self-contained true `
-            -o $pub -p:PowerTrayBaseTfm=net8.0 -p:Version=${{ steps.ver.outputs.version }} `
+            -o $pub -p:PowerTrayBaseTfm=net10.0 -p:Version=$env:RELEASE_VERSION `
             -p:ContinuousIntegrationBuild=true -p:PublishReadyToRun=true -p:DebugType=none -p:DebugSymbols=false
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           dotnet publish src/PowerTray.Cli/PowerTray.Cli.csproj -c Release -r win-x64 --self-contained true `
-            -o $pub -p:PowerTrayBaseTfm=net8.0 -p:Version=${{ steps.ver.outputs.version }} `
+            -o $pub -p:PowerTrayBaseTfm=net10.0 -p:Version=$env:RELEASE_VERSION `
             -p:ContinuousIntegrationBuild=true -p:PublishReadyToRun=true -p:DebugType=none -p:DebugSymbols=false
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -81,6 +101,8 @@ jobs:
 
       - name: Build Native Windows Installer (.exe) via Inno Setup
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
         run: |
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) {
@@ -93,13 +115,15 @@ jobs:
             }
           }
           New-Item -ItemType Directory -Path "dist/release" -Force | Out-Null
-          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" "/DPublishDir=..\dist\publish-x64" "/DOutputDir=..\dist\release" "installer\PowerTray.iss"
+          & $iscc "/DAppVersion=$env:RELEASE_VERSION" "/DPublishDir=..\dist\publish-x64" "/DOutputDir=..\dist\release" "installer\PowerTray.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package Portable Windows x64 ZIP & SHA-256 Checksums
         shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          $v = "${{ steps.ver.outputs.version }}"
+          $v = $env:RELEASE_VERSION
           $zipPath = "dist/release/PowerTray-Portable-$v-win-x64.zip"
           Compress-Archive -Path "dist/publish-x64/*" -DestinationPath $zipPath -Force
 
@@ -121,22 +145,29 @@ jobs:
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
-          name: Power Tray for Windows ${{ steps.ver.outputs.tag }}
+          name: Power Tray for Windows ${{ steps.ver.outputs.tag }} (Public Beta)
           draft: false
-          prerelease: false
+          prerelease: ${{ steps.ver.outputs.is_prerelease == 'true' }}
           generate_release_notes: true
           body: |
-            ## Power Tray for Windows `${{ steps.ver.outputs.tag }}`
+            ## Power Tray for Windows `${{ steps.ver.outputs.tag }}` (Public Beta)
 
             **Lightweight, local-first, standard-user Windows 11 tray power manager & live hardware analytics.**
+            Self-contained on **.NET 10 LTS (supported through November 2028)**. Hardware-verified on a single reference device (Razer Blade 16 2023 `RZ09-0483`, BIOS `2.02`); please treat as a **Public Beta** on other hardware.
             Zero kernel drivers, zero admin elevation, zero voltage/clock tinkering, zero cloud telemetry.
 
             ### Downloads (Self-Contained Windows 11 x64 — No .NET Runtime Required)
-            - **Installer (Recommended):** `PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe` — Standard-user Windows installer (Start Menu shortcut, Windows Installed Apps entry, automatic restore-first uninstaller).
+            - **Installer (Recommended):** `PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe` — Standard-user Windows installer (Start Menu shortcut, Windows Installed Apps entry, restore-first uninstaller with timeout & interactive override).
             - **Portable ZIP:** `PowerTray-Portable-${{ steps.ver.outputs.version }}-win-x64.zip` — Extract anywhere and run `PowerTray.exe`.
             - **Verification:** `SHA256SUMS.txt` — SHA-256 checksums for every release binary.
 
-            > **Note on Windows SmartScreen:** Because this open-source release is currently unsigned, Windows SmartScreen may show a one-time *"Windows protected your PC"* notice. Click **More info → Run anyway**, or verify the SHA-256 hash / build directly from source (`dotnet build`).
+            ### Verify Download Integrity & Provenance
+            ```powershell
+            Get-FileHash .\PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe -Algorithm SHA256
+            gh attestation verify .\PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe --repo ramamoo3/Power-Tray-for-Windows
+            ```
+
+            > **Note on signing & SmartScreen:** Because releases are not yet Authenticode-signed or detached-ECDSA-signed, Windows SmartScreen may show a one-time *"Windows protected your PC"* notice, and automatic in-app self-update remains intentionally disabled (button opens GitHub Releases). Click **More info → Run anyway** only after verifying provenance/hashes, or build directly from source (`dotnet build`).
 
             See [`CHANGELOG.md`](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/main/CHANGELOG.md) for full details.
           files: |

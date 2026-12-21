@@ -3,6 +3,17 @@
 All notable changes to **Power Tray for Windows** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] — 2026-12-21 (Public Beta)
+
+### Security, Runtime & Audit Hardening
+- **Migrated CI & Release to `.NET 10` LTS (supported through November 2028):** Updated `.github/workflows/ci.yml` and `.github/workflows/release.yml` from end-of-support `.NET 8` to `.NET 10`, and updated `Directory.Build.props` to auto-select `net10.0` (with `net8.0`/`net6.0` fallback on older local SDKs).
+- **Hardened `release.yml` & Added `.github/CODEOWNERS`:** Removed all `${{ ... }}` expression interpolations from `run:` blocks in `release.yml` (passed via `env:` + strict SemVer regex validation), added an optional `prerelease` input, labeled releases honestly as **Public Beta**, and documented `gh attestation verify`. Added `.github/CODEOWNERS` covering safety, EC protocol, updater, static audit, and workflow files.
+- **Expanded Static Safety Gate (`scripts/Test-StaticSafety.ps1`):** Added string-aware C# comment stripping, golden call-site allowlists (`HidD_SetFeature`, `HttpClient`/`SocketsHttpHandler`/`HttpMessageInvoker`, zero `WebClient`/`HttpWebRequest`, `nvml.dll`), and exact 5-opcode enum verification for `RazerAuditedWriteCommand` (`0x0300`, `0x0303`, `0x0712`, `0x0d01`, `0x0d02`).
+- **Fail-Closed Updater Authenticity & Resilience (`ReleaseUpdateService.cs`):** Added detached ECDSA P-256 signature verification (`SHA256SUMS.txt.sig`) against `PinnedReleaseSigningPublicKeyPem` so automatic in-app install **fails closed** until offline signing is provisioned (UI opens verified GitHub Releases instead). Added Inno Setup detection (`unins000.exe`) + `BuildInnoUpdaterScript`, narrowed CDN redirects strictly to `objects.githubusercontent.com` and `release-assets.githubusercontent.com`, added `ETag` (`304 Not Modified`) caching, and added a `/releases/latest` `HEAD` redirect fallback when GitHub API rate-limits (`403`/`429`).
+- **Uninstaller Escape Hatches & Restore Timeout:** Added `--timeout-seconds <N>` (default `25`) deadline timer to `PowerTray.Cli.exe restore`, added `-ForceSkipFailedRestore` to `scripts/Uninstall-PowerTray.ps1`, and added interactive **No (cancel, recommended) / Yes (abandon & warn)** plus silent `/FORCEUNINSTALL` support to `installer/PowerTray.iss`.
+- **Shutdown Crash Guard & Dual-EC Arbitration:** Wrapped `App.ExitApplicationCore` in a top-level `try/catch` that logs redacted crash details and guarantees tray/mutex teardown. Updated Synapse coexistence copy accurately, added a Settings dual-writer advisory when opt-in OEM HID controls are enabled alongside Synapse, and added `FanControlCoordinator.HandleExternalAutoOverride` so Power Tray yields cleanly when fresh EC read-back confirms an external controller switched fans back to Auto.
+- **Deterministic Tests & Documentation Reconciliation:** Replaced `Thread.Sleep(50)` in `TestSliceBStaleCompletionCannotOverwriteAuto` with deterministic `ManualResetEventSlim` + `TaskCreationOptions.LongRunning`, added 5 new `v1.3.0` tests (**150 total**) + 2 installer fixture tests (**11 total**), and reconciled `SECURITY.md`, `README.md`, and `docs/SAFETY_AUDIT.md` (explicit historical log banner, accurate EC write & D0-only NVML disclosures, Public Beta status, and consistent test counts).
+
 ## [1.2.4] — 2026-12-21
 
 ### Added & Improved (Live Power Breakdown, dGPU/VRAM Graphs & Compact Tray)

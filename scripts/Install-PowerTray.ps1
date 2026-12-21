@@ -116,7 +116,7 @@ foreach ($entry in $payloadEntries) {
 }
 
 $versionRaw = ((& $installedCli --version) 2>$null) -replace '^PowerTray\.Cli\s+', ''
-if ([string]::IsNullOrWhiteSpace($versionRaw)) { $versionRaw = "1.2.4" }
+if ([string]::IsNullOrWhiteSpace($versionRaw)) { $versionRaw = "1.3.0" }
 Write-Host "Installed version: $versionRaw"
 
 # Write manifest atomically after staged copy completes.

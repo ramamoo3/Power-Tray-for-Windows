@@ -16,10 +16,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Setup .NET 8 LTS SDK
+      - name: Setup .NET 10 LTS SDK
         uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: '10.0.x'
 
       - name: Static Safety & Zero-Dependency Audit
         shell: pwsh
@@ -27,16 +27,16 @@ jobs:
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Test-StaticSafety.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Build Release (.NET 8 LTS, Warnings as Errors)
+      - name: Build Release (.NET 10 LTS, Warnings as Errors)
         shell: pwsh
         run: |
-          dotnet build PowerTray.sln -c Release -p:PowerTrayBaseTfm=net8.0 -p:ContinuousIntegrationBuild=true
+          dotnet build PowerTray.sln -c Release -p:PowerTrayBaseTfm=net10.0 -p:ContinuousIntegrationBuild=true
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run Automated Test Suite
         shell: pwsh
         run: |
-          dotnet exec tests/PowerTray.Tests/bin/Release/net8.0/PowerTray.Tests.dll
+          dotnet exec tests/PowerTray.Tests/bin/Release/net10.0/PowerTray.Tests.dll
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run Isolated Installer & Uninstaller Fixture Tests
@@ -61,15 +61,15 @@ jobs:
           $stage = Join-Path $env:RUNNER_TEMP "pt-inno-check"
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
           New-Item -ItemType Directory -Path (Join-Path $stage "out") -Force | Out-Null
-          Copy-Item "src/PowerTray.App/bin/Release/net8.0-windows/PowerTray.exe" $stage -ErrorAction SilentlyContinue
-          Copy-Item "src/PowerTray.Cli/bin/Release/net8.0-windows/PowerTray.Cli.exe" $stage -ErrorAction SilentlyContinue
+          Copy-Item "src/PowerTray.App/bin/Release/net10.0-windows/PowerTray.exe" $stage -ErrorAction SilentlyContinue
+          Copy-Item "src/PowerTray.Cli/bin/Release/net10.0-windows/PowerTray.Cli.exe" $stage -ErrorAction SilentlyContinue
           & $iscc "/DAppVersion=0.0.0-ci" "/DPublishDir=$stage" "/DOutputDir=$(Join-Path $stage 'out')" "installer\PowerTray.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Smoke-test CLI (Read-Only)
         shell: pwsh
         run: |
-          & src/PowerTray.Cli/bin/Release/net8.0-windows/PowerTray.Cli.exe --version
+          & src/PowerTray.Cli/bin/Release/net10.0-windows/PowerTray.Cli.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & src/PowerTray.Cli/bin/Release/net8.0-windows/PowerTray.Cli.exe profiles list
+          & src/PowerTray.Cli/bin/Release/net10.0-windows/PowerTray.Cli.exe profiles list
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

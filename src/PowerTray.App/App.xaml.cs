@@ -650,7 +650,9 @@ public partial class App : System.Windows.Application
         _exiting = true;
 
         AppController? ctrl = _controller;
-        if (ctrl is not null && !skipControllerShutdown)
+        try
+        {
+            if (ctrl is not null && !skipControllerShutdown)
         {
             if (interactive)
             {
@@ -799,10 +801,58 @@ public partial class App : System.Windows.Application
         _currentTrayIconHandle?.Dispose();
         _currentTrayIconHandle = null;
 
-        _activateEvent?.Dispose();
-        _requestExitEvent?.Dispose();
-        _shutdownSignal?.Dispose();
-        _singleInstanceMutex?.Dispose();
-        Shutdown();
+            _activateEvent?.Dispose();
+            _requestExitEvent?.Dispose();
+            _shutdownSignal?.Dispose();
+            _singleInstanceMutex?.Dispose();
+            Shutdown();
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                PowerTrayPaths.EnsureDataDirectory();
+                string logPath = System.IO.Path.Combine(PowerTrayPaths.LogsDirectory, "crash.log");
+                string entry = $"[{DateTimeOffset.UtcNow:O}] Shutdown exception: {DiagnosticsRedactor.RedactText(ex.ToString(), Environment.UserName, Environment.MachineName)}\n\n";
+                DiagnosticLogger.AppendCappedLine(logPath, entry, maxBytes: 2 * 1024 * 1024, syncRoot: CrashLogLock);
+            }
+            catch { }
+
+            try
+            {
+                DispatcherUnhandledException -= OnDispatcherUnhandledException;
+                SessionEnding -= OnSessionEnding;
+                SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+                SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+                SystemEvents.SessionSwitch -= OnSessionSwitch;
+                SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+                _bgTrimTimer?.Dispose();
+                _bgTrimTimer = null;
+                if (ctrl is not null)
+                {
+                    ctrl.StateUpdated -= OnStateUpdated;
+                    ctrl.NotificationRequested -= OnNotificationRequested;
+                    ctrl.ThemePreferenceChanged -= OnThemePreferenceChanged;
+                }
+                _flyout?.Close();
+                _dashboard?.Close();
+                if (_trayIcon is not null)
+                {
+                    _trayIcon.Visible = false;
+                    _trayIcon.Dispose();
+                    _trayIcon = null;
+                }
+                _trayMenu?.Dispose();
+                _trayMenu = null;
+                _currentTrayIconHandle?.Dispose();
+                _currentTrayIconHandle = null;
+                _activateEvent?.Dispose();
+                _requestExitEvent?.Dispose();
+                _shutdownSignal?.Dispose();
+                _singleInstanceMutex?.Dispose();
+            }
+            catch { }
+            Shutdown();
+        }
     }
 }
