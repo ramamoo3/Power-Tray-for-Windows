@@ -40,7 +40,7 @@
                            AutomationProperties.Name="Power Tray icon"/>
                     <TextBlock Text="Power Tray" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontMd}" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     <Button x:Name="FlyoutVersionButton" Style="{StaticResource PbChipButton}"
-                            Content="v1.3.0" VerticalAlignment="Center" Margin="6,0,0,0"
+                            Content="v1.3.1" VerticalAlignment="Center" Margin="6,0,0,0"
                             Padding="6,2" MinHeight="24" MinWidth="24"
                             AutomationProperties.Name="Installed version — click to check for updates in Settings"
                             ToolTip="Click to check for updates and install latest release in Settings"

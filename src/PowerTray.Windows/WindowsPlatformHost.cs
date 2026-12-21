@@ -58,7 +58,7 @@ public sealed class WindowsPlatformHost : IDisposable
             OsArchitecture: System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString(),
             BiosReleaseDate: SystemInfo.ReadBiosReleaseDate(),
             CpuTopology: SystemInfo.ReadCpuTopology(),
-            Gpus: Gpu.ReadAdaptersWakeSafe(),
+            Gpus: Gpu.ReadAdaptersWakeSafe(includeLiveActivityWhenAwake: false),
             CurrentDisplayModes: Display.GetCurrentModes(),
             AvailablePrimaryRefreshRates: Display.GetPrimaryAvailableModes(),
             RazerUsbDevices: SystemInfo.ReadRazerUsbDevices(),
@@ -110,9 +110,16 @@ public sealed class WindowsPlatformHost : IDisposable
             ThermalFanSnapshot bgThermal = ThermalWatchdog.IsSupervisionActive
                 ? ThermalFans.ReadWatchdogTemperaturesOnly(config.EnableReadOnlyEcSensors)
                 : ThermalFans.ReadChargerOnlyCached(config.EnableReadOnlyEcSensors);
-            IReadOnlyList<GpuAdapterInfo> bgGpus = config.AdaptiveEnabled
-                ? Gpu.ReadAdaptersWakeSafe(includeLiveActivityWhenAwake: false)
-                : Array.Empty<GpuAdapterInfo>();
+            IReadOnlyList<GpuAdapterInfo> bgGpus;
+            if (config.AdaptiveEnabled)
+            {
+                bgGpus = Gpu.ReadAdaptersWakeSafe(includeLiveActivityWhenAwake: false);
+            }
+            else
+            {
+                Gpu.ReleaseLivePollingHandles();
+                bgGpus = Array.Empty<GpuAdapterInfo>();
+            }
             var (bgFg, bgHints, bgAi, bgHeavy) = config.AdaptiveEnabled
                 ? Workloads.ReadSignals(bgGpus, scanBackgroundProcesses: true)
                 : (null, (IReadOnlyList<string>)Array.Empty<string>(), false, false);

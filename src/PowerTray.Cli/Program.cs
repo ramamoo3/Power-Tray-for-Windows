@@ -430,6 +430,7 @@ internal static class Program
         using var watchdog = new System.Threading.Timer(_ =>
         {
             Console.Error.WriteLine($"Restore timed out after {timeoutSeconds}s (a hardware HID call may be stalled).");
+            Console.Error.Flush();
             Environment.Exit(2);
         }, null, TimeSpan.FromSeconds(timeoutSeconds), Timeout.InfiniteTimeSpan);
 

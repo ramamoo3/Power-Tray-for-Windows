@@ -188,10 +188,10 @@ internal static class Program
         Run("[Audit] RecoveryJournal lock order (OS mutex -> _lock) prevents AB-BA deadlock under contention", TestPreInstallJournalLockOrderNoDeadlock);
         Run("[Audit] FanControlCoordinator.ResumeAfterCancelledShutdown keeps RecoveryPending safe & restores OEM presets", TestPreInstallCancelShutdownAllowsPresetsAgain);
         Run("[Audit] Sidebar icon badges meet WCAG >=4.5:1 in dark/light mode & external EC Manual badges stay honest", TestPreInstallDarkSidebarBadgeContrastAndExternalManual);
-        Run("[Audit] Version 1.3.0 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestPreInstallVersionSyncedTo120);
+        Run("[Audit] Version 1.3.1 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestPreInstallVersionSyncedTo120);
         Run("[Audit] Shutdown re-entry guard, journal status sync & flyout Escape button label reset", TestPreInstallShutdownAndEscapeGuards);
         Run("[Audit] Dashboard RecoveryPending fan button gating & Flyout external EC Manual Auto chip fix", TestFinalAuditFanButtonAndAutoChipStates);
-        Run("[Audit] CHANGELOG & README document v1.3.0 release notes accurately", TestFinalAuditReleaseNotesSynced);
+        Run("[Audit] CHANGELOG & README document v1.3.1 release notes accurately", TestFinalAuditReleaseNotesSynced);
 
         // 22. Version Badge & Allowlisted SHA-256 GitHub Releases Updater
         Run("[Updater] TryParseSemVer & URL allowlists enforce strict HTTPS repo/redirect rules", TestUpdaterSemVerAndAllowlists);
@@ -213,6 +213,11 @@ internal static class Program
         Run("[v1.3.0] Dual-EC coexistence advisory & FanControlCoordinator.HandleExternalAutoOverride yield cleanly", TestV130DualEcArbitrationAndExternalAutoYield);
         Run("[v1.3.0] ExitApplicationCore top-level try/catch cleanup & CLI restore --timeout-seconds watchdog", TestV130ShutdownGuardAndCliRestoreTimeout);
         Run("[v1.3.0] Workflows use .NET 10 LTS without run-block expression injection & docs reconcile with code", TestV130WorkflowSecurityNet10AndDocsReconciled);
+
+        // 25. v1.3.1 — Post-Audit Bugfix Pass (NVML Release, Both-Zone Auto Yield, Inno /DIR & Shutdown Signal)
+        Run("[v1.3.1] NVML/PDH handles release when hidden/minimized & nvml.dll omits bare search-order fallback", TestV131NvmlReleaseWhenHiddenAndStrictSystemPath);
+        Run("[v1.3.1] External Auto yield requires both EC zones Auto & clears RecoveryJournal fan obligation atomically", TestV131ExternalAutoYieldRequiresBothZonesAndClearsJournal);
+        Run("[v1.3.1] BuildInnoUpdaterScript passes /DIR & relaunches on fail, shutdown catch signals listener & CLI flushes stderr", TestV131InnoUpdaterDirRecoveryShutdownSignalAndCliFlush);
 
         Console.WriteLine(new string('-', 64));
         Console.WriteLine($"TOTAL: {_passed} passed, {_failed} failed");
@@ -2859,15 +2864,13 @@ internal static class Program
     {
         private readonly ManualResetEventSlim _entered;
         private readonly ManualResetEventSlim _release;
-        private readonly ManualResetEventSlim? _enteredAuto;
-        public BlockingOemBackend(ManualResetEventSlim entered, ManualResetEventSlim release, ManualResetEventSlim? enteredAuto = null)
+        public BlockingOemBackend(ManualResetEventSlim entered, ManualResetEventSlim release)
         {
             _entered = entered;
             _release = release;
-            _enteredAuto = enteredAuto;
         }
         public bool IsVerifiedBlade16Available => true;
-        public bool TrySetFanAuto(RazerSafePerfPreset perfPreset, out string error) { _enteredAuto?.Set(); error = string.Empty; return true; }
+        public bool TrySetFanAuto(RazerSafePerfPreset perfPreset, out string error) { error = string.Empty; return true; }
         public bool TrySetFanManualRpm(int rpm, out string error) { _entered.Set(); _release.Wait(); error = string.Empty; return true; }
         public bool TrySetBatteryChargeLimit(int percent, out string error) { error = string.Empty; return true; }
         public bool TrySetKeyboardBrightness(int percent, out string error) { error = string.Empty; return true; }
@@ -3538,13 +3541,13 @@ internal static class Program
     private static void TestPreInstallVersionSyncedTo120()
     {
         string root = FindRepoRoot();
-        Assert(AppVersionInfo.Current == "1.3.0", $"Expected AppVersionInfo.Current == '1.3.0', got '{AppVersionInfo.Current}'.");
-        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.3.0</Version>", StringComparison.Ordinal),
-            "Directory.Build.props must declare <Version>1.3.0</Version>.");
-        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.3.0\"", StringComparison.Ordinal),
-            "PowerTray.iss must define AppVersion 1.3.0.");
-        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.3.0\"", StringComparison.Ordinal),
-            "Install-PowerTray.ps1 fallback version must be 1.3.0.");
+        Assert(AppVersionInfo.Current == "1.3.1", $"Expected AppVersionInfo.Current == '1.3.1', got '{AppVersionInfo.Current}'.");
+        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.3.1</Version>", StringComparison.Ordinal),
+            "Directory.Build.props must declare <Version>1.3.1</Version>.");
+        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.3.1\"", StringComparison.Ordinal),
+            "PowerTray.iss must define AppVersion 1.3.1.");
+        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.3.1\"", StringComparison.Ordinal),
+            "Install-PowerTray.ps1 fallback version must be 1.3.1.");
     }
 
     private static void TestPreInstallShutdownAndEscapeGuards()
@@ -3592,12 +3595,12 @@ internal static class Program
     private static void TestFinalAuditReleaseNotesSynced()
     {
         string root = FindRepoRoot();
-        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.3.0]", StringComparison.Ordinal),
-            "CHANGELOG.md must contain [1.3.0] release notes.");
+        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.3.1]", StringComparison.Ordinal),
+            "CHANGELOG.md must contain [1.3.1] release notes.");
         string readme = File.ReadAllText(Path.Combine(root, "README.md"));
-        Assert(readme.Contains("Key Features Built (v1.3.0)", StringComparison.Ordinal) &&
-               readme.Contains("150 automated tests", StringComparison.Ordinal),
-            "README.md must reflect v1.3.0 and 150 automated tests.");
+        Assert(readme.Contains("Key Features Built (v1.3.1)", StringComparison.Ordinal) &&
+               readme.Contains("153 automated tests", StringComparison.Ordinal),
+            "README.md must reflect v1.3.1 and 153 automated tests.");
     }
 
     private static void TestUpdaterSemVerAndAllowlists()
@@ -4014,9 +4017,15 @@ internal static class Program
             Assert(manualRes.Succeeded && coord.GetStatus().State == FanControlState.ManualConfirmed, "Coordinator should enter ManualConfirmed.");
 
             int autoWritesBefore = oem.AutoWrites;
+            Assert(!coord.HandleExternalAutoOverride("Must refuse while EC still reports Manual."),
+                "HandleExternalAutoOverride must refuse while EC still reports Manual.");
+            // Simulate external controller (e.g. Razer Synapse) switching EC back to Auto
+            oem.FanMode = "Auto";
             bool yielded = coord.HandleExternalAutoOverride("Synapse returned fans to Auto.");
             Assert(yielded && coord.GetStatus().State == FanControlState.AutoConfirmed && oem.AutoWrites == autoWritesBefore,
                 "HandleExternalAutoOverride must yield ManualConfirmed -> AutoConfirmed with zero EC writes.");
+            Assert(!journal.ReadDetailed().Data.HasFanSafetyObligation,
+                "HandleExternalAutoOverride must clear RecoveryJournal.HasFanSafetyObligation after both-zone confirmation.");
             Assert(!coord.HandleExternalAutoOverride("Second call should no-op."), "Second yield call must return false.");
         }
         finally { Directory.Delete(dir, true); }
@@ -4094,6 +4103,100 @@ internal static class Program
         string auditMd = File.ReadAllText(Path.Combine(root, "docs", "SAFETY_AUDIT.md"));
         Assert(auditMd.Contains("historical internal engineering log", StringComparison.OrdinalIgnoreCase),
             "docs/SAFETY_AUDIT.md must declare itself a historical internal engineering log.");
+    }
+
+    private sealed class TwoZoneControllableOemBackend : IRazerOemControlBackend
+    {
+        public bool BothZonesAuto { get; set; }
+        public int AutoWrites { get; private set; }
+        public bool IsVerifiedBlade16Available => true;
+        public bool TrySetFanAuto(RazerSafePerfPreset perfPreset, out string error) { AutoWrites++; error = string.Empty; return true; }
+        public bool TrySetFanManualRpm(int rpm, out string error) { error = string.Empty; return true; }
+        public bool TrySetBatteryChargeLimit(int percent, out string error) { error = string.Empty; return true; }
+        public bool TrySetKeyboardBrightness(int percent, out string error) { error = string.Empty; return true; }
+        public bool TrySetLidLogoPower(bool enabled, out string error) { error = string.Empty; return true; }
+        public bool TryReadBatteryChargeLimit(out int percent) { percent = 100; return true; }
+        public bool TryReadKeyboardBrightness(out int percent) { percent = 50; return true; }
+        public bool TryReadLidLogoPower(out bool enabled) { enabled = true; return true; }
+        public bool TryReadPerfAndFanMode(out string? perfMode, out string? fanMode) { perfMode = "Balanced"; fanMode = "Auto"; return true; }
+        public bool TryConfirmBothZonesFanAuto() => BothZonesAuto;
+    }
+
+    private static void TestV131NvmlReleaseWhenHiddenAndStrictSystemPath()
+    {
+        string root = FindRepoRoot();
+        string gpuCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Windows", "Win32GpuMonitor.cs"));
+        string hostCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Windows", "WindowsPlatformHost.cs"));
+        string ctrlCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.App", "AppController.cs"));
+
+        Assert(gpuCs.Contains("public void ReleaseLivePollingHandles()", StringComparison.Ordinal) &&
+               !gpuCs.Contains("NativeLibrary.TryLoad(\"nvml.dll\"", StringComparison.Ordinal),
+            "Win32GpuMonitor must expose ReleaseLivePollingHandles() and must not fall back to bare \"nvml.dll\" search path.");
+        Assert(hostCs.Contains("Gpus: Gpu.ReadAdaptersWakeSafe(includeLiveActivityWhenAwake: false)", StringComparison.Ordinal) &&
+               hostCs.Contains("Gpu.ReleaseLivePollingHandles();", StringComparison.Ordinal),
+            "WindowsPlatformHost must skip live NVML/PDH in CollectInventory() and release live handles in BackgroundMinimal when Adaptive is off.");
+        Assert(ctrlCs.Contains("_host.Gpu.ReleaseLivePollingHandles();", StringComparison.Ordinal),
+            "AppController.SetUiVisible(false) must immediately release NVML/PDH handles.");
+    }
+
+    private static void TestV131ExternalAutoYieldRequiresBothZonesAndClearsJournal()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var oem = new TwoZoneControllableOemBackend { BothZonesAuto = false };
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader(), oem);
+            var mono = new MockMonotonicClock();
+            var clock = new MockClock();
+            var coord = new FanControlCoordinator(exec, new OemThermalWatchdog(mono), clock, mono);
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true, FirmwareTempsFresh = true };
+
+            var manualRes = coord.RequestManualRpm(2600, ctx, 55, mono.ElapsedSeconds, 44, mono.ElapsedSeconds, true);
+            Assert(manualRes.Succeeded && coord.GetStatus().State == FanControlState.ManualConfirmed, "Should enter ManualConfirmed.");
+            Assert(journal.ReadDetailed().Data.HasFanSafetyObligation, "Journal must record manual fan obligation.");
+
+            // Zone 1 reported Auto, but Zone 2 is still Manual -> MUST refuse to disarm watchdog or clear journal!
+            bool rejectedYield = coord.HandleExternalAutoOverride("Zone 1 transient Auto.");
+            Assert(!rejectedYield && coord.GetStatus().State == FanControlState.ManualConfirmed && coord.IsSupervisionActive,
+                "Must NOT disarm thermal watchdog when both EC zones do not confirm Auto.");
+            Assert(journal.ReadDetailed().Data.HasFanSafetyObligation, "Journal obligation must remain set when yield is refused.");
+
+            // Now both Zone 1 & Zone 2 confirm Auto -> yield cleanly AND clear journal obligation with zero EC writes!
+            oem.BothZonesAuto = true;
+            bool acceptedYield = coord.HandleExternalAutoOverride("Both zones confirmed Auto.");
+            Assert(acceptedYield && coord.GetStatus().State == FanControlState.AutoConfirmed && !coord.IsSupervisionActive && oem.AutoWrites == 0,
+                "Confirmed both-zone Auto must transition to AutoConfirmed with zero EC writes.");
+            Assert(!journal.ReadDetailed().Data.HasFanSafetyObligation, "Journal manual-fan obligation must be cleared after confirmed external Auto.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestV131InnoUpdaterDirRecoveryShutdownSignalAndCliFlush()
+    {
+        string script = ReleaseUpdateService.BuildInnoUpdaterScript(
+            @"C:\Custom Path\PowerTray",
+            @"C:\Temp\PowerTray-Setup-1.3.1-x64.exe",
+            @"C:\Temp\work",
+            "1.3.1",
+            "TestUser");
+        Assert(script.Contains("/DIR=$installDir", StringComparison.Ordinal) &&
+               script.Contains("Remove-Item -LiteralPath $workRoot", StringComparison.Ordinal) &&
+               !script.Contains("Stop-Process", StringComparison.OrdinalIgnoreCase),
+            "BuildInnoUpdaterScript must preserve /DIR, clean workRoot on exit/error, and never force-kill.");
+
+        int relaunchMatches = System.Text.RegularExpressions.Regex.Matches(script, @"Start-Process -FilePath \$exePath").Count;
+        Assert(relaunchMatches >= 3, $"BuildInnoUpdaterScript must relaunch PowerTray on success, non-zero exit, and catch (found {relaunchMatches}).");
+
+        string root = FindRepoRoot();
+        string appCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.App", "App.xaml.cs"));
+        int catchIdx = appCs.IndexOf("Shutdown exception:", StringComparison.Ordinal);
+        Assert(catchIdx > 0 && appCs[catchIdx..].Contains("_shutdownSignal?.Set();", StringComparison.Ordinal),
+            "App.xaml.cs ExitApplicationCore catch path must signal _shutdownSignal before disposing it.");
+
+        string cliCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Cli", "Program.cs"));
+        Assert(cliCs.Contains("Console.Error.Flush();", StringComparison.Ordinal),
+            "PowerTray.Cli HandleRestore timeout must flush Console.Error before Environment.Exit(2).");
     }
 
     private static void AssertThrows<TException>(Action action) where TException : Exception

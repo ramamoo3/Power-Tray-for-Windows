@@ -846,6 +846,11 @@ public partial class App : System.Windows.Application
                 _trayMenu = null;
                 _currentTrayIconHandle?.Dispose();
                 _currentTrayIconHandle = null;
+                _shutdownSignal?.Set();
+                if (_activateListenerThread is { IsAlive: true })
+                {
+                    _activateListenerThread.Join(TimeSpan.FromMilliseconds(250));
+                }
                 _activateEvent?.Dispose();
                 _requestExitEvent?.Dispose();
                 _shutdownSignal?.Dispose();

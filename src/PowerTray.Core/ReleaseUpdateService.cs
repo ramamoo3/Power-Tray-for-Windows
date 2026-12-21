@@ -529,6 +529,8 @@ public sealed class ReleaseUpdateService : IDisposable
         try
         {
             using var headReq = new HttpRequestMessage(HttpMethod.Head, new Uri(LatestReleaseHtmlUrl));
+            headReq.Headers.Accept.Clear();
+            headReq.Headers.Accept.ParseAdd("text/html");
             using HttpResponseMessage headResp = await _http.SendAsync(headReq, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if ((int)headResp.StatusCode is not (301 or 302 or 303 or 307 or 308) || headResp.Headers.Location is null)
             {
@@ -753,8 +755,12 @@ if ((Get-MatchingProcs).Count -gt 0) {{
 }}
 
 try {{
-    $proc = Start-Process -FilePath $setupExe -ArgumentList '/SILENT','/CLOSEAPPLICATIONS' -Wait -PassThru
+    $proc = Start-Process -FilePath $setupExe -ArgumentList '/SILENT','/CLOSEAPPLICATIONS',""/DIR=$installDir"" -Wait -PassThru
     if ($proc.ExitCode -ne 0) {{
+        Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $exePath -PathType Leaf) {{
+            Start-Process -FilePath $exePath -WorkingDirectory $installDir -ErrorAction SilentlyContinue | Out-Null
+        }}
         exit $proc.ExitCode
     }}
     if (Test-Path -LiteralPath $exePath -PathType Leaf) {{
@@ -763,6 +769,10 @@ try {{
     Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue
     exit 0
 }} catch {{
+    Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $exePath -PathType Leaf) {{
+        Start-Process -FilePath $exePath -WorkingDirectory $installDir -ErrorAction SilentlyContinue | Out-Null
+    }}
     exit 1
 }}
 ";

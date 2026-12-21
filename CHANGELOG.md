@@ -3,6 +3,14 @@
 All notable changes to **Power Tray for Windows** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.3.1] — 2026-12-21 (Public Beta)
+
+### Fixed (Post-v1.3.0 Deep Audit Fixes)
+- **NVML & GPU PDH Handle Release While Minimized (`Win32GpuMonitor`, `WindowsPlatformHost`, `AppController`):** Added `ReleaseLivePollingHandles()` and invoked it immediately on `SetUiVisible(false)` and whenever `BackgroundMinimal` skips GPU polling (`AdaptiveEnabled == false`), and changed `CollectInventory()` to pass `includeLiveActivityWhenAwake: false`. Prevents open NVML / GPU PDH handles from lingering in the background while hidden to tray.
+- **Strict `nvml.dll` Load Path:** Removed the bare `"nvml.dll"` DLL search-order fallback in `Win32GpuMonitor.EnsureNvmlReadyLocked()`, loading strictly from `System32\nvml.dll` (or `%ProgramFiles%\NVIDIA Corporation\NVSMI\nvml.dll`).
+- **Both-Zone EC Auto Verification & Journal Reconciliation:** Added `IRazerOemControlBackend.TryConfirmBothZonesFanAuto()` (overridden in `Win32ThermalFanReader` to confirm BOTH Zone 1 and Zone 2 of `0x0d82` report `"Auto"`) and `SafeExecutor.TryClearVerifiedExternalFanAutoObligation()`. `FanControlCoordinator.HandleExternalAutoOverride()` now verifies both zones and clears `RecoveryJournal.HasFanSafetyObligation` atomically before disarming the thermal watchdog, preventing both single-zone false disarms and orphaned recovery warnings.
+- **Inno Updater Script, Shutdown Catch & CLI Stderr Flush:** Passed `"/DIR=$installDir"` and added cleanup + app relaunch on installer failure in `ReleaseUpdateService.BuildInnoUpdaterScript()`, set `Accept: text/html` on the rate-limit `HEAD` redirect request, signaled `_shutdownSignal` and joined `_activateListenerThread` in `App.ExitApplicationCore`'s `catch` teardown, flushed `Console.Error` before `Environment.Exit(2)` in `PowerTray.Cli` restore timeout, refreshed `HasRazerOemCoexistenceWarning` on `SetAccessLevel` / `SelectProfile`, and expanded the automated suite to **153 tests**.
+
 ## [1.3.0] — 2026-12-21 (Public Beta)
 
 ### Security, Runtime & Audit Hardening

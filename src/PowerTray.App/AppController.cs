@@ -502,7 +502,11 @@ internal sealed class AppController : IDisposable
     public void SetUiVisible(bool visible)
     {
         _isUiVisible = visible;
-        if (visible && !_isSuspended)
+        if (!visible)
+        {
+            _host.Gpu.ReleaseLivePollingHandles();
+        }
+        else if (!_isSuspended)
         {
             // Immediately fetch full live telemetry off the UI thread so graphs/sensors wake smoothly.
             RequestBackgroundWake(evaluateAndApply: false);
@@ -731,8 +735,10 @@ internal sealed class AppController : IDisposable
         else
         {
             FingerprintValid = _host.FingerprintCache.VerifyOrInitialize(Inventory.Fingerprint).MatchesOrInitialized;
-            BlockingConflictNames = Win32ConflictDetector.GetBlockingConflictNames(_host.Conflicts.DetectConflicts());
+            IReadOnlyList<ConflictEntry> detected = _host.Conflicts.DetectConflicts();
+            BlockingConflictNames = Win32ConflictDetector.GetBlockingConflictNames(detected);
             HasActiveConflict = BlockingConflictNames.Count > 0;
+            HasRazerOemCoexistenceWarning = Config.AllowAuditedOemHidControls && Win32ConflictDetector.HasRazerOemControllerRunning(detected);
             _lastConflictCheckUtc = _host.Clock.UtcNow;
         }
         _host.ConfigStore.Save(Config);
@@ -756,8 +762,10 @@ internal sealed class AppController : IDisposable
         }
 
         Snapshot = _host.CollectTelemetry(Config, scope: TelemetryPollScope.FullUiVisible);
-        BlockingConflictNames = Win32ConflictDetector.GetBlockingConflictNames(_host.Conflicts.DetectConflicts());
+        IReadOnlyList<ConflictEntry> detected = _host.Conflicts.DetectConflicts();
+        BlockingConflictNames = Win32ConflictDetector.GetBlockingConflictNames(detected);
         HasActiveConflict = BlockingConflictNames.Count > 0;
+        HasRazerOemCoexistenceWarning = Config.AllowAuditedOemHidControls && Win32ConflictDetector.HasRazerOemControllerRunning(detected);
         _lastConflictCheckUtc = _host.Clock.UtcNow;
         if (HasActiveConflict)
         {

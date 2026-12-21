@@ -1208,6 +1208,62 @@ public sealed class SafeExecutor
         }
     }
 
+    /// <summary>
+    /// Verifies BOTH Razer EC fan zones (Zone 1 &amp; Zone 2) read "Auto" with zero EC writes,
+    /// then clears the manual-fan safety obligation from the recovery journal so yielding to
+    /// an external controller (e.g. Razer Synapse) never leaves an orphaned recovery obligation.
+    /// </summary>
+    public bool TryClearVerifiedExternalFanAutoObligation(out string error)
+    {
+        lock (_txLock)
+        {
+            if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
+            {
+                error = "Verified Razer Blade 16 HID backend is unavailable.";
+                return false;
+            }
+
+            if (!_razerOem.TryConfirmBothZonesFanAuto())
+            {
+                error = "Both EC fan zones (Zone 1 and Zone 2) did not confirm Auto.";
+                return false;
+            }
+
+            if (!TryBeginTx(out IDisposable? scope, out JournalReadResult read, out error))
+            {
+                return false;
+            }
+
+            using (scope)
+            {
+                if (read.Status == JournalReadStatus.Missing)
+                {
+                    error = string.Empty;
+                    return true;
+                }
+                if (!read.IsReadable)
+                {
+                    error = FormatUnreadableJournalReason(read);
+                    return false;
+                }
+
+                RecoveryJournalData data = read.Data;
+                data.PowerTrayModifiedOemFanManual = false;
+                data.PendingOemFanManual = false;
+                data.RequestedManualFanRpm = null;
+                data.LastFanRecoveryReason = null;
+                data.LastFanRecoveryError = null;
+                data.LastFanRecoveryAttemptUtc = DateTimeOffset.UtcNow;
+                data.RefreshAggregatePendingFlag();
+                if (!data.HasPendingTransaction)
+                {
+                    data.PendingDescription = null;
+                }
+                return TryFinalizeOrSaveAfterClear(data, out error);
+            }
+        }
+    }
+
     public bool TryMarkRetainedOnCleanExit(out string error)
     {
         lock (_txLock)

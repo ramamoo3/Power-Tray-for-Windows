@@ -783,6 +783,30 @@ public sealed class Win32ThermalFanReader : IThermalFanReader, IRazerOemControlB
         }
     }
 
+    public bool TryConfirmBothZonesFanAuto()
+    {
+        lock (_lock)
+        {
+            if (_disposed || !EnsureHidControlHandle()) return false;
+            if (!TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPerfAndFanMode, new byte[] { 0, 1, 0, 0 }, out byte[] z1Args))
+            {
+                return false;
+            }
+            var (_, z1Fan) = RazerEcProtocol.ParsePerfAndFanMode(z1Args);
+            if (!string.Equals(z1Fan, "Auto", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (!TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPerfAndFanMode, new byte[] { 0, 2, 0, 0 }, out byte[] z2Args))
+            {
+                return false;
+            }
+            var (_, z2Fan) = RazerEcProtocol.ParsePerfAndFanMode(z2Args);
+            return string.Equals(z2Fan, "Auto", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     private bool TryReadBatteryChargeLimitCore(out int percent)
     {
         percent = 100;

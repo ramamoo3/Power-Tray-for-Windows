@@ -618,14 +618,29 @@ public sealed class FanControlCoordinator
     }
 
     /// <summary>
-    /// Yields manual fan supervision cleanly when fresh EC read-back confirms an external controller
-    /// (such as Razer Synapse) already returned fans to OEM Auto. Performs zero EC writes.
+    /// Yields manual fan supervision cleanly ONLY after verifying BOTH EC fan zones report Auto
+    /// and clearing the manual-fan obligation in the recovery journal. Performs zero EC writes.
     /// </summary>
     public bool HandleExternalAutoOverride(string reason)
     {
+        long myEpoch;
         lock (_stateLock)
         {
             if (_state != FanControlState.ManualConfirmed)
+            {
+                return false;
+            }
+            myEpoch = _epoch;
+        }
+
+        if (!_executor.TryClearVerifiedExternalFanAutoObligation(out _))
+        {
+            return false;
+        }
+
+        lock (_stateLock)
+        {
+            if (_epoch != myEpoch || _state != FanControlState.ManualConfirmed)
             {
                 return false;
             }

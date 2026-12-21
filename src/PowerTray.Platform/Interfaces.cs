@@ -87,6 +87,9 @@ public interface IRazerOemControlBackend
     bool TryReadKeyboardBrightness(out int percent);
     bool TryReadLidLogoPower(out bool enabled);
     bool TryReadPerfAndFanMode(out string? perfMode, out string? fanMode);
+    bool TryConfirmBothZonesFanAuto() =>
+        TryReadPerfAndFanMode(out _, out string? fanMode) &&
+        string.Equals(fanMode, "Auto", StringComparison.OrdinalIgnoreCase);
 }
 
 public interface IGpuMonitor

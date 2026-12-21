@@ -259,6 +259,19 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
     private NvmlDeviceGetPowerManagementLimitFn? _nvmlGetMgmtLimit;
     private NvmlDeviceGetTemperatureFn? _nvmlGetTemperature;
 
+    /// <summary>
+    /// Immediately closes live WDDM GPU PDH query handles and shuts down NVML without touching static node cache.
+    /// Called whenever UI hides to tray or background polling skips live GPU queries so zero GPU/NVML handles stay open.
+    /// </summary>
+    public void ReleaseLivePollingHandles()
+    {
+        lock (_pdhLock)
+        {
+            ClosePdhQueryLocked();
+            CloseNvmlLocked();
+        }
+    }
+
     public void InvalidateCache(bool closePdh = false)
     {
         lock (_cacheLock)
@@ -744,9 +757,10 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
             try
             {
                 string nvmlPath = Path.Combine(Environment.SystemDirectory, "nvml.dll");
+                string nvsmiPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "NVIDIA Corporation", "NVSMI", "nvml.dll");
                 if (!NativeLibrary.TryLoad(nvmlPath, out _nvmlLib))
                 {
-                    if (!NativeLibrary.TryLoad("nvml.dll", out _nvmlLib))
+                    if (!File.Exists(nvsmiPath) || !NativeLibrary.TryLoad(nvsmiPath, out _nvmlLib))
                     {
                         _nvmlLib = IntPtr.Zero;
                         return false;
