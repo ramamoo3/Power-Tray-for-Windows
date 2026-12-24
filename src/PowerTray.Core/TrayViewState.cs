@@ -99,13 +99,16 @@ public static class TrayViewStateBuilder
             ? "Recovery"
             : !level1
                 ? "Monitoring"
+                : !decision.TargetVerified ? "Unverified"
                 : decision.State == GovernorState.PowerConstrained
                     ? "Constrained"
                     : "Active";
 
         ProfileId requested = config.ManualPinnedProfile ?? decision.TargetProfile;
-        ProfileId effective = decision.TargetProfile;
-        string effectiveLabel = ProfileCatalog.Get(effective).DisplayName;
+        ProfileId? effective = decision.TargetVerified ? decision.VerifiedProfile : null;
+        string effectiveLabel = !level1 ? ProfileCatalog.Get(decision.TargetProfile).DisplayName
+            : effective.HasValue ? ProfileCatalog.Get(effective.Value).DisplayName
+            : $"{decision.TargetProfile} (unverified)";
         string requestedLabel = ProfileCatalog.Get(requested).DisplayName;
 
         string policyModeLabel = !level1
@@ -194,7 +197,7 @@ public static class TrayViewStateBuilder
 
         // Profile submenu items (clean labels — NO misleading "100W USB-C" suffix!)
         var items = new List<TrayProfileItemState>();
-        foreach (ProfileId id in new[] { ProfileId.Eco, ProfileId.Portable, ProfileId.Balanced, ProfileId.Compute, ProfileId.Performance })
+        foreach (ProfileId id in new[] { ProfileId.Eco, ProfileId.Portable, ProfileId.Balanced, ProfileId.Performance })
         {
             ProfilePolicy p = ProfileCatalog.Get(id);
             string? disabledReason = null;
@@ -245,7 +248,7 @@ public static class TrayViewStateBuilder
             RecoveryBannerIsFanRetry: isFanRetry,
             ShowDirectReturnToAuto: showDirectAuto,
             ShowWarningBadgeOnIcon: showRecoveryBanner,
-            ShowConstrainedBadgeOnIcon: decision.State == GovernorState.PowerConstrained && !showRecoveryBanner,
+            ShowConstrainedBadgeOnIcon: decision.TargetVerified && decision.State == GovernorState.PowerConstrained && !showRecoveryBanner,
             EffectiveProfileLabel: effectiveLabel,
             RequestedProfileLabel: requestedLabel,
             PolicyModeLabel: policyModeLabel,

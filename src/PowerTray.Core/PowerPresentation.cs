@@ -248,11 +248,8 @@ public static class PowerPresentationBuilder
         string batteryRateText;
         double? signedW = bat.SignedRateMw.IsAvailable ? Math.Round(bat.SignedRateMw.Value / 1000.0, 2) : null;
 
-        bool questionablePositiveOnLimitedAc =
-            onAc == true &&
-            !bat.HasCapacityTrend &&
-            ecWatts is <= 65 &&
-            bat.SignedRateMw is { IsAvailable: true, Value: > 10_000 };
+        bool uncertain = bat.DirectionUncertain;
+        if (uncertain) signedW = null;
 
         double deadbandW = onAc == true ? 0.2 : 0.05;
         if (isStale)
@@ -267,7 +264,7 @@ public static class PowerPresentationBuilder
             batteryLabel = bat.IsRelativeUnits ? "Battery rate (relative units)" : "Battery rate unavailable";
             batteryRateText = "—";
         }
-        else if (questionablePositiveOnLimitedAc)
+        else if (uncertain)
         {
             flow = BatteryFlowDirection.Uncertain;
             batteryLabel = "Direction uncertain";
@@ -358,7 +355,7 @@ public static class PowerPresentationBuilder
             rows.Add(new PowerEvidenceRow("Governor classification", decision.ClassifiedSource.ToString(), decision.Headline));
         }
 
-        string nextStep = BuildNextStep(onAc, ecWatts, isMismatch, isSustainedMismatch, flow, ecSensorsEnabled, isStale);
+        string nextStep = decision?.SupplyWarning ?? BuildNextStep(onAc, ecWatts, isMismatch, isSustainedMismatch, flow, ecSensorsEnabled, isStale);
 
         return new PowerPresentation(
             IsOnAcPower: onAc,

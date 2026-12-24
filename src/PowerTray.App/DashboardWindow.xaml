@@ -154,6 +154,20 @@
                         <Button Grid.Column="1" Style="{StaticResource PbButton}" Content="Refresh" VerticalAlignment="Center" Click="OnRefreshClick"/>
                     </Grid>
 
+                    <Border Style="{StaticResource PbCard}" Margin="0,0,0,12" Padding="14,10">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="OvPolicyTarget" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="OvRecentFlow" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                            </StackPanel>
+                            <Button Grid.Column="1" x:Name="OvPerformance" Content="Performance" Style="{StaticResource PbButton}"
+                                    ToolTipService.ShowOnDisabled="True" Click="OnPerformanceClick" VerticalAlignment="Center"/>
+                        </Grid>
+                    </Border>
                     <!-- Power Flow + Battery Level -->
                     <Grid Margin="0,0,0,12">
                         <Grid.ColumnDefinitions>
@@ -294,7 +308,7 @@
                                     <Border CornerRadius="4" Background="{DynamicResource PbWarningSubtleBg}"/>
                                     <Border x:Name="GpuSleepBarFill" CornerRadius="4" Background="{DynamicResource PbSuccessBrush}" HorizontalAlignment="Left" Width="0"/>
                                 </Grid>
-                                <TextBlock x:Name="OvGpuResidencyText" Text="Session sleep residency: collecting..." FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="OvGpuResidencyText" Text="Collecting recent GPU sleep time…" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                             </StackPanel>
                         </Border>
 
@@ -680,7 +694,7 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
                                     <TextBlock Text="Auto-switch Refresh Rate" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
-                                    <TextBlock Text="Automatically drop display to 60 Hz in Eco/Portable and restore your higher refresh rate in Balanced/Compute/Performance."
+                                    <TextBlock Text="Automatically drop display to 60 Hz in Eco/Portable and restore your higher refresh rate in Balanced/Performance."
                                                FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
                                 <CheckBox Grid.Column="1" x:Name="PwAutoHzToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center" Click="OnAutoHzClick"/>
@@ -782,6 +796,7 @@
                         </Border>
                     </Grid>
 
+                    <TextBlock x:Name="BatRecentFlow" TextWrapping="Wrap" FontWeight="SemiBold" Margin="2,0,0,12"/>
                     <!-- Battery Care Hardware Charge Limit Card -->
                     <Border x:Name="BatCareCard" Style="{StaticResource PbCard}" Margin="0,0,0,12" Visibility="Collapsed">
                         <StackPanel>
@@ -845,7 +860,7 @@
                                 <Button Style="{StaticResource PbButton}" Content="Compare cables (A/B/A)…" HorizontalAlignment="Right" Padding="10,4" FontSize="{StaticResource PbFontSm}" Click="OnOpenCableCompareClick"/>
                             </Grid>
                             <TextBlock FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap"
-                                       Text="Three separate quantities exist: (1) EC charger class (0x078c) is a firmware table category, NOT a decoded USB-PD contract or cable identifier. (2) Battery flow (+W charging, −W draining, 0.0 W at cap or idle) is net energy entering or leaving the pack, not wall input. (3) Negotiated USB-PD voltage/current (e.g., 20 V × 5 A) and measured live wall draw require an external inline USB-C meter. A partial sum of CPU package + battery charge excludes display, RAM, SSD, fans, dGPU, and conversion losses. Sustained battery drain while plugged in automatically selects a conservative efficiency profile."/>
+                                       Text="Three separate quantities exist: (1) EC charger class (0x078c) is a firmware table category, NOT a decoded USB-PD contract or cable identifier. (2) Battery flow (+W charging, −W draining, 0.0 W at cap or idle) is net energy entering or leaving the pack, not wall input. (3) Negotiated USB-PD voltage/current (e.g., 20 V × 5 A) and measured live wall draw require an external inline USB-C meter. A partial sum of CPU package + battery charge excludes display, RAM, SSD, fans, dGPU, and conversion losses. On 100 W USB-C, Adaptive adjusts Portable boost in steps as battery flow changes. Low-power USB-C selects Eco."/>
                             <TextBlock FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,6,0,0"
                                        Text="Razer cooling is optional. Power Tray does not change battery charge limits or lighting."/>
                         </StackPanel>

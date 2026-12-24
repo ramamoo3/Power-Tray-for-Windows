@@ -288,6 +288,8 @@ public sealed class MockPowerBackend : IPowerBackend
     public bool HasManagedScheme { get; set; }
     public bool FailNextWrite { get; set; }
     public bool FailVerify { get; set; }
+    public int PartialPolicyFailures { get; set; }
+    public bool OmitBoostPolicy { get; set; }
     public bool SimulateSilentActivateNoOp { get; set; }
     public bool SimulateSilentOverlayNoOp { get; set; }
     public bool SimulatePartialOverlayFailure { get; set; }
@@ -343,7 +345,7 @@ public sealed class MockPowerBackend : IPowerBackend
             isManaged ? (LastAppliedDcPolicy ?? LastAppliedPolicy)!.PcieAspm : PcieAspmMode.MaximumPowerSavings,
             AcOverlay,
             DcOverlay,
-            isManaged ? LastAppliedPolicy!.BoostPolicyPercent : new WindowsPercent(60),
+            OmitBoostPolicy ? null : isManaged ? LastAppliedPolicy!.BoostPolicyPercent : new WindowsPercent(60),
             isManaged ? (LastAppliedDcPolicy ?? LastAppliedPolicy)!.BoostPolicyPercent : new WindowsPercent(40));
     }
 
@@ -375,6 +377,13 @@ public sealed class MockPowerBackend : IPowerBackend
             return false;
         }
         WriteCount++;
+        if (PartialPolicyFailures > 0)
+        {
+            PartialPolicyFailures--;
+            LastAppliedPolicy = policy;
+            error = "Simulated interruption before DC settings";
+            return false;
+        }
         LastAppliedPolicy = policy;
         LastAppliedDcPolicy = dcPolicy ?? policy;
         error = string.Empty;

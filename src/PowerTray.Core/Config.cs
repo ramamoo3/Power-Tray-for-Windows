@@ -72,7 +72,7 @@ public sealed class AppConfig
 
     /// <summary>
     /// User's preferred high refresh rate (e.g., 240 Hz) restored automatically when returning
-    /// from Eco/Portable (60 Hz) to Balanced, Compute, or Performance while AutoSwitchRefreshRate is enabled.
+    /// from Eco/Portable (60 Hz) to Balanced or Performance while AutoSwitchRefreshRate is enabled.
     /// Null means fall back to the original refresh rate recorded in RecoveryJournal.
     /// </summary>
     public int? PreferredHighRefreshHz { get; set; }
@@ -142,10 +142,10 @@ public sealed class AppConfig
             copy.PowerStrategy = PowerControlStrategy.DuplicatedScheme;
         }
 
-        if (!Enum.IsDefined(copy.BatteryProfile)) copy.BatteryProfile = ProfileId.Eco;
-        if (!Enum.IsDefined(copy.LimitedExternalProfile)) copy.LimitedExternalProfile = ProfileId.Portable;
+        if (!Enum.IsDefined(copy.BatteryProfile) || !ProfileCatalog.Get(copy.BatteryProfile).AllowOnBattery) copy.BatteryProfile = ProfileId.Eco;
+        if (!Enum.IsDefined(copy.LimitedExternalProfile) || !ProfileCatalog.Get(copy.LimitedExternalProfile).AllowOnLimitedExternal) copy.LimitedExternalProfile = ProfileId.Portable;
         if (!Enum.IsDefined(copy.FullPowerProfile)) copy.FullPowerProfile = ProfileId.Balanced;
-        if (!Enum.IsDefined(copy.UnknownExternalProfile)) copy.UnknownExternalProfile = ProfileId.Portable;
+        if (!Enum.IsDefined(copy.UnknownExternalProfile) || !ProfileCatalog.Get(copy.UnknownExternalProfile).AllowOnLimitedExternal) copy.UnknownExternalProfile = ProfileId.Portable;
         if (!Enum.IsDefined(copy.DeclaredExternalAdapter)) copy.DeclaredExternalAdapter = UserDeclaredAdapter.AutoUnknown;
         if (copy.ManualPinnedProfile.HasValue && !Enum.IsDefined(copy.ManualPinnedProfile.Value))
         {
@@ -195,13 +195,33 @@ public static class PowerTrayPaths
     }
 }
 
+// Read legacy pins and journal records without exposing a fifth profile in the UI.
+internal sealed class ProfileIdConverter : JsonConverter<ProfileId>
+{
+    public override ProfileId Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out int id))
+            return id == 3 ? ProfileId.Performance : (ProfileId)id;
+        if (reader.TokenType == JsonTokenType.String && reader.GetString() is string text)
+        {
+            if (text.Equals("Compute", StringComparison.OrdinalIgnoreCase) || text == "3")
+                return ProfileId.Performance;
+            if (Enum.TryParse<ProfileId>(text, true, out var profile)) return profile;
+        }
+        throw new JsonException("Invalid power profile.");
+    }
+
+    public override void Write(Utf8JsonWriter writer, ProfileId value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(value.ToString());
+}
+
 public static class JsonDefaults
 {
     public static readonly JsonSerializerOptions Options = new()
     {
         WriteIndented = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        Converters = { new JsonStringEnumConverter() },
+        Converters = { new ProfileIdConverter(), new JsonStringEnumConverter() },
     };
 }
 

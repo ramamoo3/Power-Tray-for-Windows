@@ -101,7 +101,7 @@ internal static class Program
                     {
                         return HandleProfileSet(host, config, args[2]);
                     }
-                    Console.Error.WriteLine("Usage: PowerTray.Cli profile get | profile set <eco|portable|balanced|compute|performance>");
+                    Console.Error.WriteLine("Usage: PowerTray.Cli profile get | profile set <eco|portable|balanced|performance>");
                     return 2;
 
                 case "adaptive":
@@ -372,7 +372,7 @@ internal static class Program
         ProfileId? id = ProfileCatalog.TryParse(rawName);
         if (id is null)
         {
-            Console.Error.WriteLine($"Unknown profile '{rawName}'. Valid values: eco, portable, balanced, compute, performance.");
+            Console.Error.WriteLine($"Unknown profile '{rawName}'. Valid values: eco, portable, balanced, performance.");
             return 2;
         }
 
@@ -555,6 +555,7 @@ internal static class Program
 
     private static string FormatRate(BatterySnapshot b)
     {
+        if (b.DirectionUncertain) return "Direction uncertain";
         if (!b.SignedRateMw.IsAvailable)
         {
             return "Unknown";
@@ -577,7 +578,7 @@ internal static class Program
         Console.WriteLine("  gpu prefs list [--json]      List HKCU per-app GPU preferences");
         Console.WriteLine("  profiles list [--json]       List safe Level 1 profiles");
         Console.WriteLine("  profile get                  Show active profile settings");
-        Console.WriteLine("  profile set <name>           Apply eco|portable|balanced|compute|performance (requires Level 1)");
+        Console.WriteLine("  profile set <name>           Apply eco|portable|balanced|performance (requires Level 1)");
         Console.WriteLine("  adaptive enable|disable      Toggle adaptive policy switching");
         Console.WriteLine("  diagnostics / explain        Show human-readable decision & recovery diagnostics");
         Console.WriteLine("  restore [--stop-tray] [--timeout-seconds N]  Pause control and restore recorded Windows settings");

@@ -22,7 +22,7 @@ public partial class DashboardWindow : Window
     private bool _isDraggingBatCareSlider;
     private bool _isDraggingSetKbdSlider;
 
-    private (bool Level1, ProfileId Active)? _lastProfilesKey;
+    private (bool Level1, ProfileId? Active)? _lastProfilesKey;
     private string? _lastGpuAdaptersKey;
     private (bool CanEdit, long InvVersion)? _lastGpuAppsKey;
     private (AccessLevel Level, long InvVersion)? _lastCapsKey;
@@ -390,7 +390,15 @@ public partial class DashboardWindow : Window
             ? $"{snap.PrimaryDisplay.Width}×{snap.PrimaryDisplay.Height} • Verified live"
             : "Display info unavailable";
         string activePlanName = inv.ActivePowerSettings?.SchemeName ?? "Balanced";
-        OvPlanSub.Text = $"Windows Plan: {activePlanName} • Mode: {(level1 ? dec.TargetProfile.ToString() : "Monitoring")}";
+        OvPerformance.IsEnabled = level1 && dec.ClassifiedSource == PowerSourceKind.OemFullPower
+            && dec.State != GovernorState.ReadOnly && dec.State != GovernorState.Suspended;
+        OvPerformance.ToolTip = OvPerformance.IsEnabled
+            ? "Pin Performance with 100% Windows boost policy. This turns off Adaptive."
+            : "Requires Power Control and available full OEM power.";
+        OvPolicyTarget.Text = $"{(level1 ? "Target" : "Suggested")} • {dec.TargetProfile}  ·  Boost policy {dec.EffectivePolicy.BoostPolicyPercent}" +
+            (dec.DrainConstraintStep > 0 ? $"  ·  Efficiency step {dec.DrainConstraintStep}/4" : "");
+        OvRecentFlow.Text = RecentFlowText();
+        OvPlanSub.Text = $"Windows Plan: {activePlanName} • Mode: {(level1 ? dec.TargetVerified ? dec.VerifiedProfile.ToString() : "Unverified" : "Monitoring")}";
 
         OvHeadline.Text = dec.Headline;
         OvReasons.Text = string.Join("\n", dec.Reasons.Select(r => "• " + r));
@@ -585,7 +593,7 @@ public partial class DashboardWindow : Window
             }
         }
 
-        ProfileId active = cfg.ManualPinnedProfile ?? dec.TargetProfile;
+        ProfileId? active = dec.TargetVerified ? dec.VerifiedProfile : null;
         var profKey = (level1, active);
         if (_lastProfilesKey != profKey)
         {
@@ -625,7 +633,7 @@ public partial class DashboardWindow : Window
 
         BatterySnapshot bat = snap.Battery;
         BatPagePctHeader.Text = bat.ChargePercent.IsAvailable ? $"{bat.ChargePercent.Value}%" : "--%";
-        BatPageFlowHeader.Text = bat.SignedRateMw.IsAvailable ? FormatSignedW(bat.SignedRateMw.Value / 1000.0) : "-- W";
+        BatPageFlowHeader.Text = bat.DirectionUncertain ? "Direction uncertain" : bat.SignedRateMw.IsAvailable ? FormatSignedW(bat.SignedRateMw.Value / 1000.0) : "-- W";
         if (bat.ChargePercent.IsAvailable)
         {
             BatPagePctHeader.Foreground = bat.ChargePercent.Value <= 20 ? red : bat.ChargePercent.Value <= 35 ? amber : green;
@@ -633,6 +641,7 @@ public partial class DashboardWindow : Window
 
         var samples = _controller.History.GetSamples();
         BatPctChart.SetData(samples.Select(s => s.BatteryPercent).ToList());
+        BatRecentFlow.Text = RecentFlowText();
         BatPowerChart.SetData(samples.Select(s => s.SignedBatteryWatts).ToList());
 
         BatCareCard.Visibility = Visibility.Collapsed;
@@ -752,18 +761,29 @@ public partial class DashboardWindow : Window
         }
     }
 
+    private void OnPerformanceClick(object sender, RoutedEventArgs e) => _controller.SelectProfile(ProfileId.Performance);
+
+    private string RecentFlowText()
+    {
+        var trend = _controller.History.RecentTrend();
+        if (trend.NetWatts is not double watts || trend.FlowSeconds < 15)
+            return "Collecting recent battery flow for this connection…";
+        string direction = Math.Abs(watts) < 0.2 ? "near neutral" : watts > 0 ? "charging" : "discharging";
+        return $"Battery flow  ·  {watts:+0.0;-0.0;0.0} W average over {trend.FlowSeconds:F0} s  ·  {direction}";
+    }
+
     private void UpdateGpuResidencyBar()
     {
-        var (_, _, _, sleepPct) = _controller.History.GetSummary();
+        var (_, _, sleepPct, seconds) = _controller.History.RecentTrend();
         if (sleepPct.HasValue)
         {
-            OvGpuResidencyText.Text = $"Session sleep residency: {sleepPct.Value:F0}% asleep (D3)";
+            OvGpuResidencyText.Text = $"GPU asleep (D3) for {sleepPct.Value:F0}% of {seconds:F0} s observed";
             double parentWidth = GpuSleepBarHost.ActualWidth;
             GpuSleepBarFill.Width = parentWidth > 0 ? Math.Clamp(parentWidth * (sleepPct.Value / 100.0), 0, parentWidth) : 0;
         }
         else
         {
-            OvGpuResidencyText.Text = "Session sleep residency: collecting...";
+            OvGpuResidencyText.Text = "Collecting recent GPU sleep time…";
             GpuSleepBarFill.Width = 0;
         }
     }
@@ -828,7 +848,7 @@ public partial class DashboardWindow : Window
         DashFanChart.FillBrush = (Brush)FindResource("PbFanFillBrush");
     }
 
-    private void BuildProfilesPanel(bool level1, ProfileId active)
+    private void BuildProfilesPanel(bool level1, ProfileId? active)
     {
         ProfilesListPanel.Children.Clear();
         foreach (ProfilePolicy p in ProfileCatalog.DefaultPolicies.Values)
@@ -1051,6 +1071,7 @@ public partial class DashboardWindow : Window
 
     private static string FormatRateShort(BatterySnapshot b)
     {
+        if (b.DirectionUncertain) return "Direction uncertain";
         if (!b.SignedRateMw.IsAvailable)
         {
             return b.IsOnAcPower.IsAvailable && b.IsOnAcPower.Value ? "AC online (rate unknown)" : "Unknown";

@@ -295,16 +295,14 @@
                             </Grid>
 
                             <Border Style="{StaticResource PbSegmentTrack}">
-                                <UniformGrid Columns="5">
+                                <UniformGrid Columns="4">
                                     <RadioButton x:Name="BtnEco" GroupName="FlyoutPowerMode" Style="{StaticResource PbSegmentRadio}" Content="Eco"
                                                  AutomationProperties.Name="Eco power profile" ToolTip="Battery efficiency • Boost off" Click="OnModeClick" Tag="Eco"/>
                                     <RadioButton x:Name="BtnPortable" GroupName="FlyoutPowerMode" Style="{StaticResource PbSegmentRadio}" Content="Portable"
                                                  AutomationProperties.Name="Portable power profile" ToolTip="Conservative productivity • Efficient boost" Click="OnModeClick" Tag="Portable"/>
                                     <RadioButton x:Name="BtnBalanced" GroupName="FlyoutPowerMode" Style="{StaticResource PbSegmentRadio}" Content="Balanced"
                                                  AutomationProperties.Name="Balanced power profile" ToolTip="Everyday balance • Efficient boost" Click="OnModeClick" Tag="Balanced"/>
-                                    <RadioButton x:Name="BtnCompute" GroupName="FlyoutPowerMode" Style="{StaticResource PbSegmentRadio}" Content="Compute"
-                                                 AutomationProperties.Name="Compute power profile" ToolTip="Local AI &amp; compute (requires full-power AC)" Click="OnModeClick" Tag="Compute"/>
-                                    <RadioButton x:Name="BtnPerformance" GroupName="FlyoutPowerMode" Style="{StaticResource PbSegmentRadio}" Content="Perf"
+                                    <RadioButton x:Name="BtnPerformance" GroupName="FlyoutPowerMode" Style="{StaticResource PbSegmentRadio}" Content="Performance"
                                                  AutomationProperties.Name="Performance power profile" ToolTip="Full OEM responsiveness (requires full-power AC)" Click="OnModeClick" Tag="Performance"/>
                                 </UniformGrid>
                             </Border>
@@ -346,7 +344,7 @@
                                           AutomationProperties.Name="Expected adapter policy hint">
                                     <ComboBoxItem Content="Auto detect" Tag="AutoUnknown"/>
                                     <ComboBoxItem Content="100 W USB-C" Tag="UsbPd100W"/>
-                                    <ComboBoxItem Content="&lt;100 W USB-C" Tag="UsbPdLower"/>
+                                    <ComboBoxItem Content="60 W / low USB-C" Tag="UsbPdLower"/>
                                     <ComboBoxItem Content="Full-power OEM adapter" Tag="Oem330W"/>
                                 </ComboBox>
                             </Grid>

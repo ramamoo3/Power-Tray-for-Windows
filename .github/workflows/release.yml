@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 1.4.0)'
+        description: 'Release version (e.g. 1.5.1)'
         required: true
-        default: '1.4.0'
+        default: '1.5.1'
       prerelease:
         description: 'Mark GitHub release as prerelease'
         type: boolean
@@ -47,7 +47,7 @@ jobs:
             $v = $tag.TrimStart('v')
           }
           if ($v -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
-            Write-Error "Invalid release version format: '$v'. Expected SemVer (e.g. 1.4.0 or 1.4.0-beta.1)."
+            Write-Error "Invalid release version format: '$v'. Expected SemVer (e.g. 1.5.1 or 1.5.1-beta.1)."
             exit 1
           }
           $isPre = if (($v -match '-') -or ($env:INPUT_PRERELEASE -eq 'true')) { 'true' } else { 'false' }
@@ -184,15 +184,19 @@ jobs:
 
             ### What's new
 
-            **Dynamic fan curves for the Razer Blade 16 (2023, PID `0x029F`).** Set five points for each sensor. Both fans follow the higher CPU or GPU request and slow down gradually when demand falls. See individual fan speeds and return to Razer Auto at any time.
+            Adaptive selects Eco on 60 W USB-C and Portable on 100 W USB-C. Portable starts at 35% boost, reduces boost during sustained battery loss and restores it gradually. Confirmed full OEM power unlocks Performance. Existing Compute pins migrate to Performance.
 
-            1. Before upgrading, return fans to Auto and exit the old version. Check any previous charge limits or lighting overrides in the manufacturer's utility. Those controls are disabled in this release.
-            2. Install or extract the Windows x64 package below. Windows monitoring works independently of Razer controls.
-            3. On a supported Blade, enable **Power Control** and **Enable Razer cooling** in Settings. Open **Thermals & Fans → Dynamic fan curves → Save & start curves**. Previous general OEM permissions do not carry over.
+            Battery flow history helps distinguish short spikes from recurring losses. Power Tray now waits for Windows verification before confirming a switch and saves previous settings for recovery. Adaptive leaves running applications alone. A charger class cannot guarantee positive charging.
+
+            ### Installation and upgrade
+
+            1. Return both fans to OEM Auto and exit the previous version.
+            2. Install or extract the Windows x64 package below. Enable **Power Control** and select **Adaptive**. The duplicated Windows plan supports boost adjustment.
+            3. Optional cooling on the Razer Blade 16 (2023, PID `0x029F`) requires **Enable Razer cooling** in Settings. Open **Thermals & Fans → Dynamic fan curves → Save & start curves**.
 
             **Keep sessions attended.** The watchdog requests Auto on high temperatures, missing curve inputs or a stalled worker. A crash or blocked driver can prevent release. Confirm Auto on both zones before leaving. Saved curves require manual activation after a restart.
 
-            [Installation guide](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/README.md#installation-guide) · [Hardware test results](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/docs/HARDWARE_REPORT.md#dynamic-fan-curve-tests) · [Safety and recovery](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/SECURITY.md)
+            [Installation guide](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/README.md#installation-guide) · [Hardware test results](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/docs/HARDWARE_REPORT.md#adaptive-usb-c-power) · [Safety and recovery](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/SECURITY.md)
 
             ### Downloads (Self-Contained Windows 11 x64 — No .NET Runtime Required)
             - **Installer (Recommended):** `PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe` — Standard-user Windows installer (Start Menu shortcut, Windows Installed Apps entry, restore-first uninstaller with timeout & interactive override).

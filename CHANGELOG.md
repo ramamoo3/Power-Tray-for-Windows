@@ -3,6 +3,24 @@
 All notable changes to **Power Tray for Windows** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.5.1] — 2026-12-24 (Public Beta)
+
+Adaptive selects Eco on 60 W USB-C and Portable on 100 W USB-C. Portable starts at 35% boost, reduces boost during sustained battery loss and restores it gradually. Confirmed full OEM power unlocks Performance. Existing Compute pins migrate to Performance.
+
+- The dashboard adds recent battery flow and observed discrete GPU sleep. Adaptive leaves other applications and their graphics preferences alone.
+- Repeated bursts are tracked across foreground, background and idle polling. A zero rate can be checked against falling capacity. An isolated spike leaves boost unchanged.
+
+- Portable retains 35% boost by default. Adaptive now checks cumulative battery loss, guards low reserves and warns if discharge persists with boost disabled.
+- USB-C battery readings indicate uncertainty during initialization. Routine status events preserve active restrictions. Performance requires fresh full-power evidence.
+- Power Tray distinguishes pending profiles from verified settings and restores the previous Windows policy on interrupted writes.
+
+## [1.5.0] — Development build
+
+- Adaptive selects Eco for 60 W USB-C, Portable for 100 W and Balanced for normal full OEM power. Performance covers local AI and gaming. Older Compute selections migrate automatically.
+- Portable uses signed battery flow with gradual boost adjustment and recovery. Switching supply clears the decision history.
+- Analytics adds a Performance shortcut, recent net battery flow and observed time asleep for the discrete GPU. Adaptive leaves running applications and their GPU preferences alone.
+- Preserves dynamic fan curves, the thermal watchdog and OEM Auto recovery.
+
 ## [1.4.0] — 2026-12-21 (Public Beta)
 
 ### Dynamic fan curves on the Razer Blade 16

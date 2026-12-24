@@ -10,7 +10,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
     <AnalysisLevel>6.0</AnalysisLevel>
-    <Version>1.4.0</Version>
+    <Version>1.5.1</Version>
     <Authors>Vigneshwer Ramamoorthi and Power Tray Contributors</Authors>
     <Product>Power Tray for Windows</Product>
     <Description>Lightweight, local-first, standard-user Windows 11 tray power manager &amp; live hardware analytics.</Description>

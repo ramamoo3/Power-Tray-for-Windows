@@ -309,6 +309,11 @@ public sealed partial class SafeExecutor
                 results.Add(new RestoreResourceResult("RestorePowerScheme", "Windows power scheme", RestoreResourceOutcome.MissingOriginal,
                     "Original Windows power scheme GUID was not recorded."));
             }
+            else if (!RepairManagedPlan(data))
+            {
+                results.Add(new RestoreResourceResult("RestorePowerScheme", "Windows power scheme", RestoreResourceOutcome.Failed,
+                    "The interrupted managed policy could not be repaired. Recovery remains pending."));
+            }
             else
             {
                 Guid origGuid = data.OriginalActiveSchemeGuid.Value;
@@ -318,6 +323,7 @@ public sealed partial class SafeExecutor
                 {
                     data.PowerTrayModifiedScheme = false;
                     data.PendingScheme = false;
+                    data.PendingPlanBackup = null;
                     bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
                     results.Add(saved
                         ? new RestoreResourceResult("RestorePowerScheme", "Windows power scheme", RestoreResourceOutcome.AlreadyVerified,
@@ -338,6 +344,7 @@ public sealed partial class SafeExecutor
                     {
                         data.PowerTrayModifiedScheme = false;
                         data.PendingScheme = false;
+                        data.PendingPlanBackup = null;
                         bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
                         results.Add(saved
                             ? new RestoreResourceResult("RestorePowerScheme", "Windows power scheme", RestoreResourceOutcome.Restored,
@@ -755,6 +762,7 @@ public sealed partial class SafeExecutor
     {
         target.PowerTrayModifiedScheme = snapshot.PowerTrayModifiedScheme;
         target.PendingScheme = snapshot.PendingScheme;
+        target.PendingPlanBackup = snapshot.PendingPlanBackup;
         target.PowerTrayModifiedOverlay = snapshot.PowerTrayModifiedOverlay;
         target.PendingOverlay = snapshot.PendingOverlay;
         target.PowerTrayModifiedRefreshRate = snapshot.PowerTrayModifiedRefreshRate;

@@ -266,7 +266,6 @@ public partial class App : System.Windows.Application
         AddProfileMenuItem(_menuProfileSubmenu, ProfileId.Eco, "Eco");
         AddProfileMenuItem(_menuProfileSubmenu, ProfileId.Portable, "Portable");
         AddProfileMenuItem(_menuProfileSubmenu, ProfileId.Balanced, "Balanced");
-        AddProfileMenuItem(_menuProfileSubmenu, ProfileId.Compute, "Compute");
         AddProfileMenuItem(_menuProfileSubmenu, ProfileId.Performance, "Performance");
         menu.Items.Add(_menuProfileSubmenu);
 

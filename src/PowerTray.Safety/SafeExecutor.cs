@@ -115,7 +115,7 @@ public sealed partial class SafeExecutor
                 }
 
                 RecoveryJournalData journalData = read.Data;
-                if (journalData.HasLegacyAmbiguousPending || journalData.PendingOemFanManual)
+                if (journalData.PendingScheme || journalData.PendingPlanBackup != null || journalData.HasLegacyAmbiguousPending || journalData.PendingOemFanManual)
                 {
                     return OperationResult.Rejected(op.ToString(), "Unresolved recovery obligation exists; run Restore before applying new profile changes.");
                 }
@@ -167,7 +167,7 @@ public sealed partial class SafeExecutor
                     }
                     else
                     {
-                        // Balanced / Compute / Performance: restore preferred high refresh rate if previously lowered.
+                        // Balanced / Performance: restore preferred high refresh rate if previously lowered.
                         int? targetHighHz = preferredHighRefreshHz
                             ?? (journalData.PowerTrayModifiedRefreshRate ? journalData.OriginalPrimaryRefreshHz : null);
                         if (targetHighHz.HasValue)
@@ -248,54 +248,87 @@ public sealed partial class SafeExecutor
             return OperationResult.Failed(op.ToString(), $"Could not create Power Tray scheme: {dupErr}");
         }
 
+        var activeBefore = _power.ReadActiveSchemeSettings();
+        var backup = ManagedPlanBackup.Capture(_power.ReadSchemeSettings(managedGuid));
+        if (activeBefore is null || backup is null || backup.Scheme != managedGuid ||
+            managedGuid == baseGuid || !backup.Ac.Valid || !backup.Dc.Valid)
+        {
+            ClearPendingFlagAndSave(journalData, d => d.PendingScheme = false);
+            return OperationResult.Failed(op.ToString(),
+                "Incomplete or unsupported Windows power settings. No policy values were written.");
+        }
+        bool previouslyModified = journalData.PowerTrayModifiedScheme;
+        journalData.PendingPlanBackup = backup;
         journalData.ManagedSchemeGuid = managedGuid;
         if (!_journal.TrySave(journalData, out string midErr))
         {
             return OperationResult.Failed(op.ToString(), $"Could not persist managed scheme ID before apply: {midErr}");
         }
 
-        if (!_power.TryApplyPolicyToScheme(managedGuid, policy, out string applyErr, dcPolicy))
+        OperationResult RollBack(string failure)
         {
-            ClearPendingFlagAndSave(journalData, d => d.PendingScheme = false);
-            return OperationResult.Failed(op.ToString(), $"Failed to write policy values: {applyErr}");
-        }
-
-        SafeCoreDecision actCheck = _safeCore.Validate(SafeOperationId.ActivateManagedPowerScheme, liveCtx);
-        if (!actCheck.Approved)
-        {
-            ClearPendingFlagAndSave(journalData, d => d.PendingScheme = false);
-            return OperationResult.Rejected(nameof(SafeOperationId.ActivateManagedPowerScheme), actCheck.Reason);
-        }
-
-        if (!_power.TryActivateScheme(managedGuid, out string actErr))
-        {
-            // The call could have taken effect before returning an error. Restore must inspect the live scheme.
-            return OperationResult.Failed(op.ToString(), $"Failed to activate Power Tray scheme: {actErr}");
-        }
-
-        if (!_power.VerifyPolicyApplied(managedGuid, policy, out string verifyDetails, dcPolicy))
-        {
-            Guid restoreGuid = journalData.OriginalActiveSchemeGuid ?? WindowsPowerGuids.BalancedScheme;
-            bool rolledBack = _power.TryActivateScheme(restoreGuid, out _) &&
-                _power.ReadActiveSchemeSettings()?.SchemeGuid == restoreGuid;
-            if (rolledBack)
+            journalData.PendingPlanBackup = backup;
+            journalData.PendingScheme = true;
+            journalData.PowerTrayModifiedScheme = previouslyModified;
+            bool restored = false;
+            try
             {
-                journalData.PowerTrayModifiedScheme = false;
+                bool repaired = RepairManagedPlan(journalData);
+                // If the active plan cannot be repaired, fail back to the original.
+                Guid target = repaired ? activeBefore.SchemeGuid : baseGuid;
+                bool activated = _power.TryActivateScheme(target, out _) &&
+                    _power.ReadActiveSchemeSettings()?.SchemeGuid == target;
+                restored = repaired && activated &&
+                    ManagedPlanBackup.Capture(_power.ReadSchemeSettings(managedGuid)) == backup;
+            }
+            catch (Exception ex) { failure += $" Rollback failed: {ex.Message}"; }
+            if (restored)
+            {
+                journalData.PendingPlanBackup = null;
                 journalData.PendingScheme = false;
                 journalData.PendingDescription = null;
-                _journal.TrySave(journalData, out _);
+                restored = _journal.TrySave(journalData, out _);
             }
-            return OperationResult.Failed(op.ToString(), $"Read-back verification failed: {verifyDetails}", rolledBack);
+            // Until a verified rollback is committed, the durable pre-write journal
+            // retains the original plan and the exact managed values for Restore.
+            return OperationResult.Failed(op.ToString(), failure + (restored
+                ? " Previous settings restored." : " Recovery pending. Run Restore."), restored);
         }
 
-        journalData.PowerTrayModifiedScheme = true;
-        journalData.PendingScheme = false;
-        journalData.PendingDescription = null;
-        if (!_journal.TrySave(journalData, out string commitErr))
+        try
         {
-            return OperationResult.Failed(op.ToString(), $"Profile applied but recovery journal commit failed: {commitErr}");
+            if (!_power.TryApplyPolicyToScheme(managedGuid, policy, out string applyErr, dcPolicy))
+                return RollBack($"Failed to write policy values: {applyErr}");
+
+            SafeCoreDecision actCheck = _safeCore.Validate(SafeOperationId.ActivateManagedPowerScheme, liveCtx);
+            if (!actCheck.Approved) return RollBack(actCheck.Reason);
+            if (!_power.TryActivateScheme(managedGuid, out string actErr))
+                return RollBack($"Failed to activate Power Tray scheme: {actErr}");
+            if (!_power.VerifyPolicyApplied(managedGuid, policy, out string verifyDetails, dcPolicy))
+                return RollBack($"Read-back verification failed: {verifyDetails}");
+
+            journalData.PendingPlanBackup = null;
+            journalData.PowerTrayModifiedScheme = true;
+            journalData.PendingScheme = false;
+            journalData.PendingDescription = null;
+            if (!_journal.TrySave(journalData, out string commitErr))
+                return RollBack($"Recovery journal commit failed: {commitErr}");
+            return null;
         }
-        return null;
+        catch (Exception ex) { return RollBack($"Policy update failed: {ex.Message}"); }
+    }
+
+    private bool RepairManagedPlan(RecoveryJournalData data)
+    {
+        var old = data.PendingPlanBackup;
+        if (old is null) return true;
+        if (!data.PendingScheme || old.Scheme != data.ManagedSchemeGuid ||
+            old.Scheme == data.OriginalActiveSchemeGuid || old.Scheme == Guid.Empty ||
+            old.Scheme == WindowsPowerGuids.BalancedScheme || old.Ac?.Valid != true || old.Dc?.Valid != true)
+            return false;
+        if (ManagedPlanBackup.Capture(_power.ReadSchemeSettings(old.Scheme)) == old) return true;
+        return _power.TryApplyPolicyToScheme(old.Scheme, old.Ac.AsPolicy(), out _, old.Dc.AsPolicy()) &&
+            ManagedPlanBackup.Capture(_power.ReadSchemeSettings(old.Scheme)) == old;
     }
 
     private OperationResult? ApplyViaBalancedOverlay(

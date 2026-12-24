@@ -33,7 +33,7 @@ public static class ProfileCatalog
             [ProfileId.Eco] = new(
                 Id: ProfileId.Eco,
                 DisplayName: "Eco",
-                Summary: "Maximum battery endurance and minimal heat. Disables aggressive boosting and keeps GPU sleep friendly.",
+                Summary: "Battery and low-power USB-C productivity. CPU boost disabled.",
                 EppPercent: new WindowsPercent(85),
                 EppClass1Percent: new WindowsPercent(85),
                 BoostMode: CpuBoostMode.Disabled,
@@ -50,7 +50,7 @@ public static class ProfileCatalog
             [ProfileId.Portable] = new(
                 Id: ProfileId.Portable,
                 DisplayName: "Portable",
-                Summary: "Flagship 100W USB-C productivity mode. Responsive browsing and coding agents with efficient boosting and cool chassis.",
+                Summary: "100 W USB-C productivity. Starts at 35% boost policy and adjusts to sustained battery flow.",
                 EppPercent: new WindowsPercent(60),
                 EppClass1Percent: new WindowsPercent(65),
                 BoostMode: CpuBoostMode.EfficientEnabled,
@@ -81,27 +81,10 @@ public static class ProfileCatalog
                 AllowOnBattery: true,
                 AllowOnLimitedExternal: true),
 
-            [ProfileId.Compute] = new(
-                Id: ProfileId.Compute,
-                DisplayName: "Compute",
-                Summary: "Local LLM inference and heavy compute. Allows full CPU/GPU responsiveness via OEM controls without overclocking.",
-                EppPercent: new WindowsPercent(15),
-                EppClass1Percent: new WindowsPercent(20),
-                BoostMode: CpuBoostMode.Enabled,
-                BoostPolicyPercent: new WindowsPercent(85),
-                MinProcessorPercent: new WindowsPercent(5),
-                MaxProcessorPercent: new WindowsPercent(100),
-                PcieAspm: PcieAspmMode.Off,
-                OverlayMode: WindowsPowerModeOverlay.Balanced,
-                PreferredRefreshHz: null,
-                PreferIntegratedGpu: false,
-                AllowOnBattery: false,
-                AllowOnLimitedExternal: false),
-
             [ProfileId.Performance] = new(
                 Id: ProfileId.Performance,
                 DisplayName: "Performance",
-                Summary: "Unrestricted OEM performance policy for rendering or gaming on your full-power AC adapter. Zero overclocking.",
+                Summary: "100% Windows boost policy for AI, rendering and gaming on full OEM power.",
                 EppPercent: new WindowsPercent(0),
                 EppClass1Percent: new WindowsPercent(0),
                 BoostMode: CpuBoostMode.Aggressive,
@@ -121,7 +104,7 @@ public static class ProfileCatalog
     /// <summary>
     /// Resolves the battery (DC) side policy written into the Power Tray scheme so AC-only or
     /// higher-power profiles never bleed aggressive settings onto battery power if unplugged.
-    /// - Compute / Performance (!AllowOnBattery) ALWAYS keep Eco on DC.
+    /// - Performance (!AllowOnBattery) always keeps Eco on DC.
     /// - Balanced applied while on AC keeps Portable on DC (cool, efficient unplug transition).
     /// - Explicit Eco / Portable / Balanced selected while on battery writes that profile to DC.
     /// </summary>
@@ -152,7 +135,7 @@ public static class ProfileCatalog
             "eco" => ProfileId.Eco,
             "portable" => ProfileId.Portable,
             "balanced" => ProfileId.Balanced,
-            "compute" => ProfileId.Compute,
+            "compute" => ProfileId.Performance, // Legacy command line alias.
             "performance" or "perf" => ProfileId.Performance,
             _ => null,
         };
@@ -168,15 +151,19 @@ public static class ProfileCatalog
             return basePolicy;
         }
 
-        int newEpp = Math.Min(100, basePolicy.EppPercent.Value + (step * 15));
-        int newEpp1 = Math.Min(100, basePolicy.EppClass1Percent.Value + (step * 15));
-        // Never relax boost when applying a drain constraint (e.g., Eco is already Disabled).
-        CpuBoostMode boost = (basePolicy.BoostMode == CpuBoostMode.Disabled || step >= 2)
-            ? CpuBoostMode.Disabled
-            : CpuBoostMode.EfficientEnabled;
-        int newBoostPol = boost == CpuBoostMode.Disabled
-            ? 0
-            : Math.Max(0, basePolicy.BoostPolicyPercent.Value - (step * 20));
+        // Never increase boost or lower EPP for a policy that is already more restrictive.
+        var (epp, policy) = step switch
+        {
+            1 => (65, 30),
+            2 => (70, 25),
+            3 => (80, 15),
+            _ => (90, 0),
+        };
+        int newEpp = Math.Max(basePolicy.EppPercent.Value, epp);
+        int newEpp1 = Math.Max(basePolicy.EppClass1Percent.Value, epp + 5);
+        int newBoostPol = basePolicy.BoostMode == CpuBoostMode.Disabled
+            ? 0 : Math.Min(policy, basePolicy.BoostPolicyPercent.Value);
+        CpuBoostMode boost = newBoostPol == 0 ? CpuBoostMode.Disabled : CpuBoostMode.EfficientEnabled;
         PcieAspmMode aspm = PcieAspmMode.MaximumPowerSavings;
         WindowsPowerModeOverlay overlay = WindowsPowerModeOverlay.BestPowerEfficiency;
 

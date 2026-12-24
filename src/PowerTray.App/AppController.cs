@@ -677,6 +677,26 @@ internal sealed class AppController : IDisposable
         }
         Decision = _host.Governor.Evaluate(Snapshot, Config, FingerprintValid, HasActiveConflict, BlockingConflictNames);
 
+        // Revalidate without rewriting a plan edited elsewhere.
+        if (Decision.TargetVerified && Config.PowerStrategy == PowerControlStrategy.DuplicatedScheme &&
+            Config.ManagedSchemeGuid is Guid managed && _monoClock.ElapsedSeconds >= _nextPlanCheck)
+        {
+            _nextPlanCheck = _monoClock.ElapsedSeconds + 30;
+            _planDrift = !_host.Power.VerifyPolicyApplied(managed, Decision.EffectivePolicy, out _,
+                ProfileCatalog.ResolveDcPolicy(Decision.EffectivePolicy, Decision.ClassifiedSource == PowerSourceKind.Battery));
+        }
+        if (_planDrift && Decision.TargetVerified)
+            Decision = Decision with { TargetVerified = false, SupplyWarning = null,
+                Headline = "Windows settings changed or could not be verified. Select a profile to reapply." };
+
+        if (Decision.SupplyWarning is string warning)
+        {
+            if (!_supplyWarningShown && Config.NotifyOnChange)
+                NotificationRequested?.Invoke("Battery still draining", warning);
+            _supplyWarningShown = true;
+        }
+        else if (Decision.DrainConstraintStep != 4) _supplyWarningShown = false;
+
         var request = (Decision.TargetProfile, Decision.DrainConstraintStep, Config.PowerStrategy, Decision.ClassifiedSource);
         if (evaluateAndApply &&
             (_unverifiedProfile != request || _monoClock.ElapsedSeconds >= _retryProfileAfter) &&
@@ -703,6 +723,9 @@ internal sealed class AppController : IDisposable
             if (res.Succeeded && res.WasVerifiedByReadBack)
             {
                 _unverifiedProfile = null;
+                _planDrift = false;
+                Decision = Decision with { VerifiedProfile = Decision.TargetProfile, TargetVerified = true,
+                    ShouldApply = false, Headline = $"{Decision.TargetProfile} verified · step {Decision.DrainConstraintStep}/4." };
                 _host.Governor.MarkApplied(Decision.TargetProfile, Decision.DrainConstraintStep, Snapshot.CapturedAtUtc, Config.PowerStrategy);
                 SetBanner(res.Message, isSuccess: true);
                 _logger.Log("ADAPTIVE", $"Applied {Decision.EffectivePolicy.DisplayName} (step={Decision.DrainConstraintStep}, source={Decision.ClassifiedSource}): {res.Message}", Config.PersistDiagnosticLogs);
@@ -714,7 +737,10 @@ internal sealed class AppController : IDisposable
             else
             {
                 // Back off identical incomplete requests. Never delay a source or drain-step change.
+                _planDrift = true;
+                _nextPlanCheck = 0;
                 _unverifiedProfile = request;
+                Decision = Decision with { TargetVerified = false, Headline = $"{Decision.TargetProfile} unverified. {res.Message}" };
                 _retryProfileAfter = _monoClock.ElapsedSeconds + 30;
                 SetBanner(res.Message, isSuccess: false);
                 _logger.Log("ADAPTIVE_DENY", $"Rejected/failed {Decision.EffectivePolicy.DisplayName}: {res.Message}", Config.PersistDiagnosticLogs);
@@ -784,7 +810,10 @@ internal sealed class AppController : IDisposable
         }
 
         SafeCoreContext ctx = _host.BuildSafeCoreContext(Config, Snapshot, isExplicitUserAction: true);
-        ProfilePolicy policy = ProfileCatalog.Get(profileId);
+        // Re-selecting Portable must not bypass an existing discharge restriction.
+        var current = _host.Governor.Evaluate(Snapshot, Config, FingerprintValid, HasActiveConflict, BlockingConflictNames);
+        int step = profileId == ProfileId.Eco ? 0 : current.DrainConstraintStep;
+        ProfilePolicy policy = ProfileCatalog.ApplyDrainConstraint(ProfileCatalog.Get(profileId), step);
         OperationResult res = _host.Executor.ApplyProfile(
             policy,
             Config.PowerStrategy,
@@ -801,13 +830,15 @@ internal sealed class AppController : IDisposable
         }
         SetBanner(res.Message, isSuccess: res.Succeeded && res.WasVerifiedByReadBack);
         _logger.Log(res.Succeeded ? "PROFILE" : "PROFILE_DENY", $"User selected {profileId}: {res.Message}", Config.PersistDiagnosticLogs);
+        _planDrift = !res.WasVerifiedByReadBack || !res.Succeeded;
+        _nextPlanCheck = 0;
         if (res.Succeeded)
         {
             Config.ManualPinnedProfile = profileId;
             Config.AdaptiveEnabled = false;
             _host.ConfigStore.Save(Config);
             if (res.WasVerifiedByReadBack)
-                _host.Governor.MarkApplied(profileId, 0, Snapshot.CapturedAtUtc, Config.PowerStrategy);
+                _host.Governor.MarkApplied(profileId, step, Snapshot.CapturedAtUtc, Config.PowerStrategy);
             RefreshInventoryLocked();
             if (res.WasVerifiedByReadBack && Config.NotifyOnChange)
             {
@@ -1220,7 +1251,7 @@ internal sealed class AppController : IDisposable
         if (res.Succeeded)
         {
             ProfileId activeProfile = Config.ManualPinnedProfile ?? Decision.TargetProfile;
-            if (refreshHz > 60 || activeProfile is ProfileId.Balanced or ProfileId.Compute or ProfileId.Performance)
+            if (refreshHz > 60 || activeProfile is ProfileId.Balanced or ProfileId.Performance)
             {
                 Config.PreferredHighRefreshHz = refreshHz;
                 _host.ConfigStore.Save(Config);
@@ -1431,6 +1462,9 @@ internal sealed class AppController : IDisposable
         StateUpdated?.Invoke();
     });
 
+    private bool _supplyWarningShown;
+    private bool _planDrift;
+    private double _nextPlanCheck;
     private (ProfileId Target, int Step, PowerControlStrategy Strategy, PowerSourceKind Source)? _unverifiedProfile;
     private double _retryProfileAfter;
     private int _shutdownCancelled;

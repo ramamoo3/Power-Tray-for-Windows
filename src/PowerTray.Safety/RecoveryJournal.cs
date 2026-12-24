@@ -53,6 +53,7 @@ public sealed class RecoveryJournalData
 
     // v2 resource-specific pending & safety obligation fields.
     public bool PendingScheme { get; set; }
+    public ManagedPlanBackup? PendingPlanBackup { get; set; }
     public bool PendingOverlay { get; set; }
     public bool PendingRefreshRate { get; set; }
     public bool PendingGpuPreferences { get; set; }

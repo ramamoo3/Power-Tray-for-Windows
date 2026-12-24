@@ -86,11 +86,11 @@ public partial class CableCompareWindow : Window
             EcKind: snap.Thermal.EcChargerKind,
             EcClassWatts: snap.Thermal.EcChargerWatts.IsAvailable ? snap.Thermal.EcChargerWatts.Value : null,
             EcRawCode: snap.Thermal.EcChargerRawCode,
-            SignedBatteryWatts: snap.Battery.SignedRateMw.IsAvailable ? snap.Battery.SignedRateMw.Value / 1000.0 : null,
+            SignedBatteryWatts: !snap.Battery.DirectionUncertain && snap.Battery.SignedRateMw.IsAvailable ? snap.Battery.SignedRateMw.Value / 1000.0 : null,
             HasCapacityTrend: snap.Battery.HasCapacityTrend,
             BatteryPercent: snap.Battery.ChargePercent.IsAvailable ? snap.Battery.ChargePercent.Value : null,
             ChargeLimitPercent: snap.Thermal.EcBatteryChargeLimitPercent is { IsAvailable: true } cap ? cap.Value : null,
-            ProfileName: _controller.Decision.TargetProfile.ToString(),
+            ProfileName: _controller.Decision.TargetVerified ? _controller.Decision.TargetProfile.ToString() : "Unverified",
             DiscreteGpuAwake: dgpuAwake,
             IsOnAcPower: snap.Battery.IsOnAcPower.IsAvailable ? snap.Battery.IsOnAcPower.Value : null);
 

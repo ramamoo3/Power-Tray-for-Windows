@@ -87,18 +87,16 @@ public sealed class WindowsPlatformHost : IDisposable
         Gpu.InvalidateCache(closePdh: true);
     }
 
+    // StatusChange also fires for charge-level notifications. Only measured AC
+    // transitions start a new session. Suspend already invalidates the session.
+    private int _lastAc = -1;
     public void HandlePowerSourceChanged()
     {
-        Interlocked.Increment(ref _connectionGeneration);
-        MismatchTracker.Reset();
         ThermalFans.InvalidateChargerCache();
-        Battery.InvalidateCache(clearCapacityHistory: true);
+        Battery.InvalidateCache(clearCapacityHistory: false);
     }
 
-    public void HandleDisplaySettingsChanged()
-    {
-        Gpu.InvalidateCache();
-    }
+    public void HandleDisplaySettingsChanged() => Gpu.InvalidateCache();
 
     public TelemetrySnapshot CollectTelemetry(
         AppConfig config,
@@ -109,6 +107,17 @@ public sealed class WindowsPlatformHost : IDisposable
         bool curveActive = false)
     {
         BatterySnapshot bat = Battery.ReadBattery();
+        if (bat.IsOnAcPower.IsAvailable)
+        {
+            int ac = bat.IsOnAcPower.Value ? 1 : 0;
+            int prior = Interlocked.Exchange(ref _lastAc, ac);
+            if (prior >= 0 && prior != ac)
+            {
+                Interlocked.Increment(ref _connectionGeneration);
+                MismatchTracker.Reset();
+                ThermalFans.InvalidateChargerCache();
+            }
+        }
 
         if (scope == TelemetryPollScope.BackgroundMinimal)
         {
@@ -228,7 +237,7 @@ public sealed class WindowsPlatformHost : IDisposable
                     ? CapabilityState.SupportedVerified
                     : CapabilityState.ReadOnly,
                 inventory.Battery.SignedRateMw.IsAvailable
-                    ? $"Live capacity and signed mW rate verified via {inventory.Battery.SignedRateMw.Source}."
+                    ? $"Battery telemetry available via {inventory.Battery.SignedRateMw.Source}."
                     : "Basic Windows battery status available; signed rate unavailable on current query."),
             new CapabilityEntry("gpu_dstate_wake_safe", "Wake-Safe dGPU Sleep Detection", AccessLevel.Level0Monitoring,
                 !hasDiscrete ? CapabilityState.Unavailable

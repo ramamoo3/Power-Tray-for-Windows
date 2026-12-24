@@ -340,6 +340,15 @@ public sealed class Win32PowerBackend : IPowerBackend
             return false;
         }
 
+        if (snap.AcBoostPolicy is null || snap.DcBoostPolicy is null ||
+            snap.AcEppClass1 is null || snap.DcEppClass1 is null ||
+            snap.AcMinProcessor is null || snap.DcMinProcessor is null ||
+            snap.AcMaxProcessor is null || snap.DcMaxProcessor is null ||
+            snap.AcPcieAspm is null || snap.DcPcieAspm is null)
+        {
+            details = "Windows does not expose all requested settings. Policy cannot be verified.";
+            return false;
+        }
         var mismatches = new List<string>();
         if (!snap.AcEpp.HasValue || snap.AcEpp.Value.Value != expectedPolicy.EppPercent.Value)
         {
@@ -402,9 +411,6 @@ public sealed class Win32PowerBackend : IPowerBackend
     {
         uint rcAc = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, acValue);
         uint rcDc = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, dcValue);
-        const uint ErrorFileNotFound = 2;
-        if (label is not ("PERFEPP" or "PERFBOOSTMODE") && rcAc == ErrorFileNotFound && rcDc == ErrorFileNotFound)
-            return;
         if (rcAc != ErrorSuccess || rcDc != ErrorSuccess)
         {
             failures.Add($"{label}: AC={rcAc}, DC={rcDc}");

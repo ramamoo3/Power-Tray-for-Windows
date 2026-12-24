@@ -351,6 +351,15 @@ public sealed record BatterySnapshot(
     bool IsRelativeUnits,
     bool HasCapacityTrend = false)
 {
+    public bool AwaitingAcDirection { get; init; }
+
+    // On this Blade both Windows battery flags can agree on the wrong direction.
+    // Suppress unconfirmed AC flow when the pack can provide absolute energy.
+    public bool DirectionUncertain => IsOnAcPower is { IsAvailable: true, Value: true } &&
+        !HasCapacityTrend && !IsRelativeUnits && SignedRateMw.IsAvailable &&
+        (SignedRateMw.Value > 200 || (SignedRateMw.Value < -200 && AwaitingAcDirection)) &&
+        (CurrentCapacityMwh.IsAvailable || SignedRateMw.Value > 10000);
+
     public static BatterySnapshot Empty()
     {
         return new BatterySnapshot(
@@ -558,7 +567,9 @@ public sealed record TelemetryHistorySample(
     double? GpuUtilizationPercent = null,
     double? GpuPowerWatts = null,
     double? GpuPowerPercent = null,
-    double? GpuVramPercent = null);
+    double? GpuVramPercent = null,
+    PowerSourceKind Source = PowerSourceKind.Unknown,
+    long Generation = 0);
 
 /// <summary>
 /// Bounded, thread-safe in-memory rolling ring buffer for Task-Manager-style live charts.
@@ -577,7 +588,9 @@ public sealed class TelemetryHistoryBuffer
 
     public void Add(TelemetrySnapshot snap)
     {
-        double? watts = snap.Battery.SignedRateMw.IsAvailable
+        bool ambiguous = snap.Battery.DirectionUncertain;
+        double? watts = !ambiguous && !snap.Battery.IsRelativeUnits && snap.Battery.IsBatteryPresent &&
+            snap.Battery.SignedRateMw.IsFresh(snap.CapturedAtUtc, TimeSpan.FromSeconds(30))
             ? Math.Round(snap.Battery.SignedRateMw.Value / 1000.0, 2)
             : null;
         double? cpuPct = snap.CpuUtilizationPercent.IsAvailable ? snap.CpuUtilizationPercent.Value : null;
@@ -635,7 +648,7 @@ public sealed class TelemetryHistoryBuffer
         AddSample(new TelemetryHistorySample(
             snap.CapturedAtUtc, watts, cpuPct, cpuGhz, ramPct, dgpuAwake,
             cpuTemp, gpuTemp, fanAvg, batPct, cpuPkgW,
-            gpuUtil, gpuPowW, gpuPowPct, gpuVramPct));
+            gpuUtil, gpuPowW, gpuPowPct, gpuVramPct, snap.DetectedPowerSource, snap.ConnectionGeneration));
     }
 
     public void AddSample(TelemetryHistorySample sample)
@@ -656,6 +669,39 @@ public sealed class TelemetryHistoryBuffer
         {
             return _samples.ToList();
         }
+    }
+
+    /// <summary>
+    /// Recent time-weighted flow on one connection. Do not infer sleep during missing D-state
+    /// readings or count a burst of dashboard refreshes as extra time in a state.
+    /// </summary>
+    public (double? NetWatts, double FlowSeconds, double? SleepPercent, double GpuSeconds) RecentTrend()
+    {
+        var samples = GetSamples();
+        if (samples.Count < 2) return default;
+        var end = samples[^1];
+        double wattSeconds = 0, flowSeconds = 0, sleepSeconds = 0, gpuSeconds = 0;
+        for (int i = samples.Count - 1; i > 0; i--)
+        {
+            var a = samples[i - 1];
+            var b = samples[i];
+            double dt = (b.TimestampUtc - a.TimestampUtc).TotalSeconds;
+            if (a.Generation != end.Generation || a.Source != end.Source ||
+                (end.TimestampUtc - a.TimestampUtc).TotalSeconds > 120 || dt < 0 || dt > 45)
+                break;
+            if (a.SignedBatteryWatts is double x && b.SignedBatteryWatts is double y)
+            {
+                wattSeconds += dt * (x + y) / 2;
+                flowSeconds += dt;
+            }
+            if (a.DiscreteGpuAwake is bool awake && b.DiscreteGpuAwake.HasValue)
+            {
+                gpuSeconds += dt;
+                if (!awake) sleepSeconds += dt;
+            }
+        }
+        return (flowSeconds > 0 ? wattSeconds / flowSeconds : null, flowSeconds,
+            gpuSeconds > 0 ? 100 * sleepSeconds / gpuSeconds : null, gpuSeconds);
     }
 
     public (double? AvgWatts, double? MinWatts, double? MaxWatts, double? GpuSleepPercent) GetSummary()
@@ -785,7 +831,12 @@ public sealed record GovernorDecision(
     bool ShouldApply,
     string Headline,
     IReadOnlyList<string> Reasons,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings)
+{
+    public ProfileId? VerifiedProfile { get; init; }
+    public bool TargetVerified { get; init; }
+    public string? SupplyWarning { get; init; }
+}
 
 public enum OemWriteOutcome
 {

@@ -22,7 +22,7 @@ public enum ProfileId
     Eco = 0,
     Portable = 1,
     Balanced = 2,
-    Compute = 3,
+    // Value 3 was Compute. Preserve the serialized Performance ID.
     Performance = 4,
 }
 
@@ -59,6 +59,7 @@ public enum PowerSourceKind
     ExternalPowerUnknown = 4,
     ExternalPowerInsufficient = 5,
     Transitioning = 6,
+    UsbPdLowPower = 7,
 }
 
 public enum UserDeclaredAdapter
@@ -125,7 +126,6 @@ public enum GovernorState
     Eco = 2,
     Portable = 3,
     Balanced = 4,
-    Compute = 5,
     Performance = 6,
     PowerConstrained = 7,
     Recovery = 8,

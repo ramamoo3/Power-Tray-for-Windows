@@ -453,7 +453,6 @@ public partial class QuickFlyoutWindow : Window
                     ProfileId.Eco => BtnEco,
                     ProfileId.Portable => BtnPortable,
                     ProfileId.Balanced => BtnBalanced,
-                    ProfileId.Compute => BtnCompute,
                     _ => BtnPerformance,
                 };
                 radio.IsEnabled = item.IsEnabled;

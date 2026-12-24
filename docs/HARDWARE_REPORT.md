@@ -1,4 +1,12 @@
-# Hardware Report — Reference Device (Read-Only Probe)
+# Hardware Report
+
+## Adaptive USB-C power
+
+On 24 December 2026, a local 1.5.1 build on the Blade 16 held Portable at 35% during a five-minute light workload. All 101 samples reported the 100 W USB-C class, 60 Hz and OEM Auto. Stored battery energy held at 63.679 Wh. CPU package power averaged 8.9 W. Median CPU-side EC temperature was 59°C and fans ran at 2,200 and 2,100 RPM.
+
+The charger class does not measure delivered watts. Results depend on the supply and workload. An earlier candidate reduced boost to 30% during compilation and recovered to 35%, with a net loss of 47 mWh over five minutes. Repeated discharge bursts and interrupted power-plan writes were tested in simulation.
+
+## Reference device (read-only probe)
 
 Captured via `PowerTray.Cli.exe probe --read-only` (zero settings modified):
 

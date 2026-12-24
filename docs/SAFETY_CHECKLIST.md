@@ -7,7 +7,8 @@ Software builds, automated tests, and static audits passed — complete these ph
 - [ ] 3. Test **Restore OEM Settings** — confirm Windows returns to `"Balanced"`.
 - [ ] 4. Unplugged battery operation stability (Eco mode).
 - [ ] 5. 100W USB-C charger stability (Portable mode, declared `100W USB-C PD`).
-- [ ] 6. 330W OEM adapter operation (Balanced / Compute / Performance).
+- [ ] 6. 330 W OEM return clears USB drain restrictions. Verify Balanced and Performance.
+- [ ] 6a. Confirm Eco on 60 W, Portable on 100 W and staged recovery after sustained drain.
 - [ ] 7. Repeated charger plug/unplug transitions (no rapid mode flapping).
 - [ ] 8. Modern Standby (S0ix) sleep & resume cycles (polling stops during sleep).
 - [ ] 9. Hibernation & resume.

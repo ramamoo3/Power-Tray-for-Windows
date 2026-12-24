@@ -30,7 +30,7 @@ internal static partial class Program
         Run("SafeCore blocks writes when recovery journal unwritable", TestSafeCoreBlocksUnwritableJournal);
         Run("SafeCore blocks automatic writes on stale telemetry", TestSafeCoreBlocksStaleTelemetry);
         Run("SafeCore blocks writes when active power conflict detected", TestSafeCoreBlocksConflict);
-        Run("SafeCore blocks Performance/Compute on battery & unknown/USB-PD AC", TestSafeCoreBlocksHighPowerOnLimitedSource);
+        Run("SafeCore blocks Performance on battery & unknown/USB-PD AC", TestSafeCoreBlocksHighPowerOnLimitedSource);
         Run("SafeCore blocks unapproved HKCU GPU preference writes", TestSafeCoreBlocksGpuPrefWithoutOptIn);
         Run("SafeCore blocks unsupported display refresh rates", TestSafeCoreBlocksUnsupportedRefreshRate);
         Run("SafeCore always permits emergency restore", TestSafeCoreAllowsEmergencyRestore);
@@ -44,9 +44,11 @@ internal static partial class Program
         Run("CrashGuard triggers Level 0 Safe Mode after 3 consecutive unclean exits", TestCrashGuardSafeMode);
         Run("FingerprintCache detects BIOS update mismatch", TestFingerprintMismatch);
 
+        RegisterAdaptivePowerTests();
+
         // 4. AdaptiveGovernor, DrainMonitor & Simulation tests
         Run("Governor stays read-only in Level 0", TestGovernorLevel0ReadOnly);
-        Run("Governor does NOT promote Compute for idle Ollama on sleeping dGPU", TestGovernorIgnoresIdleOllama);
+        Run("Governor does NOT promote Performance for idle Ollama on sleeping dGPU", TestGovernorIgnoresIdleOllama);
         Run("Governor constrains CPU boost on sustained 100W USB-C battery drain", TestGovernorSustainedDrainSimulation);
         Run("Governor ignores momentary 2-second drain spikes", TestGovernorIgnoresMomentarySpike);
         Run("Governor handles unknown/missing battery rate without crashing or fabricating zero", TestGovernorUnknownBatteryRate);
@@ -55,7 +57,7 @@ internal static partial class Program
         Run("Governor blocks manual Performance pin on limited USB-C", TestGovernorClampsPerformanceOnUsbC);
 
         // 5. CTO Audit Regression Tests (Batches 1-4)
-        Run("[Reg B1] SafeCore blocks Performance/Compute on Unknown & Transitioning power", TestSafeCoreBlocksUnknownAndTransitioning);
+        Run("[Reg B1] SafeCore blocks Performance on Unknown & Transitioning power", TestSafeCoreBlocksUnknownAndTransitioning);
         Run("[Reg B1] SafeCore blocks CreateManagedPowerScheme when power conflict active", TestSafeCoreBlocksSchemeCreationOnConflict);
         Run("[Reg B1] SafeCore rejects UNC paths, traversal (..), and semicolons in GPU prefs", TestSafeCoreRejectsUnsafeExePaths);
         Run("[Reg B1] Config sanitization replaces NaN/Infinity thresholds safely", TestConfigHandlesNaNAndInfinity);
@@ -68,7 +70,7 @@ internal static partial class Program
         Run("[Reg B2] Governor does not commit state until MarkApplied (retries after preview/failure)", TestGovernorRequiresMarkApplied);
         Run("[Reg B2] Governor clamps Unknown/Transitioning source (never falls through to 330W)", TestGovernorClampsUnknownSource);
         Run("[Reg B2] DrainMonitor asymmetric hysteresis, AC-disconnect clear, and long.MinValue guard", TestDrainMonitorHysteresisAndOverflow);
-        Run("[Reg B2] Governor holds Compute for 60s between AI prompts (independent hysteresis)", TestGovernorHoldsComputeBetweenPrompts);
+        Run("[Reg B2] Governor holds Performance for 60s between AI prompts (independent hysteresis)", TestGovernorHoldsPerformanceBetweenPrompts);
         Run("[Reg B2] Governor does not auto-apply in Level 1 before user picks mode or enables Adaptive", TestGovernorNoSilentApplyWhenIdleLevel1);
 
         // 6. UI & Analytics Telemetry Regression Tests (Batch A-E)
@@ -90,7 +92,7 @@ internal static partial class Program
 
         // 8. Coexistence, Auto EC Charger Detection & Zero-Frequency-Cap Tests
         Run("[Coexist] Governor auto-classifies 100W USB-C from EC 0x078c -> Portable", TestGovernorAutoEcUsbC100W);
-        Run("[Coexist] Governor auto-classifies 330W main from EC 0x078c -> Balanced & unlocks Compute", TestGovernorAutoEcMain330W);
+        Run("[Coexist] Governor auto-classifies 330W main from EC 0x078c -> Balanced & unlocks Performance", TestGovernorAutoEcMain330W);
         Run("[Coexist] Manual charger override and unplugged Battery state take priority over EC code", TestGovernorChargerOverrideAndBatteryPriority);
         Run("[Coexist] All 5 operating profiles keep MaxProcessorPercent = 100% (zero clock cap)", TestAllProfilesKeepUncappedMaxProcessorState);
         Run("[Analytics] TelemetryHistoryBuffer tracks BatteryPercent & computes session delta", TestHistoryBatteryPercentSummary);
@@ -109,7 +111,7 @@ internal static partial class Program
         // 11. CTO Audit Batch 1 Regression Tests (v1.0.8)
         Run("[CTO B1] Auto-switch refresh rate restores 240 Hz when returning from Portable -> Balanced", TestAutoRefreshRestoresHighHz);
         Run("[CTO B1] Auto-switch refresh rate honors explicit PreferredHighRefreshHz preference", TestAutoRefreshHonorsPreferredHighHz);
-        Run("[CTO B1] AC/DC policy separation never writes Compute/Performance to Battery (DC) slot", TestAcDcPolicySeparation);
+        Run("[CTO B1] AC/DC policy separation never writes Performance to Battery (DC) slot", TestAcDcPolicySeparation);
         Run("[CTO B1] BatteryRateSignResolver catches light -2 mWh trickle drain cleanly", TestBatterySignTighterTrickleThreshold);
         Run("[CTO B1] AppConfig.PreferredHighRefreshHz sanitizes invalid Hz and round-trips", TestConfigPreferredHighHzSanitization);
         Run("[CTO B1] AppVersionInfo.Current reports live assembly version (no stale alpha string)", TestAppVersionInfoNotStaleAlpha);
@@ -188,10 +190,10 @@ internal static partial class Program
         Run("[Audit] RecoveryJournal lock order (OS mutex -> _lock) prevents AB-BA deadlock under contention", TestPreInstallJournalLockOrderNoDeadlock);
         Run("[Audit] FanControlCoordinator.ResumeAfterCancelledShutdown keeps RecoveryPending safe & restores OEM presets", TestPreInstallCancelShutdownAllowsPresetsAgain);
         Run("[Audit] Sidebar icon badges meet WCAG >=4.5:1 in dark/light mode & external EC Manual badges stay honest", TestPreInstallDarkSidebarBadgeContrastAndExternalManual);
-        Run("[Audit] Version 1.4.0 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestReleaseVersionSynced);
+        Run("[Audit] Version 1.5.1 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestReleaseVersionSynced);
         Run("[Audit] Shutdown re-entry guard, journal status sync & flyout Escape button label reset", TestPreInstallShutdownAndEscapeGuards);
         Run("[Audit] Dashboard RecoveryPending fan button gating & Flyout external EC Manual Auto chip fix", TestFinalAuditFanButtonAndAutoChipStates);
-        Run("[Audit] CHANGELOG & README document v1.4.0 release notes accurately", TestFinalAuditReleaseNotesSynced);
+        Run("[Audit] CHANGELOG & README document v1.5.1 release notes accurately", TestFinalAuditReleaseNotesSynced);
 
         // 22. Version Badge & Allowlisted SHA-256 GitHub Releases Updater
         Run("[Updater] TryParseSemVer & URL allowlists enforce strict HTTPS repo/redirect rules", TestUpdaterSemVerAndAllowlists);
@@ -298,7 +300,7 @@ internal static partial class Program
         bool aiActive = false,
         bool heavyActive = false,
         bool suspended = false,
-        bool hasExternalDisplay = false)
+        bool hasExternalDisplay = false, bool verifiedFlow = false, bool confirmedMain = false)
     {
         var bat = new BatterySnapshot(
             onAc.HasValue ? Measurement<bool>.Ok(onAc.Value, "Sim", MeasurementQuality.OperatingSystemReported, "", now) : Measurement<bool>.Unavailable("Sim", "", now),
@@ -310,7 +312,7 @@ internal static partial class Program
             Measurement<uint>.Ok(95000, "Sim", MeasurementQuality.FirmwareReported, "mWh", now),
             Measurement<double>.Ok(96.8, "Sim", MeasurementQuality.Estimated, "%", now),
             Measurement<int>.Unavailable("Sim", "min", now),
-            rateMw is > 0, rateMw is < 0, false, true, false);
+            rateMw is > 0, rateMw is < 0, false, true, false, HasCapacityTrend: verifiedFlow);
 
         return new TelemetrySnapshot(
             now, bat,
@@ -318,7 +320,12 @@ internal static partial class Program
             new[] { new GpuAdapterInfo("NVIDIA GeForce RTX 4080 Laptop GPU", "32.0", "NVIDIA", "PCI\\VEN_10DE", true, false, dgpuState, hasExternalDisplay, Array.Empty<string>()) },
             new DisplayModeInfo(@"\\.\DISPLAY1", 2560, 1600, 32, 60, true, true),
             onAc == false ? PowerSourceKind.Battery : PowerSourceKind.UsbPdLimited,
-            suspended, false, heavyActive, aiActive, "chrome", Array.Empty<string>());
+            suspended, false, heavyActive, aiActive, "chrome", Array.Empty<string>(),
+            ThermalOverride: confirmedMain ? ThermalFanSnapshot.Empty() with
+            {
+                EcChargerWatts = Measurement<int>.Ok(330, "EC", MeasurementQuality.FirmwareReported, "W", now),
+                EcChargerKind = "main"
+            } : null);
     }
 
     private static void TestWindowsPercentBounds()
@@ -450,8 +457,6 @@ internal static partial class Program
             var ctx = ValidLevel1Ctx(src);
             Assert(!sc.Validate(SafeOperationId.ApplyWindowsPowerSchemePolicy, ctx, ProfileCatalog.Get(ProfileId.Performance)).Approved,
                 $"Performance must be blocked on {src}.");
-            Assert(!sc.Validate(SafeOperationId.ApplyWindowsPowerSchemePolicy, ctx, ProfileCatalog.Get(ProfileId.Compute)).Approved,
-                $"Compute must be blocked on {src}.");
         }
         Assert(sc.Validate(SafeOperationId.ApplyWindowsPowerSchemePolicy, ValidLevel1Ctx(PowerSourceKind.OemFullPower), ProfileCatalog.Get(ProfileId.Performance)).Approved,
             "Performance should be permitted on confirmed OEM 330W full power.");
@@ -655,8 +660,8 @@ internal static partial class Program
             AutoDetectAiWorkloads = true,
             DeclaredExternalAdapter = UserDeclaredAdapter.Oem330W,
         };
-        var dec = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 5000, GpuPowerState.SleepingD3, aiActive: false), cfg, true, false);
-        Assert(dec.TargetProfile == ProfileId.Balanced, "Idle Ollama with sleeping dGPU must stay Balanced, not Compute.");
+        var dec = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 5000, GpuPowerState.SleepingD3, aiActive: false, confirmedMain: true), cfg, true, false);
+        Assert(dec.TargetProfile == ProfileId.Balanced, "Idle Ollama with sleeping dGPU must stay Balanced, not Performance.");
     }
 
     private static void TestGovernorSustainedDrainSimulation()
@@ -768,8 +773,6 @@ internal static partial class Program
             var ctx = ValidLevel1Ctx(src);
             Assert(!sc.Validate(SafeOperationId.ApplyWindowsPowerSchemePolicy, ctx, ProfileCatalog.Get(ProfileId.Performance)).Approved,
                 $"Performance must be blocked when source is {src}.");
-            Assert(!sc.Validate(SafeOperationId.ApplyWindowsPowerSchemePolicy, ctx, ProfileCatalog.Get(ProfileId.Compute)).Approved,
-                $"Compute must be blocked when source is {src}.");
         }
     }
 
@@ -941,7 +944,7 @@ internal static partial class Program
         var snap = MakeSnapshot(clock.UtcNow, onAc: null, rateMw: null, aiActive: true);
         var dec = gov.Evaluate(snap, cfg, true, false);
         Assert(dec.ClassifiedSource == PowerSourceKind.Unknown, "Missing AC status must classify as Unknown.");
-        Assert(dec.TargetProfile == ProfileId.Portable, "Unknown source must stay conservative Portable, never full-power Compute.");
+        Assert(dec.TargetProfile == ProfileId.Portable, "Unknown source must stay conservative Portable, never full-power Performance.");
     }
 
     private static void TestDrainMonitorHysteresisAndOverflow()
@@ -950,24 +953,24 @@ internal static partial class Program
         var monitor = new DrainMonitor();
         var cfg = new AppConfig { DrainAverageWindowSeconds = 30, DrainInvestigateWatts = 3.0, DrainConstrainWatts = 8.0 };
 
-        // Escalate to Step 1 at 9W sustained
+        // Escalate to Step 1 at 3W sustained
         int step = 0;
         for (int i = 0; i < 8; i++)
         {
-            var snap = MakeSnapshot(clock.UtcNow, true, -9000);
+            var snap = MakeSnapshot(clock.UtcNow, true, -3000);
             (_, _, step) = monitor.RecordAndEvaluate(clock.UtcNow, snap.Battery, cfg);
             clock.Advance(TimeSpan.FromSeconds(3));
         }
-        Assert(step == 1, "Sustained 9W drain should escalate to step 1.");
+        Assert(step == 1, "Sustained 3W drain should escalate to step 1.");
 
-        // Drop slightly to 6W (between 3W and 8W): hysteresis MUST hold step 1, not oscillate back to 0!
+        // Drop slightly to 1.5W (between 1W and 2W): hysteresis MUST hold step 1, not oscillate back to 0!
         for (int i = 0; i < 12; i++)
         {
-            var snap = MakeSnapshot(clock.UtcNow, true, -6000);
+            var snap = MakeSnapshot(clock.UtcNow, true, -1500);
             (_, _, step) = monitor.RecordAndEvaluate(clock.UtcNow, snap.Battery, cfg);
             clock.Advance(TimeSpan.FromSeconds(3));
         }
-        Assert(step == 1, "6W drain must stay at step 1 via hysteresis (no flapping around 8W).");
+        Assert(step == 1, "1.5W drain must stay at step 1 via hysteresis.");
 
         // Unplugging AC must clear drain step cleanly
         var unplugged = MakeSnapshot(clock.UtcNow, false, -15000);
@@ -979,7 +982,7 @@ internal static partial class Program
         monitor.RecordAndEvaluate(clock.UtcNow, extreme.Battery, cfg);
     }
 
-    private static void TestGovernorHoldsComputeBetweenPrompts()
+    private static void TestGovernorHoldsPerformanceBetweenPrompts()
     {
         var clock = new MockClock();
         var gov = new AdaptiveGovernor();
@@ -992,19 +995,19 @@ internal static partial class Program
         };
 
         // Confirm AI workload over 6 seconds
-        gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 0, GpuPowerState.AwakeD0Active, aiActive: true), cfg, true, false);
+        gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 0, GpuPowerState.AwakeD0Active, aiActive: true, confirmedMain: true), cfg, true, false);
         clock.Advance(TimeSpan.FromSeconds(6));
-        var active = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 0, GpuPowerState.AwakeD0Active, aiActive: true), cfg, true, false);
-        Assert(active.TargetProfile == ProfileId.Compute, "Confirmed AI workload on 330W should select Compute.");
+        var active = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 0, GpuPowerState.AwakeD0Active, aiActive: true, confirmedMain: true), cfg, true, false);
+        Assert(active.TargetProfile == ProfileId.Performance, "Confirmed AI workload on 330W should select Performance.");
 
-        // Pause 20s between prompts (aiActive=false): Compute MUST hold open (< 60s de-escalation delay)
+        // Pause 20s between prompts (aiActive=false): Performance MUST hold open (< 60s de-escalation delay)
         clock.Advance(TimeSpan.FromSeconds(20));
-        var between = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 0, GpuPowerState.AwakeD0Idle, aiActive: false), cfg, true, false);
-        Assert(between.TargetProfile == ProfileId.Compute, "Compute must hold open for 60s between prompts.");
+        var between = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 0, GpuPowerState.AwakeD0Idle, aiActive: false, confirmedMain: true), cfg, true, false);
+        Assert(between.TargetProfile == ProfileId.Performance, "Performance must hold open for 60s between prompts.");
 
         // After 65s more idle: de-escalates back to Balanced
         clock.Advance(TimeSpan.FromSeconds(65));
-        var idle = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 0, GpuPowerState.SleepingD3, aiActive: false), cfg, true, false);
+        var idle = gov.Evaluate(MakeSnapshot(clock.UtcNow, true, 0, GpuPowerState.SleepingD3, aiActive: false, confirmedMain: true), cfg, true, false);
         Assert(idle.TargetProfile == ProfileId.Balanced, "After 60s idle, governor must de-escalate back to Balanced.");
     }
 
@@ -1029,7 +1032,7 @@ internal static partial class Program
         DateTimeOffset t0 = new(2026, 12, 20, 0, 0, 0, TimeSpan.Zero);
         for (int i = 0; i < 14; i++)
         {
-            var snap = MakeSnapshot(t0.AddSeconds(i * 2), onAc: true, rateMw: i * 1000L);
+            var snap = MakeSnapshot(t0.AddSeconds(i * 2), onAc: true, rateMw: i * 1000L, verifiedFlow: true);
             buf.Add(snap);
         }
         var samples = buf.GetSamples();
@@ -1045,10 +1048,10 @@ internal static partial class Program
     {
         var buf = new TelemetryHistoryBuffer(capacity: 10);
         DateTimeOffset t0 = new(2026, 12, 20, 0, 0, 0, TimeSpan.Zero);
-        buf.Add(MakeSnapshot(t0, onAc: true, rateMw: 20000, dgpuState: GpuPowerState.SleepingD3));
+        buf.Add(MakeSnapshot(t0, onAc: true, rateMw: 20000, dgpuState: GpuPowerState.SleepingD3, verifiedFlow: true));
         buf.Add(MakeSnapshot(t0.AddSeconds(2), onAc: true, rateMw: -10000, dgpuState: GpuPowerState.AwakeD0Idle));
-        buf.Add(MakeSnapshot(t0.AddSeconds(4), onAc: true, rateMw: 5000, dgpuState: GpuPowerState.SleepingD3));
-        buf.Add(MakeSnapshot(t0.AddSeconds(6), onAc: true, rateMw: 5000, dgpuState: GpuPowerState.SleepingD3));
+        buf.Add(MakeSnapshot(t0.AddSeconds(4), onAc: true, rateMw: 5000, dgpuState: GpuPowerState.SleepingD3, verifiedFlow: true));
+        buf.Add(MakeSnapshot(t0.AddSeconds(6), onAc: true, rateMw: 5000, dgpuState: GpuPowerState.SleepingD3, verifiedFlow: true));
 
         var (avgW, minW, maxW, sleepPct) = buf.GetSummary();
         Assert(avgW.HasValue && Math.Abs(avgW.Value - 5.0) < 0.01, $"Expected Avg +5.0W, got {avgW}.");
@@ -1290,7 +1293,7 @@ internal static partial class Program
         Assert(dec.ClassifiedSource == PowerSourceKind.OemFullPower, $"Expected OemFullPower, got {dec.ClassifiedSource}.");
         Assert(dec.TargetProfile == ProfileId.Balanced, $"Expected Balanced on auto 330W main, got {dec.TargetProfile}.");
 
-        // Confirm Compute / Performance are unlocked when 330W is EC-detected
+        // Confirm Performance are unlocked when 330W is EC-detected
         cfg.ManualPinnedProfile = ProfileId.Performance;
         var perfDec = gov.Evaluate(snap, cfg, fingerprintValid: true, hasConflict: false);
         Assert(perfDec.TargetProfile == ProfileId.Performance, "EC-detected 330W must unlock Performance mode.");
@@ -1500,11 +1503,9 @@ internal static partial class Program
 
     private static void TestAcDcPolicySeparation()
     {
-        // Compute & Performance MUST ALWAYS map DC slot to Eco!
+        // Performance MUST ALWAYS map DC slot to Eco!
         Assert(ProfileCatalog.ResolveDcPolicy(ProfileCatalog.Get(ProfileId.Performance), isOnBattery: false).Id == ProfileId.Eco,
             "Performance must keep Eco on DC slot.");
-        Assert(ProfileCatalog.ResolveDcPolicy(ProfileCatalog.Get(ProfileId.Compute), isOnBattery: false).Id == ProfileId.Eco,
-            "Compute must keep Eco on DC slot.");
 
         // Balanced on AC maps DC slot to Portable; Balanced explicitly selected on Battery writes Balanced to DC!
         Assert(ProfileCatalog.ResolveDcPolicy(ProfileCatalog.Get(ProfileId.Balanced), isOnBattery: false).Id == ProfileId.Portable,
@@ -1581,13 +1582,11 @@ internal static partial class Program
         var eco = ProfileCatalog.Get(ProfileId.Eco);
         var portable = ProfileCatalog.Get(ProfileId.Portable);
         var balanced = ProfileCatalog.Get(ProfileId.Balanced);
-        var compute = ProfileCatalog.Get(ProfileId.Compute);
         var perf = ProfileCatalog.Get(ProfileId.Performance);
 
         Assert(eco.BoostPolicyPercent.Value == 0, "Eco BoostPolicyPercent must be 0%.");
         Assert(portable.BoostPolicyPercent.Value < balanced.BoostPolicyPercent.Value &&
-               balanced.BoostPolicyPercent.Value < compute.BoostPolicyPercent.Value &&
-               compute.BoostPolicyPercent.Value < perf.BoostPolicyPercent.Value &&
+               balanced.BoostPolicyPercent.Value < perf.BoostPolicyPercent.Value &&
                perf.BoostPolicyPercent.Value == 100,
             "BoostPolicyPercent must scale monotonically from Eco (0%) to Performance (100%).");
 
@@ -1595,9 +1594,9 @@ internal static partial class Program
         Assert(drain1.BoostPolicyPercent.Value < portable.BoostPolicyPercent.Value, "Drain step 1 must tighten BoostPolicyPercent.");
         Assert(drain1.MaxProcessorPercent.Value == 100, "Drain constraint must keep MaxProcessorPercent uncapped at 100%.");
 
-        var drain2 = ProfileCatalog.ApplyDrainConstraint(portable, step: 2);
-        Assert(drain2.BoostPolicyPercent.Value == 0 && drain2.BoostMode == CpuBoostMode.Disabled,
-            "Drain step 2 must set BoostMode=Disabled and BoostPolicyPercent=0%.");
+        var final = ProfileCatalog.ApplyDrainConstraint(portable, step: 4);
+        Assert(final.BoostPolicyPercent.Value == 0 && final.BoostMode == CpuBoostMode.Disabled,
+            "Drain step 4 must set BoostMode=Disabled and BoostPolicyPercent=0%.");
     }
 
     private static void TestGpuActivityClassifierWakeSafety()
@@ -1642,8 +1641,8 @@ internal static partial class Program
             false, false, false, false, null, Array.Empty<string>());
 
         var dec = gov.Evaluate(snap, cfg, fingerprintValid: true, hasConflict: false);
-        Assert(dec.Warnings.Any(w => w.Contains("lghub_system_tray (5 MB)", StringComparison.Ordinal)),
-            $"Governor warning should name the exact VRAM-holding process, got: {string.Join(" | ", dec.Warnings)}");
+        Assert(dec.Reasons.Any(w => w.Contains("lghub_system_tray (5 MB)", StringComparison.Ordinal)),
+            $"Governor should report VRAM allocations as information, got: {string.Join(" | ", dec.Reasons)}");
     }
 
     private static void TestOptimizeEverydayGpuAppsAndRestore()
@@ -3009,7 +3008,7 @@ internal static partial class Program
             EcChargerRawCode = 0xFF,
         };
 
-        Assert(AdaptiveGovernor.ClassifyPowerSource(batAc, UserDeclaredAdapter.Oem330W, false, ec60) == PowerSourceKind.UsbPdLimited,
+        Assert(AdaptiveGovernor.ClassifyPowerSource(batAc, UserDeclaredAdapter.Oem330W, false, ec60) == PowerSourceKind.UsbPdLowPower,
             "Saved Oem330W declaration MUST NOT unlock full power over fresh USB-C EC evidence.");
         Assert(AdaptiveGovernor.ClassifyPowerSource(batAc, UserDeclaredAdapter.Oem330W, false, ecUnknown) == PowerSourceKind.ExternalPowerUnknown,
             "Saved Oem330W declaration MUST NOT unlock full power over unmapped/unknown EC code.");
@@ -3642,13 +3641,13 @@ internal static partial class Program
     private static void TestReleaseVersionSynced()
     {
         string root = FindRepoRoot();
-        Assert(AppVersionInfo.Current == "1.4.0", $"Expected AppVersionInfo.Current == '1.4.0', got '{AppVersionInfo.Current}'.");
-        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.4.0</Version>", StringComparison.Ordinal),
-            "Directory.Build.props must declare <Version>1.4.0</Version>.");
-        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.4.0\"", StringComparison.Ordinal),
-            "PowerTray.iss must define AppVersion 1.4.0.");
-        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.4.0\"", StringComparison.Ordinal),
-            "Install-PowerTray.ps1 fallback version must be 1.4.0.");
+        Assert(AppVersionInfo.Current == "1.5.1", $"Expected AppVersionInfo.Current == '1.5.1', got '{AppVersionInfo.Current}'.");
+        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.5.1</Version>", StringComparison.Ordinal),
+            "Directory.Build.props must declare <Version>1.5.1</Version>.");
+        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.5.1\"", StringComparison.Ordinal),
+            "PowerTray.iss must define AppVersion 1.5.1.");
+        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.5.1\"", StringComparison.Ordinal),
+            "Install-PowerTray.ps1 fallback version must be 1.5.1.");
     }
 
     private static void TestPreInstallShutdownAndEscapeGuards()
@@ -3696,12 +3695,12 @@ internal static partial class Program
     private static void TestFinalAuditReleaseNotesSynced()
     {
         string root = FindRepoRoot();
-        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.4.0]", StringComparison.Ordinal),
-            "CHANGELOG.md must contain [1.4.0] release notes.");
+        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.5.1]", StringComparison.Ordinal),
+            "CHANGELOG.md must contain [1.5.1] release notes.");
         string readme = File.ReadAllText(Path.Combine(root, "README.md"));
-        Assert(readme.Contains("Key Features Built (v1.4.0)", StringComparison.Ordinal) &&
+        Assert(readme.Contains("Key Features Built (v1.5.1)", StringComparison.Ordinal) &&
                readme.Contains("Razer cooling", StringComparison.Ordinal) && readme.Contains("Save & start curves", StringComparison.Ordinal),
-            "README.md must identify the Razer cooling changes in v1.4.0.");
+            "README.md must document cooling and the current release.");
     }
 
     private static void TestUpdaterSemVerAndAllowlists()
