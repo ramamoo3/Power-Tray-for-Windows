@@ -1,470 +1,382 @@
 <Window x:Class="PowerTray.App.QuickFlyoutWindow"
-        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:local="clr-namespace:PowerTray.App"
-        Title="Power Tray for Windows"
-        Icon="pack://application:,,,/Assets/powertray-logo.png"
-        Width="456"
-        SizeToContent="Height"
-        WindowStyle="None"
-        ResizeMode="NoResize"
-        ShowInTaskbar="False"
-        Topmost="True"
-        Background="{DynamicResource PbWindowBg}"
-        Foreground="{DynamicResource PbTextPrimary}"
-        FontFamily="{StaticResource PbFont}"
-        UseLayoutRounding="True"
-        SnapsToDevicePixels="True">
-    <!-- Let Windows 11 DWM composite native smooth 8px rounded corners + 1px border (no conflicting XAML 14px arc). -->
-    <Border Background="{DynamicResource PbWindowBg}">
-        <Grid Margin="12,10,12,10">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="*"/>
-                <RowDefinition Height="Auto"/>
-            </Grid.RowDefinitions>
-
-            <!-- Row 0: Fixed Compact Header with Master On/Off Switch -->
-            <Grid Grid.Row="0" Margin="0,0,0,8">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <Image Source="pack://application:,,,/Assets/powertray-logo.png"
-                           Width="18" Height="18" VerticalAlignment="Center" Margin="0,0,7,0"
-                           RenderOptions.BitmapScalingMode="HighQuality"
-                           AutomationProperties.Name="Power Tray icon"/>
-                    <TextBlock Text="Power Tray" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontMd}" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                    <Button x:Name="FlyoutVersionButton" Style="{StaticResource PbChipButton}"
-                            Content="v1.4.0" VerticalAlignment="Center" Margin="6,0,0,0"
-                            Padding="6,2" MinHeight="24" MinWidth="24"
-                            AutomationProperties.Name="Installed version — click to check for updates in Settings"
-                            ToolTip="Click to check for updates and install latest release in Settings"
-                            Click="OnOpenSettingsButtonClick"/>
-                    <Border Margin="6,0,0,0" Padding="7,2" CornerRadius="{StaticResource PbRadiusMd}"
-                            Background="{DynamicResource PbCardBg}" BorderBrush="{DynamicResource PbBorderBrush}" BorderThickness="1"
-                            VerticalAlignment="Center">
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Ellipse x:Name="StatusBadgeDot" Width="6" Height="6" Fill="{DynamicResource PbTextMuted}" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                            <TextBlock x:Name="StatusBadgeText" Text="Monitoring" FontSize="{StaticResource PbFontXs}" FontWeight="Medium" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center"/>
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:PowerTray.App"
+    Title="Power Tray for Windows" Width="505" SizeToContent="Height"
+    WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False" Topmost="True"
+    Background="{DynamicResource Panel}" Foreground="{DynamicResource Ink}"
+    FontFamily="Segoe UI" FontSize="11"
+    UseLayoutRounding="True" SnapsToDevicePixels="True" TextOptions.TextFormattingMode="Ideal">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="FlyoutTheme.xaml"/>
+                <ResourceDictionary Source="FlyoutSymbols.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
+    <Grid Background="{DynamicResource Panel}" x:Name="ConsoleRoot">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="57"/><RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Border x:Name="TitleBar" BorderBrush="{DynamicResource Edge}" BorderThickness="0,0,0,1" Margin="21,0">
+            <Grid Margin="2,8,0,0">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal">
+                    <Path Fill="{DynamicResource Signal}" Data="M8 0 L0 10 H5 L3 17 L12 6 H7Z" VerticalAlignment="Center" Margin="1,0,6,0"/>
+                    <TextBlock x:Name="Wordmark" Text="POWER TRAY" FontWeight="SemiBold" FontSize="15"/>
+                    <Button x:Name="FlyoutVersionButton" Style="{DynamicResource Bare}" Margin="3,0,6,0" FontSize="11" Click="OnOpenSettingsButtonClick" AutomationProperties.Name="Version and updates"/>
+                    <Border x:Name="StatusBadge" CornerRadius="3" Padding="6,0" Height="20" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal"><Ellipse x:Name="StatusBadgeDot" Fill="{DynamicResource Panel}" Height="3.5" Width="3.5" Margin="0,0,3,0"/>
+                            <TextBlock x:Name="StatusBadgeText" FontSize="9.5" FontWeight="SemiBold" Foreground="{DynamicResource Panel}"/>
                         </StackPanel>
                     </Border>
+                    <CheckBox x:Name="Level1Toggle" Tag="Master" Margin="5,0,0,0" Click="OnLevel1ToggleClick" AutomationProperties.Name="Power Control" ToolTip="Power Control — turn off to monitor only"/>
                 </StackPanel>
-                <CheckBox x:Name="Level1Toggle" Grid.Column="1" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center" Margin="0,0,10,0"
-                          ToolTip="Master switch: turn Power Tray power management on or off (monitoring stays active when off)"
-                          AutomationProperties.Name="Power Tray master power control switch" Click="OnLevel1ToggleClick"/>
-                <Button Grid.Column="2" Style="{StaticResource PbIconButton}" Content="&#xE713;" Margin="0,0,5,0"
-                        AutomationProperties.Name="Open Settings and Dashboard" ToolTip="Settings &amp; Dashboard" Click="OnOpenSettingsButtonClick"/>
-                <Button Grid.Column="3" Style="{StaticResource PbIconButton}" Content="&#xE8BB;"
-                        AutomationProperties.Name="Hide panel to system tray" ToolTip="Hide to tray" Click="OnCloseClick"/>
+                <TextBlock Grid.Column="1" x:Name="BusCaption" HorizontalAlignment="Right" Margin="5,0" FontSize="10.5" Foreground="{DynamicResource Dim}" Text="SYS-1138 // MAIN POWER BUS"/>
+                <StackPanel Grid.Column="2" Orientation="Horizontal">
+                    <Button Width="28" Style="{DynamicResource Bare}" Click="OnOpenSettingsButtonClick" AutomationProperties.Name="Settings" ToolTip="Settings"><Viewbox Width="16" Height="16" ><Canvas Width="64" Height="64"><Path Stroke="{Binding (TextElement.Foreground),RelativeSource={RelativeSource AncestorType=Viewbox}}" StrokeThickness="3.7" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="{DynamicResource gear}"/></Canvas></Viewbox></Button>
+                    <Button Width="25" Style="{DynamicResource Bare}" Click="OnCloseClick" AutomationProperties.Name="Hide to tray" ToolTip="Hide to tray (Esc)"><Viewbox Width="15" Height="15" ><Canvas Width="64" Height="64"><Path Stroke="{Binding (TextElement.Foreground),RelativeSource={RelativeSource AncestorType=Viewbox}}" StrokeThickness="5" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="{DynamicResource close}"/></Canvas></Viewbox></Button>
+                </StackPanel>
             </Grid>
-
-            <!-- Row 1: Fixed High-Priority Sticky Recovery Banner -->
-            <Border Grid.Row="1" x:Name="RecoveryBanner" Visibility="Collapsed"
-                    Background="{DynamicResource PbCardBg}" BorderBrush="{DynamicResource PbErrorBrush}" BorderThickness="1"
-                    CornerRadius="{StaticResource PbRadiusMd}" Padding="10,7" Margin="0,0,0,7">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <TextBlock x:Name="RecoveryBannerText" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold"
-                               Foreground="{DynamicResource PbErrorBrush}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                    <Button x:Name="BtnRecoveryAction" Grid.Column="1" Style="{StaticResource PbPrimaryButton}"
-                            Content="Retry Auto" Padding="10,4" FontSize="{StaticResource PbFontXs}"
-                            AutomationProperties.Name="Retry recovery action" Click="OnRecoveryActionClick"/>
+        </Border>
+        <Border Grid.Row="1" Margin="23,5,23,0" x:Name="RecoveryBanner" Visibility="Collapsed" BorderThickness="1" Padding="7" CornerRadius="3" BorderBrush="{DynamicResource Alarm}">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" Style="{DynamicResource Command}" x:Name="BtnRecoveryAction" Click="OnRecoveryActionClick"/>
+                <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource Alarm}" x:Name="RecoveryBannerText"/>
+            </DockPanel>
+        </Border>
+        <ScrollViewer x:Name="RootScroll" ScrollChanged="OnBodyScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+            <ScrollViewer.Resources>
+                <Style TargetType="ScrollBar">
+                    <Style.Triggers>
+                        <Trigger Property="Orientation" Value="Vertical">
+                            <Setter Property="Width" Value="11"/>
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ScrollBar">
+                                        <Grid Background="{DynamicResource Panel}">
+                                            <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="Vertical">
+                                                <Track.DecreaseRepeatButton>
+                                                    <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/>
+                                                </Track.DecreaseRepeatButton>
+                                                <Track.Thumb>
+                                                    <Thumb Background="{DynamicResource Edge}">
+                                                        <Thumb.Template>
+                                                            <ControlTemplate TargetType="Thumb">
+                                                                <Border Background="Transparent">
+                                                                    <Border x:Name="Handle" Background="{TemplateBinding Background}" Margin="3,2" CornerRadius="2"/>
+                                                                </Border>
+                                                                <ControlTemplate.Triggers>
+                                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                                        <Setter TargetName="Handle" Property="Background" Value="{DynamicResource Ink}"/>
+                                                                    </Trigger>
+                                                                </ControlTemplate.Triggers>
+                                                            </ControlTemplate>
+                                                        </Thumb.Template>
+                                                    </Thumb>
+                                                </Track.Thumb>
+                                                <Track.IncreaseRepeatButton>
+                                                    <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/>
+                                                </Track.IncreaseRepeatButton>
+                                            </Track>
+                                        </Grid>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Trigger>
+                    </Style.Triggers>
+                </Style>
+            </ScrollViewer.Resources>
+            <StackPanel x:Name="StackBody" Margin="28,0">
+                <Border x:Name="PowerBand" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Line}" MinHeight="175" Padding="0,22,0,17">
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition x:Name="FlowColumn" Width="47*"/><ColumnDefinition Width="6*"/><ColumnDefinition Width="47*"/></Grid.ColumnDefinitions>
+                        <Grid>
+                            <Grid.RowDefinitions><RowDefinition Height="18"/><RowDefinition Height="14"/><RowDefinition Height="56"/><RowDefinition Height="15"/><RowDefinition Height="14"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                            <DockPanel HorizontalAlignment="Left">
+                                <TextBlock x:Name="BatteryPctText" DockPanel.Dock="Right" FontSize="12.5" FontWeight="SemiBold"/>
+                                <TextBlock x:Name="SourceHeadlineText" FontSize="12.5" FontWeight="SemiBold" HorizontalAlignment="Left"/>
+                            </DockPanel>
+                            <StackPanel Orientation="Horizontal" Grid.Row="1" TextElement.FontSize="10">
+                                <TextBlock x:Name="BatteryFlowArrow" Margin="0,0,4,0"/>
+                                <TextBlock x:Name="FlowState"/>
+                            </StackPanel>
+                            <Grid x:Name="Wattage" Grid.Row="2" Margin="0,-3,76,2">
+                                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="30"/></Grid.ColumnDefinitions>
+                                <Grid MaxWidth="102" Margin="0,0,4,0" VerticalAlignment="Center">
+                                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Center">
+                                        <TextBlock x:Name="BatteryRateText" FontSize="40" Typography.NumeralAlignment="Tabular"/>
+                                    </Viewbox>
+                                    <TextBlock x:Name="WattUnit" Grid.Column="1" Text="W" FontSize="40" Margin="3,0,0,0"/>
+                                </Grid>
+                                <Path x:Name="Direction" Grid.Column="1" Stroke="{DynamicResource Ink}" StrokeThickness="1" Data="M0 4H16V0L27 9L16 18V14H0" VerticalAlignment="Center" RenderTransformOrigin=".5,.5"/>
+                            </Grid>
+                            <TextBlock x:Name="BatteryLabelText" Grid.Row="3" FontSize="10.5"/>
+                            <Viewbox Grid.Row="4" StretchDirection="DownOnly" HorizontalAlignment="Left">
+                            <StackPanel x:Name="FlyoutPowerBreakdownPanel" Orientation="Horizontal" TextElement.FontSize="10.5" TextElement.Foreground="{DynamicResource Dim}">
+                                <TextBlock x:Name="FlyoutPowerUseText"/><TextBlock Text="  •  "/><TextBlock x:Name="FlyoutPowerInText"/>
+                            </StackPanel>
+                            </Viewbox>
+                            <DockPanel Grid.Row="5" Margin="0,2,0,0">
+                                <Button x:Name="BtnWhyReading" Style="{DynamicResource Command}" Height="24" Width="40" Padding="5,0" DockPanel.Dock="Right" Click="OnToggleWhyClick" FontSize="9.5"/>
+                                <TextBlock x:Name="SourceDetailText" Margin="0,0,3,0" FontSize="10.5" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
+                            </DockPanel>
+                            <Grid x:Name="Orb" Grid.RowSpan="4" Margin="0,10,0,0" IsHitTestVisible="False"><Viewbox Width="68" Height="68" HorizontalAlignment="Right" IsHitTestVisible="False">
+    <Canvas Width="100" Height="100">
+        <Ellipse Width="97" Height="97" Canvas.Left="1.5" Canvas.Top="1.5" Stroke="#EDFAFC" StrokeThickness="1.6"/>
+        <Canvas Width="94" Height="94" Canvas.Top="3" Canvas.Left="3" Clip="M0 47 A47 47 0 1 1 94 47 A47 47 0 1 1 0 47">
+            <Ellipse Canvas.Left="39.5" Width="15" Height="94" Stroke="#98B1B6" StrokeThickness=".75"/>
+            <Ellipse Canvas.Left="29.5" Width="35" Height="94" Stroke="#98B1B6" StrokeThickness=".75"/>
+            <Ellipse Canvas.Left="20" Width="54" Height="94" Stroke="#98B1B6" StrokeThickness=".75"/>
+            <Ellipse Canvas.Left="10" Width="74" Height="94" Stroke="#98B1B6" StrokeThickness=".75"/>
+            <Ellipse Canvas.Left="2" Width="90" Height="94" Stroke="#98B1B6" StrokeThickness=".75"/>
+            <Path Stroke="#B4C7CB" StrokeThickness=".85" Data="M47 0V94 M0 8H94 M0 17H94 M0 29H94 M0 43H94 M0 52H94 M0 68H94 M0 80H94 M0 87H94"/>
+            <Path Stroke="#728B90" StrokeThickness=".8" Data="M0 19H34V14 M12 34H27V24H38 M4 38H14 M24 35V41 M49 4V13H56 M81 60H65V66H57 M70 71H83 M60 69V79H46V76 M32 80V62H23V56 M14 27V46 M7 56H20 M49 33H60V40 M6 60H16V64 M37 31V36H40"/>
+            <Path Stroke="#D9EAED" StrokeThickness="1.3" Data="M0 45H94M0 49H94 M29 28V31M56 6V11 M56 37V42 M70 57V64M37 80V86M15 14H19 M20 35H24 M38 24V26 M34 57V60M28 9H30M11 63H15 M52 73H55 M76 63H81"/>
+            <Ellipse Canvas.Left="54" Canvas.Top="12" Width="28" Height="28" Fill="#071012" Stroke="#D6E9EC" StrokeThickness="1.1"/>
+            <Ellipse Canvas.Left="57" Canvas.Top="15" Width="22" Height="22" Stroke="#A8BFC4"/>
+            <Path Stroke="#91AEB5" StrokeThickness=".8" Data="M55 26H81M68 13V39M58 16L78 36M58 36L78 16"/>
+            <Ellipse Canvas.Left="64" Canvas.Top="22" Width="8" Height="8" Stroke="White" Fill="#071012"/>
+        </Canvas>
+    </Canvas>
+</Viewbox></Grid>
+                        </Grid>
+                        <Button Grid.Column="2" Style="{DynamicResource GraphButton}" Click="OnBatteryTileClick" AutomationProperties.Name="Battery power history, open Battery">
+                            <local:InstrumentChart x:Name="FlyoutPowerChart" Height="131" Kind="Battery"/>
+                        </Button>
+                    </Grid>
+                </Border>
+                <Border x:Name="WhyDrawer" Visibility="Collapsed" Padding="0,8">
+                    <StackPanel>
+                        <ItemsControl x:Name="WhyEvidenceList">
+                            <ItemsControl.ItemTemplate><DataTemplate>
+                                <Grid Margin="0,3">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="135"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding Label}" TextWrapping="Wrap"/>
+                                    <StackPanel Grid.Column="1">
+                                        <TextBlock Text="{Binding Value}" TextWrapping="Wrap"/>
+                                        <TextBlock Text="{Binding Detail}" Foreground="{DynamicResource Dim}" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Grid>
+                            </DataTemplate></ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock x:Name="WhyNextStepText" Foreground="{DynamicResource Amber}" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Border>
+                <Grid x:Name="CpuBand" MinHeight="99">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="47*"/><ColumnDefinition Width="6*"/><ColumnDefinition Width="47*"/></Grid.ColumnDefinitions>
+                    <Button Grid.Column="0" Style="{DynamicResource GraphButton}" Click="OnOpenDashboardClick" AutomationProperties.Name="CPU history">
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock FontSize="12.5" Text="CPU" FontWeight="SemiBold"/>
+                                <WrapPanel Orientation="Horizontal" MinHeight="17" TextElement.FontSize="11">
+                                        <TextBlock x:Name="DetailCpuStatsText" TextWrapping="Wrap"/>
+                                    </WrapPanel>
+                                <local:InstrumentChart x:Name="FlyoutCpuChart" Kind="Cpu" Height="38" Margin="0,4,0,0"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right" Width="64" x:Name="CpuArt">
+                                <Viewbox Margin="13,0,0,0" Width="44" Height="44" ><Canvas Width="64" Height="64"><Path Stroke="{Binding (TextElement.Foreground),RelativeSource={RelativeSource AncestorType=Viewbox}}" StrokeThickness="1.45" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="{DynamicResource chip}"/></Canvas></Viewbox>
+                            </StackPanel>
+                        </Grid>
+                    </Button>
+                    <Button Grid.Column="2" Style="{DynamicResource GraphButton}" Click="OnOpenDashboardClick" AutomationProperties.Name="MEMORY history">
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock FontSize="12.5" Text="MEMORY" FontWeight="SemiBold"/>
+                                <WrapPanel Orientation="Horizontal" MinHeight="17" TextElement.FontSize="11">
+                                        <TextBlock x:Name="DetailRamStatsText" TextWrapping="Wrap"/>
+                                    </WrapPanel>
+                                <local:InstrumentChart x:Name="FlyoutRamChart" Kind="Memory" Height="38" Margin="0,4,0,0"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right" Width="64" x:Name="RamArt">
+                                <Viewbox Margin="13,0,0,0" Width="44" Height="44" ><Canvas Width="64" Height="64"><Path Stroke="{Binding (TextElement.Foreground),RelativeSource={RelativeSource AncestorType=Viewbox}}" StrokeThickness="1.45" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="{DynamicResource ram}"/></Canvas></Viewbox>
+                            </StackPanel>
+                        </Grid>
+                    </Button>
                 </Grid>
-            </Border>
-
-            <!-- Row 2: Dense Single-Glance Command Center Body (Zero buried accordions!) -->
-            <ScrollViewer Grid.Row="2" x:Name="RootScroll" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled" Margin="0,0,0,8">
-                <StackPanel>
-                    <!-- 1. Hero Power Flow + Live Sparkline -->
-                    <Border Style="{StaticResource PbCard}" Padding="11,9" Margin="0,0,0,7">
-                        <StackPanel>
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="10"/>
-                                    <ColumnDefinition Width="168"/>
-                                </Grid.ColumnDefinitions>
-
-                                <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                                    <StackPanel Orientation="Horizontal">
-                                        <TextBlock x:Name="SourceHeadlineText" Text="Power source unknown" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextSecondary}"/>
-                                        <TextBlock x:Name="BatteryPctText" Text=" • --%" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextPrimary}"/>
-                                    </StackPanel>
-                                    <StackPanel Orientation="Horizontal" Margin="0,2,0,2">
-                                        <TextBlock x:Name="BatteryFlowArrow" Text="●" FontSize="{StaticResource PbFontSm}" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                        <TextBlock x:Name="BatteryRateText" Text="—" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontXl}" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                    </StackPanel>
-                                    <TextBlock x:Name="BatteryLabelText" Text="Battery rate unavailable" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" TextTrimming="CharacterEllipsis"/>
-                                    <StackPanel x:Name="FlyoutPowerBreakdownPanel" Orientation="Horizontal" Margin="0,1,0,0">
-                                        <TextBlock x:Name="FlyoutPowerUseText" Text="Use: —" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}"/>
-                                        <TextBlock Text="  •  " FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}"/>
-                                        <TextBlock x:Name="FlyoutPowerInText" Text="In: —" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}"/>
-                                    </StackPanel>
-                                    <Grid Margin="0,3,0,0">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock x:Name="SourceDetailText" Text="EC class unavailable" FontSize="{StaticResource PbFontXs}"
-                                                   Foreground="{DynamicResource PbTextMuted}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                        <Button Grid.Column="1" x:Name="BtnWhyReading" Style="{StaticResource PbChipButton}"
-                                                Content="Why?" FontSize="{StaticResource PbFontXs}" Padding="7,2" MinHeight="24"
-                                                AutomationProperties.Name="Toggle power reading evidence breakdown" Click="OnToggleWhyClick"/>
-                                    </Grid>
-                                </StackPanel>
-
-                                <Border Grid.Column="2" CornerRadius="{StaticResource PbRadiusSm}" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1"
-                                        Background="{DynamicResource PbChartBg}" Height="64" VerticalAlignment="Center">
-                                    <local:SparklineChart x:Name="FlyoutPowerChart" IsSignedPower="True" ShowGrid="True"/>
-                                </Border>
-                            </Grid>
-
-                            <!-- Inline Evidence Breakdown (toggled by Why? — window stays pinned flush to taskbar!) -->
-                            <Border x:Name="WhyDrawer" Visibility="Collapsed" Margin="0,8,0,0" Padding="9,7"
-                                    CornerRadius="{StaticResource PbRadiusMd}" Background="{DynamicResource PbChartBg}" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1">
-                                <StackPanel>
-                                    <ItemsControl x:Name="WhyEvidenceList">
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <Grid Margin="0,2">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="134"/>
-                                                        <ColumnDefinition Width="*"/>
-                                                    </Grid.ColumnDefinitions>
-                                                    <TextBlock Text="{Binding Label}" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
-                                                    <StackPanel Grid.Column="1">
-                                                        <TextBlock Text="{Binding Value}" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                                                        <TextBlock Text="{Binding Detail}" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap"/>
-                                                    </StackPanel>
-                                                </Grid>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                    <TextBlock x:Name="WhyNextStepText" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextPrimary}" TextWrapping="Wrap" Margin="0,5,0,0"/>
-                                </StackPanel>
-                            </Border>
-                        </StackPanel>
-                    </Border>
-
-                    <!-- 2. Live CPU & Memory Graphs (Always Visible) -->
-                    <Grid Margin="0,0,0,6">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="7"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-
-                        <Border Grid.Column="0" Style="{StaticResource PbCard}" Padding="10,7">
-                            <StackPanel>
-                                <Grid Margin="0,0,0,4">
-                                    <TextBlock Text="CPU" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextMuted}"/>
-                                    <TextBlock x:Name="DetailCpuStatsText" Text="--% • -- GHz" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" HorizontalAlignment="Right" Foreground="{DynamicResource PbTextPrimary}"/>
-                                </Grid>
-                                <Border CornerRadius="{StaticResource PbRadiusSm}" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="34">
-                                    <local:SparklineChart x:Name="FlyoutCpuChart" MinValue="0" MaxValue="100" ShowGrid="True"/>
-                                </Border>
+                <Grid MinHeight="99" x:Name="FlyoutGpuRow">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="47*"/><ColumnDefinition Width="6*"/><ColumnDefinition Width="47*"/></Grid.ColumnDefinitions>
+                    <Button Grid.Column="0" Style="{DynamicResource GraphButton}" Click="OnGpuTileClick" AutomationProperties.Name="GPU history">
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal"><Ellipse x:Name="TileGpuDot" Width="7" Height="7" Margin="0,0,5,0"/><TextBlock MaxWidth="127" x:Name="TileGpuName" FontSize="12.5" FontWeight="SemiBold"/></StackPanel>
+                                <WrapPanel Orientation="Horizontal" MinHeight="17" TextElement.FontSize="11">
+                                        <TextBlock x:Name="DetailGpuUsageTempText" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="DetailGpuPowerText"/>
+                                    </WrapPanel>
+                                <local:InstrumentChart x:Name="FlyoutGpuUsageChart" Kind="Gpu" Height="38" Margin="0,4,0,0"/>
                             </StackPanel>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right" Width="64" x:Name="GpuArt">
+                                <Viewbox Margin="13,0,0,0" Width="44" Height="44" ><Canvas Width="64" Height="64"><Path Stroke="{Binding (TextElement.Foreground),RelativeSource={RelativeSource AncestorType=Viewbox}}" StrokeThickness="1.45" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="{DynamicResource gpu}"/></Canvas></Viewbox>
+                            </StackPanel>
+                        </Grid>
+                    </Button>
+                    <Button Grid.Column="2" Style="{DynamicResource GraphButton}" Click="OnGpuTileClick" AutomationProperties.Name="VRAM history">
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock FontSize="12.5" Text="VRAM" FontWeight="SemiBold"/>
+                                <WrapPanel Orientation="Horizontal" MinHeight="17" TextElement.FontSize="11">
+                                        <TextBlock x:Name="DetailVramStatsText" TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="DetailVramSubText"/>
+                                    </WrapPanel>
+                                <local:InstrumentChart x:Name="FlyoutVramChart" Kind="Vram" Height="38" Margin="0,4,0,0"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right" Width="64" x:Name="VramArt">
+                                <Viewbox Margin="13,0,0,0" Width="44" Height="44" ><Canvas Width="64" Height="64"><Path Stroke="{Binding (TextElement.Foreground),RelativeSource={RelativeSource AncestorType=Viewbox}}" StrokeThickness="1.45" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="{DynamicResource vram}"/></Canvas></Viewbox>
+                                <TextBlock x:Name="VramCapacity" FontSize="10.5" Margin="13,0,0,0" Foreground="{DynamicResource Dim}" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Grid>
+                    </Button>
+                </Grid>
+                <Border x:Name="GlanceBand" BorderBrush="{DynamicResource Line}" BorderThickness="0,1" Height="67">
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="33*"/><ColumnDefinition Width="35*"/><ColumnDefinition Width="32*"/></Grid.ColumnDefinitions>
+                        <Border x:Name="DisplayCell" Grid.Column="0" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,0" VerticalAlignment="Center" Height="40" Padding="0,0,10,0">
+                            <Button Style="{DynamicResource Bare}" Click="OnDisplayTileClick" AutomationProperties.Name="Open Display">
+                                <DockPanel>
+                                    <Viewbox x:Name="DisplayArt" Width="36" Height="36" DockPanel.Dock="Right"><Canvas Width="64" Height="64"><Path Stroke="{Binding (TextElement.Foreground),RelativeSource={RelativeSource AncestorType=Viewbox}}" StrokeThickness="1.95" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="{DynamicResource screen}"/></Canvas></Viewbox>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock x:Name="TileDisplayLabel" Text="DISPLAY" FontWeight="SemiBold" FontSize="12"/>
+                                        <TextBlock x:Name="TileDisplayValue" Foreground="{DynamicResource Dim}" Margin="0,2,0,0" FontSize="10.6"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Button>
                         </Border>
-
-                        <Border Grid.Column="2" Style="{StaticResource PbCard}" Padding="10,7">
-                            <StackPanel>
-                                <Grid Margin="0,0,0,4">
-                                    <TextBlock Text="Memory" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextMuted}"/>
-                                    <TextBlock x:Name="DetailRamStatsText" Text="-- / -- GB" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" HorizontalAlignment="Right" Foreground="{DynamicResource PbTextPrimary}"/>
-                                </Grid>
-                                <Border CornerRadius="{StaticResource PbRadiusSm}" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="34">
-                                    <local:SparklineChart x:Name="FlyoutRamChart" MinValue="0" MaxValue="100" ShowGrid="True"/>
-                                </Border>
-                            </StackPanel>
+                        <Border x:Name="ThermalsCell" Grid.Column="1" BorderBrush="{DynamicResource Line}" BorderThickness="1,0,0,0" VerticalAlignment="Center" Height="40" Padding="12,0,10,0">
+                            <Button Style="{DynamicResource Bare}" Click="OnThermalsTileClick" AutomationProperties.Name="Open Thermals">
+                                <DockPanel>
+                                    <Viewbox x:Name="ThermalsArt" Width="36" Height="36" DockPanel.Dock="Right"><Canvas Width="64" Height="64"><Path Stroke="{Binding (TextElement.Foreground),RelativeSource={RelativeSource AncestorType=Viewbox}}" StrokeThickness="1.95" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="{DynamicResource thermal}"/></Canvas></Viewbox>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock x:Name="TileThermalsLabel" Text="THERMALS" FontWeight="SemiBold" FontSize="12"/>
+                                        <TextBlock x:Name="TileThermalsValue" Foreground="{DynamicResource Dim}" Margin="0,2,0,0" FontSize="10.6"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Button>
+                        </Border>
+                        <Border x:Name="FansCell" Grid.Column="2" BorderBrush="{DynamicResource Line}" BorderThickness="1,0,0,0" VerticalAlignment="Center" Height="40" Padding="12,0,0,0">
+                            <Button Style="{DynamicResource Bare}" Click="OnThermalsTileClick" AutomationProperties.Name="Open Fans">
+                                <DockPanel>
+                                    <Viewbox x:Name="FansArt" Width="36" Height="36" DockPanel.Dock="Right"><Canvas Width="64" Height="64"><Path Stroke="{Binding (TextElement.Foreground),RelativeSource={RelativeSource AncestorType=Viewbox}}" StrokeThickness="1.95" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="{DynamicResource fan}"/></Canvas></Viewbox>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock x:Name="TileFansLabel" Text="FANS" FontWeight="SemiBold" FontSize="12"/>
+                                        <TextBlock x:Name="TileFansValue" Foreground="{DynamicResource Dim}" Margin="0,2,0,0" FontSize="10.6" ToolTip="Measured speed · Fan 1 / Fan 2 in RPM"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Button>
                         </Border>
                     </Grid>
-
-                    <!-- 2b. Live dGPU (Usage + Power % + Temp) & VRAM Graphs -->
-                    <Grid x:Name="FlyoutGpuRow" Margin="0,0,0,6">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="7"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-
-                        <Button Grid.Column="0" Style="{StaticResource PbInteractiveTile}" Padding="10,7"
-                                AutomationProperties.Name="Open GPU and Apps tab in Dashboard"
-                                ToolTip="Fill: dGPU usage % • Line: dGPU power % of enforced limit. Click to open GPU &amp; Apps."
-                                Click="OnGpuTileClick">
-                            <StackPanel>
-                                <Grid Margin="0,0,0,1">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Ellipse x:Name="TileGpuDot" Width="7" Height="7" Fill="{DynamicResource PbTextMuted}" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                        <TextBlock x:Name="TileGpuName" Text="Discrete GPU" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextMuted}" TextTrimming="CharacterEllipsis"/>
-                                    </StackPanel>
-                                    <TextBlock Grid.Column="1" x:Name="DetailGpuUsageTempText" Text="--% • --°C" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextPrimary}"/>
-                                </Grid>
-                                <TextBlock x:Name="DetailGpuPowerText" Text="Power --" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" TextTrimming="CharacterEllipsis" Margin="0,0,0,4"/>
-                                <Border CornerRadius="{StaticResource PbRadiusSm}" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="34">
-                                    <local:SparklineChart x:Name="FlyoutGpuUsageChart" MinValue="0" MaxValue="100" ShowGrid="True"/>
-                                </Border>
-                            </StackPanel>
-                        </Button>
-
-                        <Button Grid.Column="2" Style="{StaticResource PbInteractiveTile}" Padding="10,7"
-                                AutomationProperties.Name="Open VRAM and GPU details in Dashboard"
-                                ToolTip="Dedicated dGPU VRAM usage %. Click to open GPU &amp; Apps."
-                                Click="OnGpuTileClick">
-                            <StackPanel>
-                                <Grid Margin="0,0,0,1">
-                                    <TextBlock Text="VRAM" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextMuted}"/>
-                                    <TextBlock x:Name="DetailVramStatsText" Text="-- / -- GB" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" HorizontalAlignment="Right" Foreground="{DynamicResource PbTextPrimary}"/>
-                                </Grid>
-                                <TextBlock x:Name="DetailVramSubText" Text="--% used" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextTrimming="CharacterEllipsis" Margin="0,0,0,4"/>
-                                <Border CornerRadius="{StaticResource PbRadiusSm}" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="34">
-                                    <local:SparklineChart x:Name="FlyoutVramChart" MinValue="0" MaxValue="100" ShowGrid="True"/>
-                                </Border>
-                            </StackPanel>
-                        </Button>
-                    </Grid>
-
-                    <!-- 3. Single-Row Clickable Glance Tiles (Display | Thermals | Fans) -->
-                    <Grid Margin="0,0,0,7">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="6"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="6"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-
-                        <Button Grid.Column="0" Style="{StaticResource PbInteractiveTile}" Padding="9,6"
-                                AutomationProperties.Name="Open Power and Display tab in Dashboard" ToolTip="Open Power &amp; Modes in Dashboard" Click="OnDisplayTileClick">
-                            <StackPanel>
-                                <StackPanel Orientation="Horizontal" Margin="0,0,0,1">
-                                    <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE7F4;" FontSize="11" Foreground="{DynamicResource PbAccentBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                    <TextBlock Text="Display" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}"/>
-                                </StackPanel>
-                                <TextBlock x:Name="TileDisplayValue" Text="-- Hz" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                            </StackPanel>
-                        </Button>
-
-                        <Button Grid.Column="2" Style="{StaticResource PbInteractiveTile}" Padding="9,6"
-                                AutomationProperties.Name="Open Thermals and Fans tab in Dashboard" ToolTip="Open Thermals &amp; Fans in Dashboard" Click="OnThermalsTileClick">
-                            <StackPanel>
-                                <StackPanel Orientation="Horizontal" Margin="0,0,0,1">
-                                    <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE9CA;" FontSize="11" Foreground="{DynamicResource PbThermalBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                    <TextBlock x:Name="TileThermalsLabel" Text="Thermals" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}"/>
-                                </StackPanel>
-                                <TextBlock x:Name="TileThermalsValue" Text="--° / --°C" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                            </StackPanel>
-                        </Button>
-
-                        <Button Grid.Column="4" Style="{StaticResource PbInteractiveTile}" Padding="9,6"
-                                AutomationProperties.Name="Open Fans section in Dashboard" ToolTip="Open Thermals &amp; Fans in Dashboard" Click="OnThermalsTileClick">
-                            <StackPanel>
-                                <StackPanel Orientation="Horizontal" Margin="0,0,0,1">
-                                    <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE950;" FontSize="11" Foreground="{DynamicResource PbFanBrush}" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                    <TextBlock x:Name="TileFansLabel" Text="Fans" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}"/>
-                                </StackPanel>
-                                <TextBlock x:Name="TileFansValue" Text="-- RPM" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                            </StackPanel>
-                        </Button>
-                    </Grid>
-
-                    <!-- 4. Mode Selector Card (Always Visible — Zero Expanders!) -->
-                    <Border Style="{StaticResource PbCard}" Padding="11,9" Margin="0,0,0,7">
-                        <StackPanel>
-                            <Grid Margin="0,0,0,6">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="EffectiveProfileText" Text="Mode" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                <TextBlock Grid.Column="1" Text="Adaptive" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center" Margin="0,0,7,0"/>
-                                <CheckBox x:Name="AdaptiveToggle" Grid.Column="2" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center"
-                                          AutomationProperties.Name="Adaptive switching" Click="OnAdaptiveToggleClick"/>
-                            </Grid>
-
-                            <Border Style="{StaticResource PbSegmentTrack}">
-                                <UniformGrid Columns="4">
-                                    <RadioButton x:Name="BtnEco" GroupName="FlyoutPowerMode" Style="{StaticResource PbSegmentRadio}" Content="Eco"
-                                                 AutomationProperties.Name="Eco power profile" ToolTip="Battery efficiency • Boost off" Click="OnModeClick" Tag="Eco"/>
-                                    <RadioButton x:Name="BtnPortable" GroupName="FlyoutPowerMode" Style="{StaticResource PbSegmentRadio}" Content="Portable"
-                                                 AutomationProperties.Name="Portable power profile" ToolTip="Conservative productivity • Efficient boost" Click="OnModeClick" Tag="Portable"/>
-                                    <RadioButton x:Name="BtnBalanced" GroupName="FlyoutPowerMode" Style="{StaticResource PbSegmentRadio}" Content="Balanced"
-                                                 AutomationProperties.Name="Balanced power profile" ToolTip="Everyday balance • Efficient boost" Click="OnModeClick" Tag="Balanced"/>
-                                    <RadioButton x:Name="BtnPerformance" GroupName="FlyoutPowerMode" Style="{StaticResource PbSegmentRadio}" Content="Performance"
-                                                 AutomationProperties.Name="Performance power profile" ToolTip="Full OEM responsiveness (requires full-power AC)" Click="OnModeClick" Tag="Performance"/>
-                                </UniformGrid>
-                            </Border>
-
-                            <TextBlock x:Name="PolicyReasonText" Text="Read-only monitoring active." FontSize="{StaticResource PbFontXs}"
-                                       Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="2,5,2,0"/>
-                            <TextBlock x:Name="ModeDisabledHintText" Visibility="Collapsed"
-                                       Text="Turn on Power control at the top to enable profile switching."
-                                       FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}"
-                                       TextWrapping="Wrap" Margin="2,3,2,0"/>
+                </Border>
+                <Border x:Name="ProfileBand" MinHeight="108" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Line}" Padding="0,13,0,10">
+                    <StackPanel>
+                        <DockPanel>
+                            <CheckBox x:Name="AdaptiveToggle" DockPanel.Dock="Right" Content="ADAPTIVE" Click="OnAdaptiveToggleClick"/>
+                            <TextBlock x:Name="EffectiveProfileText" FontSize="12.5" FontWeight="SemiBold"/>
+                        </DockPanel>
+                        <Grid x:Name="ProfileButtons" Height="26" Margin="0,8,0,13">
+                            <Grid.RowDefinitions><RowDefinition Height="26"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="76*"/><ColumnDefinition Width="11"/><ColumnDefinition Width="104*"/>
+                                <ColumnDefinition Width="11"/><ColumnDefinition Width="106*"/><ColumnDefinition Width="11"/><ColumnDefinition Width="126*"/>
+                            </Grid.ColumnDefinitions>
+                            <RadioButton x:Name="BtnEco" Grid.Column="0" GroupName="FlyoutPowerMode" Tag="Eco" Background="{DynamicResource Signal}" Click="OnModeClick" AutomationProperties.Name="Eco power profile">
+                                <StackPanel Orientation="Horizontal"><Viewbox Width="14" Height="14" Margin="0,0,4,0"><Canvas Width="64" Height="64"><Path Stroke="{Binding (TextElement.Foreground),RelativeSource={RelativeSource AncestorType=Viewbox}}" StrokeThickness="4.4" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="{DynamicResource leaf}"/></Canvas></Viewbox><TextBlock Text="ECO" FontSize="11.5"/></StackPanel>
+                            </RadioButton>
+                            <RadioButton x:Name="BtnPortable" Grid.Column="2" GroupName="FlyoutPowerMode" Tag="Portable" Background="{DynamicResource Gold}" Click="OnModeClick" AutomationProperties.Name="Portable power profile">
+                                <StackPanel Orientation="Horizontal"><Viewbox Width="14" Height="14" Margin="0,0,4,0"><Canvas Width="64" Height="64"><Path Stroke="{Binding (TextElement.Foreground),RelativeSource={RelativeSource AncestorType=Viewbox}}" StrokeThickness="4.4" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="{DynamicResource case}"/></Canvas></Viewbox><TextBlock Text="PORTABLE" FontSize="11.5"/></StackPanel>
+                            </RadioButton>
+                            <RadioButton x:Name="BtnBalanced" Grid.Column="4" GroupName="FlyoutPowerMode" Tag="Balanced" Background="{DynamicResource Amber}" Click="OnModeClick" AutomationProperties.Name="Balanced power profile">
+                                <StackPanel Orientation="Horizontal"><Viewbox Width="14" Height="14" Margin="0,0,4,0"><Canvas Width="64" Height="64"><Path Stroke="{Binding (TextElement.Foreground),RelativeSource={RelativeSource AncestorType=Viewbox}}" StrokeThickness="4.4" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="{DynamicResource scale}"/></Canvas></Viewbox><TextBlock Text="BALANCED" FontSize="11.5"/></StackPanel>
+                            </RadioButton>
+                            <RadioButton x:Name="BtnPerformance" Grid.Column="6" GroupName="FlyoutPowerMode" Tag="Performance" Background="{DynamicResource Hot}" Click="OnModeClick" AutomationProperties.Name="Performance power profile">
+                                <StackPanel Orientation="Horizontal"><Viewbox Width="14" Height="14" Margin="0,0,4,0"><Canvas Width="64" Height="64"><Path Stroke="{Binding (TextElement.Foreground),RelativeSource={RelativeSource AncestorType=Viewbox}}" StrokeThickness="4.4" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="{DynamicResource rocket}"/></Canvas></Viewbox><TextBlock Text="PERFORMANCE" FontSize="11.5"/></StackPanel>
+                            </RadioButton>
+                        </Grid>
+                        <TextBlock x:Name="PolicyReasonText" TextWrapping="Wrap" FontSize="10.5"/>
+                        <TextBlock x:Name="ModeDisabledHintText" Text="ENABLE POWER CONTROL TO SWITCH PROFILES" Foreground="{DynamicResource Dim}" Visibility="Collapsed" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Border>
+                <Border x:Name="RefreshBand" MinHeight="72" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="0,10">
+                    <StackPanel>
+                        <Grid>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                            <CheckBox x:Name="AutoHzToggle" HorizontalAlignment="Right" Click="OnAutoHzToggleClick" Content="AUTO-Hz"/>
+                            <TextBlock x:Name="DisplayHzLabel" HorizontalAlignment="Left" Foreground="{DynamicResource Dim}"/>
+                            <StackPanel x:Name="DisplayHzChipsPanel" HorizontalAlignment="Left" Margin="98,0,0,0" Orientation="Horizontal"/>
+                        </Grid>
+                        <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+                            <Grid Width="98"><TextBlock Foreground="{DynamicResource Dim}" Text="EXPECTED ADAPTER"/></Grid>
+                            <ComboBox x:Name="AdapterCombo" Height="24" Width="134" AutomationProperties.Name="Expected adapter" SelectionChanged="OnAdapterChanged">
+                                <ComboBoxItem Content="AUTO DETECT" Tag="AutoUnknown"/>
+                                <ComboBoxItem Content="100 W USB-C" Tag="UsbPd100W"/>
+                                <ComboBoxItem Content="60 W / LOW USB-C" Tag="UsbPdLower"/>
+                                <ComboBoxItem Content="FULL-POWER OEM" Tag="Oem330W"/>
+                            </ComboBox>
                         </StackPanel>
-                    </Border>
-
-                    <!-- 5. Direct Quick Controls Card (Always Visible!) -->
-                    <Border Style="{StaticResource PbCard}" Padding="11,8" Margin="0,0,0,7">
-                        <StackPanel>
-                            <Grid Margin="0,0,0,6">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="DisplayHzLabel" Grid.Column="0" Text="Refresh rate" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                                <StackPanel x:Name="DisplayHzChipsPanel" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Center"/>
-                                <TextBlock Grid.Column="2" Text="Auto-Hz" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center" Margin="8,0,6,0"/>
-                                <CheckBox x:Name="AutoHzToggle" Grid.Column="3" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center"
-                                          AutomationProperties.Name="Auto refresh rate switching" Click="OnAutoHzToggleClick"/>
-                            </Grid>
-
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="186"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="Expected adapter" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center"/>
-                                <ComboBox x:Name="AdapterCombo" Grid.Column="1" Style="{StaticResource PbComboBox}" SelectionChanged="OnAdapterChanged"
-                                          ToolTip="Saved expectation only. On supported Razer laptops, EC detection takes precedence over this hint."
-                                          AutomationProperties.Name="Expected adapter policy hint">
-                                    <ComboBoxItem Content="Auto detect" Tag="AutoUnknown"/>
-                                    <ComboBoxItem Content="100 W USB-C" Tag="UsbPd100W"/>
-                                    <ComboBoxItem Content="60 W / low USB-C" Tag="UsbPdLower"/>
-                                    <ComboBoxItem Content="Full-power OEM adapter" Tag="Oem330W"/>
-                                </ComboBox>
-                            </Grid>
+                    </StackPanel>
+                </Border>
+                <StackPanel x:Name="FanBand" Margin="0,13,0,13">
+                    <DockPanel MinHeight="20">
+                        <TextBlock Text="FANS &amp; HARDWARE" FontSize="12" FontWeight="SemiBold" Margin="0,0,8,0"/>
+                        <Border x:Name="FlyoutWatchdogBadgeBorder" HorizontalAlignment="Right">
+                            <TextBlock x:Name="FlyoutWatchdogBadgeText" TextWrapping="Wrap" TextAlignment="Right" FontSize="10.5"/>
+                        </Border>
+                    </DockPanel>
+                    <StackPanel x:Name="PresetRow" Orientation="Horizontal" Margin="0,6,0,0">
+                        <Grid x:Name="PresetColumn" Width="98"><TextBlock Text="SET NOW" Foreground="{DynamicResource Dim}" ToolTip="Selecting a preset applies it immediately."/></Grid>
+                        <Button x:Name="BtnDirectReturnToAuto" Content="OEM AUTO" Width="68" Height="24" Margin="0,0,8,0" Padding="3,0"
+                                AutomationProperties.Name="Return both fans to OEM Auto" ToolTip="Return both fans to OEM Auto"
+                                Visibility="Collapsed" Click="OnReturnToAutoClick" Style="{DynamicResource Command}"/>
+                        <StackPanel x:Name="PresetChoices" Orientation="Horizontal">
+                            <Button AutomationProperties.Name="Return fans to OEM Auto" x:Name="BtnFanAuto" Tag="auto" Margin="0,0,8,0" Width="68" Height="24" Padding="3,0" Content="OEM AUTO" Click="OnFanPresetClick" Style="{DynamicResource Command}"/>
+                            <Button AutomationProperties.Name="Set fans to 2200 RPM" x:Name="BtnFanQuiet" Tag="2200" Margin="0,0,8,0" Width="48" Height="24" Padding="3,0" Content="2,200" Click="OnFanPresetClick" Style="{DynamicResource Command}"/>
+                            <Button AutomationProperties.Name="Set fans to 3000 RPM" x:Name="BtnFanMid" Tag="3000" Margin="0,0,8,0" Width="48" Height="24" Padding="3,0" Content="3,000" Click="OnFanPresetClick" Style="{DynamicResource Command}"/>
+                            <Button AutomationProperties.Name="Set fans to 4000 RPM" x:Name="BtnFanCool" Tag="4000" Width="48" Height="24" Padding="3,0" Content="4,000" Click="OnFanPresetClick" Style="{DynamicResource Command}"/>
                         </StackPanel>
-                    </Border>
-
-                    <!-- 6. Fans & Hardware Controls Card (Always Visible!) -->
-                    <Border x:Name="OemControlsCard" Style="{StaticResource PbCard}" Padding="11,9" Margin="0,0,0,7">
-                        <StackPanel>
-                            <Grid Margin="0,0,0,5">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="Fans &amp; Hardware" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                <Border x:Name="FlyoutWatchdogBadgeBorder" Grid.Column="1" HorizontalAlignment="Right" Padding="8,2" CornerRadius="{StaticResource PbRadiusSm}"
-                                        Background="{DynamicResource PbControlBg}" BorderBrush="{DynamicResource PbBorderBrush}" BorderThickness="1">
-                                    <TextBlock x:Name="FlyoutWatchdogBadgeText" Text="OEM Auto (standby)"
-                                               FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" TextTrimming="CharacterEllipsis"/>
-                                </Border>
-                            </Grid>
-
-                            <Button x:Name="BtnDirectReturnToAuto" Style="{StaticResource PbPrimaryButton}"
-                                    Content="Return fans to Auto" Visibility="Collapsed" Margin="0,0,0,6"
-                                    AutomationProperties.Name="Return fans to OEM Auto immediately" Click="OnReturnToAutoClick"/>
-
-                            <StackPanel x:Name="OemWriteControlsPanel" Visibility="Collapsed">
-                                <UniformGrid Columns="4" Margin="0,0,0,6">
-                                    <Button x:Name="BtnFanAuto" Style="{StaticResource PbChipButtonActive}" Content="Auto" Margin="0,0,3,0"
-                                            AutomationProperties.Name="Set fans to OEM Auto curve" ToolTip="OEM automatic curve (can drop to 0 RPM when cool)." Click="OnFanPresetClick" Tag="auto"/>
-                                    <Button x:Name="BtnFanQuiet" Style="{StaticResource PbChipButton}" Content="2,200" Margin="1.5,0,1.5,0"
-                                            AutomationProperties.Name="Set manual fans to 2,200 RPM" ToolTip="Fixed 2,200 RPM manual target (may be louder than OEM Auto at 0 RPM)." Click="OnFanPresetClick" Tag="2200"/>
-                                    <Button x:Name="BtnFanMid" Style="{StaticResource PbChipButton}" Content="3,000" Margin="1.5,0,1.5,0"
-                                            AutomationProperties.Name="Set manual fans to 3,000 RPM" ToolTip="Fixed 3,000 RPM manual target." Click="OnFanPresetClick" Tag="3000"/>
-                                    <Button x:Name="BtnFanCool" Style="{StaticResource PbChipButton}" Content="4,000" Margin="3,0,0,0"
-                                            AutomationProperties.Name="Set manual fans to 4,000 RPM" ToolTip="Fixed 4,000 RPM manual target." Click="OnFanPresetClick" Tag="4000"/>
-                                </UniformGrid>
-
-                                <!-- Preview-only slider: ZERO HID writes until Apply is clicked! -->
-                                <Grid Margin="0,0,0,6">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <Slider x:Name="FlyoutFanSlider" Grid.Column="0" Style="{StaticResource PbMacSlider}"
-                                            Minimum="2000" Maximum="5000" TickFrequency="100" SmallChange="100" LargeChange="500"
-                                            IsSnapToTickEnabled="True" VerticalAlignment="Center"
-                                            AutomationProperties.Name="Preview manual fan RPM"
-                                            ValueChanged="OnFlyoutFanSliderValueChanged"/>
-                                    <TextBlock x:Name="FlyoutFanPreviewText" Grid.Column="1" Text="2,400 RPM" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold"
-                                               VerticalAlignment="Center" Margin="8,0,6,0" MinWidth="62" TextAlignment="Right"/>
-                                    <Button x:Name="BtnApplyFanRpm" Grid.Column="2" Style="{StaticResource PbPrimaryButton}" Content="Apply"
-                                            Padding="10,3" MinHeight="24" FontSize="{StaticResource PbFontXs}" AutomationProperties.Name="Apply manual fan RPM" Click="OnApplyFanRpmClick"/>
-                                </Grid>
-
-
-                        <Grid Visibility="Collapsed">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock x:Name="FlyoutBatCapLabel" Grid.Column="0" Text="Battery cap" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                        <Button x:Name="BtnBat60" Style="{StaticResource PbChipButton}" Content="60%" Padding="8,3" Margin="0,0,4,0"
-                                                AutomationProperties.Name="Set battery charge cap to 60 percent" Click="OnBatteryCapClick" Tag="60"/>
-                                        <Button x:Name="BtnBat80" Style="{StaticResource PbChipButton}" Content="80%" Padding="8,3" Margin="0,0,4,0"
-                                                AutomationProperties.Name="Set battery charge cap to 80 percent" Click="OnBatteryCapClick" Tag="80"/>
-                                        <Button x:Name="BtnBat100" Style="{StaticResource PbChipButton}" Content="100%" Padding="8,3"
-                                                AutomationProperties.Name="Disable battery charge cap (100 percent)" Click="OnBatteryCapClick" Tag="100"/>
-                                    </StackPanel>
-                                    <Button x:Name="BtnLidLogo" Grid.Column="2" Style="{StaticResource PbChipButton}" Content="Logo" Padding="10,3" FontSize="{StaticResource PbFontXs}" VerticalAlignment="Center"
-                                            AutomationProperties.Name="Toggle exterior lid logo lighting" Click="OnLidLogoToggleClick"/>
-                                </Grid>
-                            </StackPanel>
-
-                            <Grid x:Name="OemUnlockRow" Visibility="Collapsed">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="Enable Razer cooling to set a fan target or return to Auto."
-                                           FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                                <Button x:Name="OemUnlockButton" Grid.Column="1" Style="{StaticResource PbChipButton}" Content="Enable…"
-                                        Padding="10,4" FontSize="{StaticResource PbFontXs}"
-                                        AutomationProperties.Name="Open Settings to enable opt-in Blade 16 hardware controls" Click="OnOpenSettingsButtonClick"/>
-                            </Grid>
-
-                            <TextBlock x:Name="OemUnavailableText" Visibility="Collapsed"
-                               Text="Fan controls require a compatible Blade 16 (2023)."
-                                       FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
-                        </StackPanel>
-                    </Border>
-
-                    <!-- Non-critical Feedback Notice -->
-                    <Border x:Name="NoticeBanner" Visibility="Collapsed"
-                            Background="{DynamicResource PbAccentSubtleBg}" BorderBrush="{DynamicResource PbBorderBrush}"
-                            BorderThickness="1" CornerRadius="{StaticResource PbRadiusMd}" Padding="9,5">
-                        <TextBlock x:Name="NoticeText" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextPrimary}" TextWrapping="Wrap"/>
-                    </Border>
+                    </StackPanel>
+                    <StackPanel x:Name="OemWriteControlsPanel" Visibility="Collapsed">
+                        <DockPanel Margin="0,6,0,0" Height="24">
+                            <Grid x:Name="TargetColumn" Width="98"><TextBlock x:Name="CustomLabel" Text="CUSTOM TARGET" Foreground="{DynamicResource Dim}"/></Grid>
+                            <Button x:Name="BtnApplyFanRpm" DockPanel.Dock="Right" Content="APPLY" Click="OnApplyFanRpmClick" Width="52" Height="24"
+                                    AutomationProperties.Name="Apply manual fan target" Style="{DynamicResource Command}"/>
+                            <TextBlock x:Name="FlyoutFanPreviewText" DockPanel.Dock="Right" Width="72" TextAlignment="Center"
+                                       ToolTip="Preview only until you press Apply" Typography.NumeralAlignment="Tabular"/>
+                            <Slider x:Name="FlyoutFanSlider" Margin="-12,0,-5,0" Height="24" ToolTip="Preview fan target · Apply to confirm" Minimum="2000" Maximum="5000" TickFrequency="100" SmallChange="100" LargeChange="500" IsSnapToTickEnabled="True" AutomationProperties.Name="Preview fan RPM" ValueChanged="OnFlyoutFanSliderValueChanged"/>
+                        </DockPanel>
+                        <DockPanel Margin="0,7,0,0" ToolTip="Read-only status from the device. Power Tray does not set the charge limit or lid logo.">
+                            <TextBlock x:Name="LogoState" DockPanel.Dock="Right" Foreground="{DynamicResource Dim}"/>
+                            <Grid Width="98"><TextBlock Text="BATTERY CAP" Foreground="{DynamicResource Dim}"/></Grid>
+                            <TextBlock x:Name="CapState" Foreground="{DynamicResource Dim}" FontSize="10.5"/>
+                        </DockPanel>
+                    </StackPanel>
+                    <DockPanel x:Name="OemUnlockRow" Visibility="Collapsed">
+                        <Button Style="{DynamicResource Command}" Content="SETTINGS" DockPanel.Dock="Right" Click="OnOpenSettingsButtonClick"/>
+                        <TextBlock Text="ENABLE RAZER COOLING IN SETTINGS" Foreground="{DynamicResource Dim}"/>
+                    </DockPanel>
+                    <TextBlock x:Name="OemUnavailableText" Visibility="Collapsed" Text="OEM FAN CONTROLS UNAVAILABLE ON THIS DEVICE" Foreground="{DynamicResource Dim}"/>
                 </StackPanel>
-            </ScrollViewer>
-
-            <!-- Row 3: Fixed Compact Footer -->
-            <Grid Grid.Row="3">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="6"/>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="6"/>
-                    <ColumnDefinition Width="*"/>
-                </Grid.ColumnDefinitions>
-                <Button Grid.Column="0" Style="{StaticResource PbButton}" Content="Dashboard" Padding="8,5"
-                        AutomationProperties.Name="Open Dashboard" Click="OnOpenDashboardClick"/>
-                <Button Grid.Column="2" Style="{StaticResource PbButton}" Content="Cables…" Padding="8,5"
-                        AutomationProperties.Name="Open guided A/B/A cable comparison" ToolTip="Compare USB-C cables (A/B/A)" Click="OnOpenCableCompareClick"/>
-                <Button Grid.Column="4" Style="{StaticResource PbButton}" Content="Restore…" Padding="8,5"
-                        AutomationProperties.Name="Preview and restore recorded changes" Click="OnRestoreClick"/>
-            </Grid>
-        </Grid>
-    </Border>
+            </StackPanel>
+        </ScrollViewer>
+        <StackPanel x:Name="Footer" Grid.Row="3" Margin="23,0,23,22">
+            <Border x:Name="NoticeBanner" CornerRadius="4" MinHeight="36" BorderThickness="0.8" Padding="8,3">
+                <DockPanel>
+                    <Button x:Name="ScrollHint" Height="24" DockPanel.Dock="Right" Style="{DynamicResource Command}" Padding="5,0" Width="54"
+                            Content="MORE ↓" Margin="6,0,0,0" Visibility="Collapsed" Click="OnShowMoreClick" ToolTip="Scroll to the remaining controls"/>
+                    <Path x:Name="NoticeGlyph" StrokeThickness="1.3" StrokeLineJoin="Round" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                    <TextBlock x:Name="NoticeText" TextWrapping="Wrap" FontSize="10.5"/>
+                </DockPanel>
+            </Border>
+            <UniformGrid x:Name="NavBar" Columns="3" Height="24" Margin="-5,14,-5,0">
+                <Button Style="{DynamicResource Command}" Margin="5,0" Content="DASHBOARD" Click="OnOpenDashboardClick"/>
+                <Button Style="{DynamicResource Command}" Margin="5,0" Content="CABLES…" Click="OnOpenCableCompareClick"/>
+                <Button Style="{DynamicResource Command}" Margin="5,0" Content="RESTORE…" Click="OnRestoreClick"/>
+            </UniformGrid>
+        </StackPanel>
+    </Grid>
 </Window>

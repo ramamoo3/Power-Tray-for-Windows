@@ -3,6 +3,17 @@
 All notable changes to **Power Tray for Windows** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.6.0] — 2026-12-25 (Public Beta)
+
+Status messages now sit in the sidebar so they stay visible while you scroll. The Battery page aligns charge level and net flow for easier comparison. The power governor, fan curves, thermal watchdog and OEM Auto recovery are unchanged.
+
+[Install or upgrade](README.md#installation-guide) · [Screenshots](README.md#screenshots--visual-tour)
+
+- Refined toggle geometry, fan presets and keyboard focus on chart shortcuts. Added compact layouts for smaller work areas.
+
+- Redesigned the tray flyout with a black instrument panel, live battery flow, timestamped hardware graphs, illustrated shortcuts and color-coded profiles.
+- Preserves existing Adaptive, power, cooling and recovery policies. Charge limit and logo indicators are read-only.
+
 ## [1.5.1] — 2026-12-24 (Public Beta)
 
 Adaptive selects Eco on 60 W USB-C and Portable on 100 W USB-C. Portable starts at 35% boost, reduces boost during sustained battery loss and restores it gradually. Confirmed full OEM power unlocks Performance. Existing Compute pins migrate to Performance.

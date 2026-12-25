@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 1.5.1)'
+        description: 'Release version (e.g. 1.6.0)'
         required: true
-        default: '1.5.1'
+        default: '1.6.0'
       prerelease:
         description: 'Mark GitHub release as prerelease'
         type: boolean
@@ -47,7 +47,7 @@ jobs:
             $v = $tag.TrimStart('v')
           }
           if ($v -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
-            Write-Error "Invalid release version format: '$v'. Expected SemVer (e.g. 1.5.1 or 1.5.1-beta.1)."
+            Write-Error "Invalid release version format: '$v'. Expected SemVer (e.g. 1.6.0 or 1.6.0-beta.1)."
             exit 1
           }
           $isPre = if (($v -match '-') -or ($env:INPUT_PRERELEASE -eq 'true')) { 'true' } else { 'false' }
@@ -184,9 +184,13 @@ jobs:
 
             ### What's new
 
-            Adaptive selects Eco on 60 W USB-C and Portable on 100 W USB-C. Portable starts at 35% boost, reduces boost during sustained battery loss and restores it gradually. Confirmed full OEM power unlocks Performance. Existing Compute pins migrate to Performance.
+            The redesigned tray puts net battery flow, CPU, memory, GPU and VRAM history beside your power and cooling controls. Select a graph to open its dashboard page. Profile colors distinguish Eco, Portable, Balanced and Performance.
 
-            Battery flow history helps distinguish short spikes from recurring losses. Power Tray now waits for Windows verification before confirming a switch and saves previous settings for recovery. Adaptive leaves running applications alone. A charger class cannot guarantee positive charging.
+            Status messages now sit in the sidebar so they stay visible while you scroll. The Battery page aligns charge level and net flow for easier comparison. The power governor, fan curves, thermal watchdog and OEM Auto recovery are unchanged.
+
+            Portable still starts at 35% boost on 100 W USB-C under Adaptive. Actual charging depends on workload and available input power.
+
+            [View screenshots](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/README.md#screenshots--visual-tour)
 
             ### Installation and upgrade
 

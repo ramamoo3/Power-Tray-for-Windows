@@ -29,7 +29,7 @@ public partial class QuickFlyoutWindow : Window
     private bool _updatingUi;
     private bool _whyExpanded;
     private bool _fanPreviewDirty;
-    private bool _chartThemeApplied;
+
     private DateTime _lastDeactivatedUtc = DateTime.MinValue;
     private Rect? _anchoredWorkAreaDip;
     private System.Windows.Point _anchorPointDip;
@@ -48,17 +48,28 @@ public partial class QuickFlyoutWindow : Window
         _onHidden = onHidden;
         _promptRestoreChanges = promptRestoreChanges;
 
+        _updatingUi = true;
         InitializeComponent();
+        _updatingUi = false;
+        ApplyContrast();
+        foreach (var chart in new[] { FlyoutPowerChart, FlyoutCpuChart, FlyoutRamChart, FlyoutGpuUsageChart, FlyoutVramChart })
+        {
+            DependencyObject parent = chart;
+            while (parent is not Button && LogicalTreeHelper.GetParent(parent) is { } next) parent = next;
+            if (parent is not Button owner) continue;
+            owner.PreviewKeyDown += (_, e) =>
+            {
+                if (e.Key is not (Key.Left or Key.Right)) return;
+                chart.Step(e.Key == Key.Left ? -1 : 1);
+                e.Handled = true;
+            };
+            owner.LostKeyboardFocus += (_, _) => chart.ResetInspection();
+        }
 
         SourceInitialized += (_, _) => ThemeManager.ApplyWindowChrome(this, isFlyout: true);
 
         Loaded += (_, _) =>
         {
-            if (!_chartThemeApplied)
-            {
-                ApplyChartTheme();
-                _chartThemeApplied = true;
-            }
             ReanchorToTaskbar();
         };
 
@@ -84,11 +95,17 @@ public partial class QuickFlyoutWindow : Window
         {
             if (args.Key == Key.Escape)
             {
+                if (AdapterCombo.IsDropDownOpen)
+                {
+                    AdapterCombo.IsDropDownOpen = false;
+                    args.Handled = true;
+                    return;
+                }
                 if (_whyExpanded)
                 {
                     _whyExpanded = false;
                     WhyDrawer.Visibility = Visibility.Collapsed;
-                    BtnWhyReading.Content = "Why?";
+                    BtnWhyReading.Content = "WHY?";
                     args.Handled = true;
                 }
                 else
@@ -103,8 +120,7 @@ public partial class QuickFlyoutWindow : Window
 
     public void OnThemeChanged()
     {
-        ApplyChartTheme();
-        _chartThemeApplied = true;
+        ApplyContrast();
         _lastHzChipsState = null;
     }
 
@@ -154,15 +170,93 @@ public partial class QuickFlyoutWindow : Window
                         ? TaskbarEdge.Right
                         : TaskbarEdge.Bottom;
 
+        FitWorkArea(waDip.Width, waDip.Height);
         _anchoredWorkAreaDip = waDip;
         _anchorPointDip = new System.Windows.Point(invocationScreenPx.X * scaleX, invocationScreenPx.Y * scaleY);
 
-        // Cap middle scroll area only when the screen is shorter than the full panel (e.g. 1366x768 @ 100%).
-        double reservedChromeDip = RecoveryBanner.Visibility == Visibility.Visible ? 186 : 138;
-        RootScroll.MaxHeight = Math.Max(220, waDip.Height - reservedChromeDip);
         UpdateLayout();
 
         ReanchorToTaskbar();
+    }
+
+    internal void FitWorkArea(double width, double height)
+    {
+        Width = Math.Min(505, Math.Max(1, width-16));
+        MaxHeight = Math.Max(240, height-20);
+        // Scale whitespace continuously between a short work area and the full instrument panel.
+        double room = Math.Clamp((MaxHeight - 732) / 168, 0, 1);
+        double Space(double compact, double normal) => compact + (normal - compact) * room;
+        bool narrow = Width < 460;
+        bool split = Width < 414;
+        double gutter = Math.Clamp((Width - 449) / 2, 12, 28);
+        double edge = Math.Max(10, gutter - 5);
+        TitleBar.Margin = new Thickness(edge-2,0,edge-2,0);
+        BusCaption.Visibility = Width < 490 ? Visibility.Collapsed : Visibility.Visible;
+        Wordmark.FontSize = Width < 355 ? 12 : 15;
+        StackBody.Margin = new Thickness(gutter,0,gutter,0);
+        ConsoleRoot.RowDefinitions[0].Height = new GridLength(Space(40,57));
+        PowerBand.MinHeight = Space(146,175);
+        PowerBand.Padding = new Thickness(0,Space(2,19),0,Space(2,13));
+        UpdateSourceLabels();
+        Orb.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+        Wattage.Margin = new Thickness(0,-3,narrow ? 0 : 76,2);
+        FlowColumn.Width = new GridLength(narrow ? 62 : 47, GridUnitType.Star);
+        CpuBand.MinHeight = FlyoutGpuRow.MinHeight = Space(79,99);
+        foreach (var art in new FrameworkElement[] { CpuArt,RamArt,GpuArt,VramArt,DisplayArt,ThermalsArt,FansArt })
+            art.Visibility = narrow ? Visibility.Collapsed : Visibility.Visible;
+        GlanceBand.Height = Space(51,67);
+        DisplayCell.Padding = new Thickness(0,0,narrow ? 3 : 10,0);
+        ThermalsCell.Padding = new Thickness(narrow ? 5 : 12,0,narrow ? 3 : 10,0);
+        FansCell.Padding = new Thickness(narrow ? 5 : 12,0,0,0);
+        ProfileBand.MinHeight = Space(79,108);
+        ProfileBand.Padding = new Thickness(0,Space(3,12),0,Space(2,9));
+        ProfileButtons.Margin = new Thickness(0,Space(3,8),0,Space(4,12));
+        ProfileButtons.Height = split ? 58 : 26;
+        var columns = ProfileButtons.ColumnDefinitions;
+        double[] weights = split ? new double[] { 1,1,0,0 } : new double[] { 76,104,106,126 };
+        for(int i=0;i<4;i++)
+        {
+            columns[i*2].Width = new GridLength(weights[i],GridUnitType.Star);
+            if(i!=0) columns[i*2-1].Width = new GridLength(split ? (i==1 ? 8 : 0) : 11);
+        }
+        Grid.SetRow(BtnBalanced,split ? 1 : 0);
+        Grid.SetRow(BtnPerformance,split ? 1 : 0);
+        Grid.SetColumn(BtnBalanced,split ? 0 : 4);
+        Grid.SetColumn(BtnPerformance,split ? 2 : 6);
+        BtnBalanced.Margin = BtnPerformance.Margin = new Thickness(0,split ? 6 : 0,0,0);
+        BtnBalanced.Height = BtnPerformance.Height = 26;
+        RefreshBand.MinHeight = Space(58,72);
+        RefreshBand.Padding = new Thickness(0,Space(2,9),0,Space(2,9));
+        Grid.SetRow(DisplayHzChipsPanel,split ? 1 : 0);
+        DisplayHzChipsPanel.Margin = new Thickness(split ? 0 : 98,split ? 4 : 0,0,0);
+        PresetColumn.Width = TargetColumn.Width = Width < 345 ? 46 : split ? 52 : 98;
+        var gap = new Thickness(0,0,Width < 345 ? 5 : 8,0);
+        BtnDirectReturnToAuto.Margin = BtnFanAuto.Margin = BtnFanQuiet.Margin = BtnFanMid.Margin = gap;
+        CustomLabel.Text = _fanPreviewDirty ? "PREVIEW" : split ? "TARGET" : "CUSTOM TARGET";
+        FanBand.Margin = new Thickness(0,Space(5,13),0,Space(6,13));
+        NavBar.Margin = new Thickness(-5,Space(5,10),-5,0);
+        Footer.Margin = new Thickness(edge,0,edge,Space(6,21));
+    }
+
+    private void UpdateSourceLabels()
+    {
+        if (SourceHeadlineText.ToolTip is string source)
+            SourceHeadlineText.Text = Width < 390 ? source.Replace("AC ADAPTER", "AC") : source;
+        if (SourceDetailText.ToolTip is string detail)
+            SourceDetailText.Text = detail.ToUpperInvariant().Replace("0X", "0x")
+                .Replace("FIRMWARE REPORTS ", Width < 460 ? "" : "FIRMWARE · ");
+    }
+
+    private void OnBodyScroll(object sender, ScrollChangedEventArgs e)
+    {
+        if (ScrollHint == null || e.OriginalSource != RootScroll) return;
+        ScrollHint.Visibility = RootScroll.ScrollableHeight - RootScroll.VerticalOffset > .5
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnShowMoreClick(object sender, RoutedEventArgs e)
+    {
+        RootScroll.ScrollToBottom();
     }
 
     private void ReanchorToTaskbar()
@@ -174,9 +268,6 @@ public partial class QuickFlyoutWindow : Window
             Rect waDip = _anchoredWorkAreaDip.Value;
             double margin = 10.0;
             double edgePad = 8.0;
-
-            double reservedChromeDip = RecoveryBanner.Visibility == Visibility.Visible ? 186 : 138;
-            RootScroll.MaxHeight = Math.Max(220, waDip.Height - reservedChromeDip);
 
             double w = ActualWidth > 1 ? ActualWidth : Width;
             double h = ActualHeight > 1 ? ActualHeight : DesiredSize.Height;
@@ -216,41 +307,31 @@ public partial class QuickFlyoutWindow : Window
         }
     }
 
-    public void RefreshView()
+    public void RefreshView() => RenderFrame(_controller.BuildTrayViewState(), _controller.Config, _controller.Snapshot,
+        _controller.History.GetSamples(), _controller.Decision, _controller.FanStatus,
+        _controller.IsVerifiedBlade16Hid, _controller.HasPendingFanRecovery, _controller.LatestUpdate,
+        _controller.LastBannerMessage, _controller.LastBannerIsSuccess,
+        _controller.Inventory.AvailablePrimaryRefreshRates.Select(m => m.RefreshHz).ToArray());
+
+    // Input-only rendering. The screenshot harness supplies fixtures here without a controller.
+    internal void RenderFrame(TrayViewState view, AppConfig cfg, TelemetrySnapshot snap,
+        IReadOnlyList<TelemetryHistorySample> samples, GovernorDecision decision, FanControlStatus fsBadge,
+        bool verified029F, bool pendingRecovery, UpdateCheckResult? latestUpdate, string? notice,
+        bool success, int[] allRates)
     {
         _updatingUi = true;
         try
         {
-            if (!_chartThemeApplied)
-            {
-                ApplyChartTheme();
-                _chartThemeApplied = true;
-            }
-
-            TrayViewState view = _controller.BuildTrayViewState();
             PowerPresentation pp = view.Power;
-            AppConfig cfg = _controller.Config;
-            TelemetrySnapshot snap = _controller.Snapshot;
             ThermalFanSnapshot th = snap.Thermal;
             bool level1 = view.IsLevel1Active;
 
-            Brush green = (Brush)FindResource("PbSuccessBrush");
-            Brush red = (Brush)FindResource("PbErrorBrush");
-            Brush amber = (Brush)FindResource("PbWarningBrush");
-            Brush accent = (Brush)FindResource("PbAccentBrush");
-            Brush muted = (Brush)FindResource("PbTextMuted");
-            Brush secondary = (Brush)FindResource("PbTextSecondary");
-            Brush primary = (Brush)FindResource("PbTextPrimary");
+            Brush green = Tone("Signal"), red = Tone("Alarm"), amber = Tone("Amber");
+            Brush accent = Tone("Gold"), muted = Tone("Dim"), secondary = muted;
 
-            // Status pill
-            StatusBadgeText.Text = view.StatusPillText;
-            StatusBadgeDot.Fill = view.ShowRecoveryBanner
-                ? red
-                : view.ShowConstrainedBadgeOnIcon
-                    ? amber
-                    : level1
-                        ? green
-                        : muted;
+            StatusBadgeText.Text = view.StatusPillText.ToUpperInvariant();
+            StatusBadge.Background = view.ShowRecoveryBanner ? red :
+                view.ShowConstrainedBadgeOnIcon ? amber : level1 ? green : muted;
 
             // High-priority sticky recovery banner
             if (view.ShowRecoveryBanner)
@@ -266,53 +347,29 @@ public partial class QuickFlyoutWindow : Window
             }
 
             // 1. Hero Power Flow + live sparkline
-            SourceHeadlineText.Text = pp.SourceHeadline;
+            SourceHeadlineText.ToolTip = pp.SourceHeadline.ToUpperInvariant();
             BatteryPctText.Text = pp.BatteryPercent.HasValue ? $" • {pp.BatteryPercent.Value}%" : "";
-            BatteryLabelText.Text = pp.BatteryLabel;
-            BatteryRateText.Text = pp.BatteryRateText;
-
-            if (pp.IsStale || pp.FlowDirection == BatteryFlowDirection.Unavailable)
-            {
-                BatteryFlowArrow.Text = "●";
-                BatteryFlowArrow.Foreground = muted;
-                BatteryRateText.Foreground = muted;
-                BatteryLabelText.Foreground = muted;
-            }
-            else if (pp.FlowDirection == BatteryFlowDirection.Uncertain)
-            {
-                BatteryFlowArrow.Text = "●";
-                BatteryFlowArrow.Foreground = amber;
-                BatteryRateText.Foreground = amber;
-                BatteryLabelText.Foreground = amber;
-            }
-            else if (pp.FlowDirection == BatteryFlowDirection.Discharging)
-            {
-                BatteryFlowArrow.Text = "▼";
-                BatteryFlowArrow.Foreground = red;
-                BatteryRateText.Foreground = red;
-                BatteryLabelText.Foreground = pp.IsOnAcPower == true ? red : secondary;
-            }
-            else if (pp.FlowDirection is BatteryFlowDirection.Charging or BatteryFlowDirection.AtChargeLimit)
-            {
-                BatteryFlowArrow.Text = "▲";
-                BatteryFlowArrow.Foreground = green;
-                BatteryRateText.Foreground = green;
-                BatteryLabelText.Foreground = secondary;
-            }
-            else
-            {
-                BatteryFlowArrow.Text = "●";
-                BatteryFlowArrow.Foreground = green;
-                BatteryRateText.Foreground = primary;
-                BatteryLabelText.Foreground = secondary;
-            }
-
-            SourceDetailText.Text = pp.SourceDetail;
+            bool loss = pp.FlowDirection == BatteryFlowDirection.Discharging;
+            bool unknown = pp.IsStale || pp.FlowDirection is BatteryFlowDirection.Unavailable or BatteryFlowDirection.Uncertain;
+            bool stable = pp.FlowDirection is BatteryFlowDirection.AtChargeLimit or BatteryFlowDirection.NoNetChange;
+            Brush tone = unknown ? amber : loss ? red : green;
+            FlowState.Text = unknown ? "CHECKING FLOW" : loss ? "DISCHARGING" : stable ? "STEADY" : "CHARGING";
+            BatteryFlowArrow.Text = unknown ? "◌" : loss ? "▼" : stable ? "●" : "▲";
+            BatteryFlowArrow.Foreground = FlowState.Foreground = BatteryRateText.Foreground = WattUnit.Foreground = tone;
+            BatteryLabelText.Text = stable || unknown || loss && pp.IsOnAcPower == true
+                ? pp.BatteryLabel.ToUpperInvariant() : loss ? "BATTERY OUTPUT" : "BATTERY INPUT";
+            BatteryLabelText.Foreground = secondary;
+            BatteryRateText.Text = unknown || pp.SignedBatteryWatts is not double watts ? "—"
+                : stable ? "0.0" : $"{Math.Abs(watts):F1}";
+            Direction.Visibility = unknown ? Visibility.Hidden : Visibility.Visible;
+            Direction.RenderTransform = loss ? Reverse : Transform.Identity;
+            SourceDetailText.ToolTip = pp.SourceDetail;
+            UpdateSourceLabels();
             SourceDetailText.Foreground = pp.IsMismatchInformational ? amber : muted;
 
             PowerFlowBreakdown flowBreakdown = PowerPresentationBuilder.BuildFlowBreakdown(pp, snap);
-            FlyoutPowerUseText.Text = flowBreakdown.ConsumptionText;
-            FlyoutPowerInText.Text = flowBreakdown.InputText;
+            FlyoutPowerUseText.Text = flowBreakdown.ConsumptionText.Replace("Use:", "USE:");
+            FlyoutPowerInText.Text = flowBreakdown.InputText.Replace("In:", "IN:");
             FlyoutPowerBreakdownPanel.ToolTip = flowBreakdown.Tooltip;
             FlyoutPowerInText.Foreground = flowBreakdown.InputText.StartsWith("In: <Use", StringComparison.Ordinal)
                 ? amber
@@ -323,29 +380,30 @@ public partial class QuickFlyoutWindow : Window
             if (_whyExpanded)
             {
                 WhyDrawer.Visibility = Visibility.Visible;
-                BtnWhyReading.Content = "Hide";
+                BtnWhyReading.Content = "HIDE";
                 WhyEvidenceList.ItemsSource = pp.EvidenceRows;
                 WhyNextStepText.Text = pp.RecommendedNextStep;
             }
             else
             {
                 WhyDrawer.Visibility = Visibility.Collapsed;
-                BtnWhyReading.Content = "Why?";
+                BtnWhyReading.Content = "WHY?";
             }
 
             // 2. Always-visible live sparklines (Power Flow, CPU, Memory)
-            var samples = _controller.History.GetSamples();
-            FlyoutPowerChart.SetData(samples.Select(s => s.SignedBatteryWatts).ToList());
-            FlyoutCpuChart.SetData(samples.Select(s => s.CpuPercent).ToList());
-            FlyoutRamChart.SetData(samples.Select(s => s.RamPercent).ToList());
+            FlyoutPowerChart.Update(samples);
+            FlyoutCpuChart.Update(samples);
+            FlyoutRamChart.Update(samples);
 
             double? cpuPct = snap.CpuUtilizationPercent.IsAvailable ? snap.CpuUtilizationPercent.Value : null;
             double? cpuGhz = snap.CpuFrequency.EffectiveGhz.IsAvailable ? snap.CpuFrequency.EffectiveGhz.Value : null;
             double? cpuW = snap.CpuPower.PackageWatts.IsAvailable ? snap.CpuPower.PackageWatts.Value : null;
             DetailCpuStatsText.Text = $"{(cpuPct.HasValue ? $"{cpuPct.Value:F0}%" : "--%")} • {(cpuGhz.HasValue ? $"{cpuGhz.Value:F2} GHz" : "--")}{(cpuW.HasValue ? $" • {cpuW.Value:F0}W" : "")}";
-            DetailRamStatsText.Text = snap.Memory.UsedGb.IsAvailable && snap.Memory.TotalGb.IsAvailable
+            string memory = snap.Memory.UsedGb.IsAvailable && snap.Memory.TotalGb.IsAvailable
                 ? $"{snap.Memory.UsedGb.Value:F1} / {snap.Memory.TotalGb.Value:F0} GB"
                 : "-- / -- GB";
+            DetailRamStatsText.Text = snap.Memory.LoadPercent.IsAvailable
+                ? $"{memory} • {snap.Memory.LoadPercent.Value}% USED" : memory;
 
             // 2b. Live dGPU (Usage + Power % + Temp) & VRAM graphs (zero extra polling when sleeping D3)
             GpuAdapterInfo? dgpu = snap.Gpus.FirstOrDefault(g => g.IsDiscrete);
@@ -357,22 +415,20 @@ public partial class QuickFlyoutWindow : Window
             {
                 FlyoutGpuRow.Visibility = Visibility.Visible;
                 TileGpuName.Text = ShortenGpuName(dgpu.Name);
-                FlyoutGpuUsageChart.SetData(samples.Select(s => s.GpuUtilizationPercent).ToList());
-                FlyoutGpuUsageChart.SetSecondaryData(samples.Select(s => s.GpuPowerPercent).ToList());
-                FlyoutVramChart.SetData(samples.Select(s => s.GpuVramPercent).ToList());
-
+                TileGpuName.ToolTip = dgpu.Name;
+                FlyoutGpuUsageChart.Update(samples);
+                FlyoutVramChart.Update(samples);
+                VramCapacity.Text = dgpu.DedicatedVramTotalMb is double mb && mb > 0 ? $"{mb/1024:F1}G MAX" : "";
                 int? gpuTempDisplay = dgpu.TemperatureC ?? (th.GpuTempC.IsAvailable ? th.GpuTempC.Value : (int?)null);
                 string tempTag = gpuTempDisplay.HasValue ? $"{gpuTempDisplay.Value}°C" : "--°C";
 
                 if (dgpu.PowerState == GpuPowerState.SleepingD3)
                 {
                     TileGpuDot.Fill = green;
-                    DetailGpuUsageTempText.Text = $"0% • {tempTag}";
-                    DetailGpuPowerText.Text = "Asleep (D3) • 0 W";
-                    DetailVramStatsText.Text = dgpu.DedicatedVramTotalMb is > 0
-                        ? $"0 / {GpuActivityClassifier.FormatVramCompact(dgpu.DedicatedVramTotalMb.Value, null)}"
-                        : "0 MB";
-                    DetailVramSubText.Text = "Asleep (D3) • 0% used";
+                    DetailGpuUsageTempText.Text = "ASLEEP";
+                    DetailGpuPowerText.Text = "D3";
+                    DetailVramStatsText.Text = "ASLEEP";
+                    DetailVramSubText.Text = "D3";
                 }
                 else
                 {
@@ -388,7 +444,7 @@ public partial class QuickFlyoutWindow : Window
                     if (dgpu.PowerWatts.HasValue)
                     {
                         DetailGpuPowerText.Text = dgpu.PowerPercent.HasValue
-                            ? $"{dgpu.PowerWatts.Value:F1} W • {dgpu.PowerPercent.Value:F0}% pwr"
+                            ? $"{dgpu.PowerWatts.Value:F1} W • {dgpu.PowerPercent.Value:F0}% PWR"
                             : $"{dgpu.PowerWatts.Value:F1} W";
                     }
                     else
@@ -404,7 +460,7 @@ public partial class QuickFlyoutWindow : Window
                         if (dgpu.DedicatedVramTotalMb is double tot && tot > 0)
                         {
                             double pct = Math.Clamp(dgpu.DedicatedVramUsedMb.Value / tot * 100.0, 0.0, 100.0);
-                            DetailVramSubText.Text = $"{pct:F0}% used";
+                            DetailVramSubText.Text = $"{pct:F0}% USED";
                         }
                         else
                         {
@@ -419,6 +475,11 @@ public partial class QuickFlyoutWindow : Window
                 }
             }
 
+            if (dgpu != null)
+            {
+                DetailGpuPowerText.Text = " • " + DetailGpuPowerText.Text;
+                DetailVramSubText.Text = " • " + DetailVramSubText.Text;
+            }
             // 3. Single-row clickable glance tiles (Display | Thermals | Fans)
             TileDisplayValue.Text = snap.PrimaryDisplay is not null
                 ? $"{snap.PrimaryDisplay.Width}×{snap.PrimaryDisplay.Height} • {snap.PrimaryDisplay.RefreshHz} Hz"
@@ -426,22 +487,37 @@ public partial class QuickFlyoutWindow : Window
 
             string cpuT = th.CpuTempC.IsAvailable ? $"{th.CpuTempC.Value}°" : "--°";
             string gpuT = th.GpuTempC.IsAvailable ? $"{th.GpuTempC.Value}°C" : "--°C";
-            TileThermalsLabel.Text = th.CpuTempC.IsAvailable ? "Thermals" : "Thermals (N/A)";
+            TileThermalsLabel.Text = th.CpuTempC.IsAvailable ? "THERMALS" : "THERMALS (N/A)";
             TileThermalsValue.Text = $"{cpuT} / {gpuT}";
 
-            string fanModeTag = th.EcFanMode.IsAvailable ? $" ({th.EcFanMode.Value})" : "";
-            TileFansLabel.Text = $"Fans{fanModeTag}";
+            string fanMode = fsBadge.NeedsRecoveryAction || pendingRecovery ? "CHECK"
+                : fsBadge.State == FanControlState.ReturningToAuto ? "→ AUTO"
+                : fsBadge.CurveActive && fsBadge.NeedsSupervision ? "CURVE"
+                : fsBadge.State == FanControlState.ManualConfirmed ? "MANUAL"
+                : th.EcFanMode.IsAvailable ? (th.EcFanMode.Value ?? "—").ToUpperInvariant() : "—";
+            TileFansLabel.Text = $"FANS · {fanMode}";
+            TileFansValue.ToolTip = "Measured fan 1 / fan 2 speed in RPM";
             TileFansValue.Text = (th.Fan1Rpm.IsAvailable || th.Fan2Rpm.IsAvailable)
-                ? $"{(th.Fan1Rpm.IsAvailable ? th.Fan1Rpm.Value.ToString("N0") : "--")} / {(th.Fan2Rpm.IsAvailable ? th.Fan2Rpm.Value.ToString("N0") : "--")}"
+                ? $"{(th.Fan1Rpm.IsAvailable ? th.Fan1Rpm.Value.ToString("N0") : "--")} / {(th.Fan2Rpm.IsAvailable ? th.Fan2Rpm.Value.ToString("N0") : "--")} RPM"
                 : "Unavailable";
 
             // 4. Always-visible Mode Selector
             EffectiveProfileText.Text = level1
-                ? $"{view.EffectiveProfileLabel} • {view.PolicyModeLabel}"
+                ? $"{view.EffectiveProfileLabel} • {view.PolicyModeLabel}".ToUpperInvariant()
                 : "Monitoring only";
             PolicyReasonText.Text = !level1
                 ? $"Suggested: {view.EffectiveProfileLabel} (no changes applied)"
-                : _controller.Decision.Headline;
+                : decision.TargetVerified && cfg.PowerStrategy == PowerControlStrategy.DuplicatedScheme
+                    && decision.DrainConstraintStep == 0 && decision.SupplyWarning == null
+                    ? decision.TargetProfile switch
+                    {
+                        ProfileId.Eco => "ECO ACTIVE — BOOST DISABLED FOR LONGER BATTERY LIFE.",
+                        ProfileId.Portable => "PORTABLE ACTIVE — USB-C PRODUCTIVITY WITH ADAPTIVE BATTERY PROTECTION.",
+                        ProfileId.Balanced => "BALANCED ACTIVE — EVERYDAY PERFORMANCE WITH SYSTEM MANAGED COOLING.",
+                        _ => "PERFORMANCE ACTIVE — FULL BOOST POLICY FOR DEMANDING WORKLOADS."
+                    }
+                    : decision.Headline.ToUpperInvariant();
+            PolicyReasonText.ToolTip = decision.Headline;
 
             AdaptiveToggle.IsChecked = view.IsAdaptiveEnabled;
             AdaptiveToggle.IsEnabled = level1;
@@ -466,8 +542,8 @@ public partial class QuickFlyoutWindow : Window
             AutoHzToggle.IsEnabled = level1;
 
             int currentHz = snap.PrimaryDisplay?.RefreshHz ?? 0;
-            DisplayHzLabel.Text = "Refresh rate";
-            RefreshHzChips(currentHz, level1);
+            DisplayHzLabel.Text = "REFRESH RATE";
+            RefreshHzChips(currentHz, level1, allRates);
 
             if (!AdapterCombo.IsDropDownOpen)
             {
@@ -482,11 +558,13 @@ public partial class QuickFlyoutWindow : Window
                 }
             }
 
-            // 6. Always-visible Fans & Hardware Card
-        BtnDirectReturnToAuto.Visibility = view.ShowDirectReturnToAuto || _controller.HasPendingFanRecovery
-            ? Visibility.Visible : Visibility.Collapsed;
-
-            bool verified029F = _controller.IsVerifiedBlade16Hid;
+            // Keep a single Auto action available even when ordinary fan controls are locked.
+            bool showReturn = view.ShowDirectReturnToAuto || pendingRecovery;
+            bool canShowPresets = verified029F && cfg.AllowAuditedOemHidControls;
+            PresetRow.Visibility = canShowPresets || showReturn ? Visibility.Visible : Visibility.Collapsed;
+            PresetChoices.Visibility = canShowPresets ? Visibility.Visible : Visibility.Collapsed;
+            BtnDirectReturnToAuto.Visibility = showReturn ? Visibility.Visible : Visibility.Collapsed;
+            BtnFanAuto.Visibility = showReturn ? Visibility.Collapsed : Visibility.Visible;
             bool oemOptIn = cfg.AllowAuditedOemHidControls;
             OemWriteControlsPanel.Visibility = verified029F && oemOptIn ? Visibility.Visible : Visibility.Collapsed;
             OemUnlockRow.Visibility = verified029F && !oemOptIn ? Visibility.Visible : Visibility.Collapsed;
@@ -494,36 +572,40 @@ public partial class QuickFlyoutWindow : Window
 
             bool ecIsManual = th.EcFanMode.IsAvailable &&
                 string.Equals(th.EcFanMode.Value, "Manual", StringComparison.OrdinalIgnoreCase);
-            FanControlStatus fsBadge = _controller.FanStatus;
+
             if (fsBadge.NeedsRecoveryAction)
             {
                 FlyoutWatchdogBadgeText.Text = fsBadge.BadgeText;
                 FlyoutWatchdogBadgeText.Foreground = red;
-                FlyoutWatchdogBadgeBorder.Background = (Brush)FindResource("PbErrorFillBrush");
+
             }
             else if (fsBadge.State is FanControlState.ManualConfirmed or FanControlState.Applying)
             {
                 FlyoutWatchdogBadgeText.Text = fsBadge.CurveActive ? fsBadge.BadgeText : "Watchdog active (≥82°C CPU / ≥78°C GPU)";
                 FlyoutWatchdogBadgeText.Foreground = green;
-                FlyoutWatchdogBadgeBorder.Background = (Brush)FindResource("PbSuccessFillBrush");
+
             }
             else if (ecIsManual)
             {
                 FlyoutWatchdogBadgeText.Text = "EC Manual (not supervised by Power Tray)";
                 FlyoutWatchdogBadgeText.Foreground = amber;
-                FlyoutWatchdogBadgeBorder.Background = (Brush)FindResource("PbWarningSubtleBg");
+
             }
             else
             {
-            FlyoutWatchdogBadgeText.Text = th.EcFanMode is { IsAvailable: true, Value: "Auto" }
-                ? "Razer Auto • watchdog standby" : "Fan mode unconfirmed";
+                FlyoutWatchdogBadgeText.Text = th.EcFanMode is { IsAvailable: true, Value: "Auto" }
+                ? "RAZER AUTO • WATCHDOG STANDBY" : "FAN MODE UNCONFIRMED";
                 FlyoutWatchdogBadgeText.Foreground = secondary;
-                FlyoutWatchdogBadgeBorder.Background = (Brush)FindResource("PbControlBg");
+
             }
 
             if (verified029F && oemOptIn)
             {
-                FanControlStatus fs = _controller.FanStatus;
+                FanControlStatus fs = fsBadge;
+                CapState.Text = th.EcBatteryChargeLimitPercent is { IsAvailable: true, Value: > 0 and <= 100 } cap
+                    ? $"{cap.Value}%  ·  READ ONLY" : "—  ·  READ ONLY";
+                LogoState.Text = th.EcLidLogoOn is { IsAvailable: true } logo
+                    ? (logo.Value ? "LOGO  ON" : "LOGO  OFF") : "LOGO  —";
                 bool manualAllowed = level1 && !fs.BlocksManualRequests;
                 BtnFanAuto.IsEnabled = true;
                 BtnFanQuiet.IsEnabled = manualAllowed;
@@ -532,7 +614,7 @@ public partial class QuickFlyoutWindow : Window
                 FlyoutFanSlider.IsEnabled = manualAllowed;
                 BtnApplyFanRpm.IsEnabled = manualAllowed;
 
-            StyleChip(BtnFanAuto, !fs.NeedsSupervision && th.EcFanMode is { IsAvailable: true, Value: "Auto" });
+                StyleChip(BtnFanAuto, !fs.NeedsSupervision && th.EcFanMode is { IsAvailable: true, Value: "Auto" });
                 StyleChip(BtnFanQuiet, !fs.CurveActive && fs.ConfirmedRpm == 2200);
                 StyleChip(BtnFanMid, !fs.CurveActive && fs.ConfirmedRpm == 3000);
                 StyleChip(BtnFanCool, !fs.CurveActive && fs.ConfirmedRpm == 4000);
@@ -540,30 +622,34 @@ public partial class QuickFlyoutWindow : Window
                 if (!_fanPreviewDirty)
                 {
                     int showRpm = Math.Clamp(fs.ConfirmedRpm ?? th.EcFanSetpointRpm?.Value ?? 2400, 2000, 5000);
+                    CustomLabel.Text = Width < 414 ? "TARGET" : "CUSTOM TARGET";
                     FlyoutFanSlider.Value = showRpm;
                     FlyoutFanPreviewText.Text = $"{showRpm:N0} RPM";
                 }
 
             }
 
-            // Notice banner
-            if (!string.IsNullOrWhiteSpace(_controller.LastBannerMessage) && !view.ShowRecoveryBanner)
-            {
-                NoticeBanner.Visibility = Visibility.Visible;
-                NoticeText.Text = _controller.LastBannerMessage;
-            }
-            else
-            {
-                NoticeBanner.Visibility = Visibility.Collapsed;
-            }
 
-            // Clickable version & update badge
-            UpdateCheckResult? latestUpdate = _controller.LatestUpdate;
+            bool deficit = !string.IsNullOrWhiteSpace(decision.SupplyWarning);
+            bool error = deficit || !success && !string.IsNullOrWhiteSpace(notice);
+            string message = decision.SupplyWarning ?? notice ?? "";
+            if (string.IsNullOrWhiteSpace(message))
+                message = decision.TargetVerified ? $"{view.EffectiveProfileLabel} • SETTINGS VERIFIED" : decision.Headline;
+            bool displayEvent = message.Contains("Hz", StringComparison.OrdinalIgnoreCase);
+            bool confirmed = !string.IsNullOrWhiteSpace(notice) ? success : decision.TargetVerified;
+            Brush status = error ? red : !confirmed ? muted : displayEvent ? amber : green;
+            NoticeText.Text = message.ToUpperInvariant();
+            NoticeGlyph.Data = error ? Caution : confirmed ? Check : Info;
+            NoticeGlyph.Stroke = NoticeText.Foreground = NoticeBanner.BorderBrush = status;
+            NoticeBanner.Background = SystemParameters.HighContrast ? System.Windows.SystemColors.WindowBrush :
+                error ? RedTint : !confirmed ? Tone("Panel") : displayEvent ? AmberTint : GreenTint;
+            NoticeBanner.Visibility = view.ShowRecoveryBanner ? Visibility.Collapsed : Visibility.Visible;
+
             bool hasUpdate = latestUpdate is { Status: UpdateCheckStatus.UpdateAvailable, LatestVersion: not null };
             FlyoutVersionButton.Content = hasUpdate
                 ? $"↑ v{latestUpdate!.LatestVersion}"
                 : $"v{AppVersionInfo.Current}";
-            StyleChip(FlyoutVersionButton, hasUpdate);
+            FlyoutVersionButton.Foreground = hasUpdate ? green : Tone("Ink");
             FlyoutVersionButton.ToolTip = hasUpdate
                 ? $"Update v{latestUpdate!.LatestVersion} is available — click to review release notes and install in Settings"
                 : "Click to check for updates in Settings";
@@ -574,11 +660,8 @@ public partial class QuickFlyoutWindow : Window
         }
     }
 
-    private void RefreshHzChips(int currentHz, bool level1)
+    private void RefreshHzChips(int currentHz, bool level1, int[] allRates)
     {
-        int[] allRates = _controller.Inventory.AvailablePrimaryRefreshRates
-            .Select(m => m.RefreshHz)
-            .ToArray();
         int[] rates = DisplayRefreshSelector.SelectQuickRefreshRates(allRates, currentHz);
 
         if (_lastHzChipsState is { } prev &&
@@ -595,11 +678,13 @@ public partial class QuickFlyoutWindow : Window
             var btn = new Button
             {
                 Content = $"{hz} Hz",
-                Margin = new Thickness(3, 0, 0, 0),
-                Padding = new Thickness(8, 3, 8, 3),
+                Margin = new Thickness(0, 0, 8, 0),
+                Width = 54,
+                Height = 24,
+                Padding = new Thickness(3, 0, 3, 0),
                 FontSize = 11,
                 IsEnabled = level1,
-                Style = (Style)FindResource(hz == currentHz ? "PbChipButtonActive" : "PbChipButton"),
+                Style = (Style)FindResource(hz == currentHz ? "Chosen" : "Command"),
                 Tag = hz,
             };
             System.Windows.Automation.AutomationProperties.SetName(btn, $"Set display refresh rate to {hz} Hz");
@@ -609,58 +694,30 @@ public partial class QuickFlyoutWindow : Window
         _lastHzChipsState = (rates, currentHz, level1);
     }
 
-    private void ApplyChartTheme()
+    private static readonly Geometry Check = Geometry.Parse("M0 5L3 8L10 0");
+    private static readonly Geometry Caution = Geometry.Parse("M5 0L10 9H0Z M5 3V6 M5 7V8");
+    private static readonly Geometry Info = Geometry.Parse("M4 0V2 M4 4V10");
+    private static readonly Transform Reverse = new ScaleTransform(-1,1);
+    private static readonly Brush RedTint = new SolidColorBrush(System.Windows.Media.Color.FromRgb(40,10,9));
+    private static readonly Brush GreenTint = new SolidColorBrush(System.Windows.Media.Color.FromRgb(5,30,16));
+    private static readonly Brush AmberTint = new SolidColorBrush(System.Windows.Media.Color.FromRgb(38,22,11));
+    private Brush Tone(string key) => (Brush)FindResource(key);
+
+    private void ApplyContrast()
     {
-        Brush green = (Brush)FindResource("PbSuccessBrush");
-        Brush red = (Brush)FindResource("PbErrorBrush");
-        Brush amber = (Brush)FindResource("PbThermalBrush");
-        Brush fanBrush = (Brush)FindResource("PbFanBrush");
-        Brush ramBrush = (Brush)FindResource("PbRamBrush");
-        Brush teal = (Brush)FindResource("PbTealBrush");
-        Brush indigo = (Brush)FindResource("PbIndigoBrush");
-        Brush grid = (Brush)FindResource("PbChartGrid");
-        Brush chartBg = (Brush)FindResource("PbChartBg");
-
-        static Brush MakeFill(Brush source, byte alpha)
+        foreach (string key in new[] { "Panel","Ink","Dim","Line","Edge","Signal","Gold","Amber","Alarm","Hot","Hover" })
         {
-            if (source is SolidColorBrush scb)
-            {
-                var c = System.Windows.Media.Color.FromArgb(alpha, scb.Color.R, scb.Color.G, scb.Color.B);
-                var b = new SolidColorBrush(c);
-                b.Freeze();
-                return b;
-            }
-            return System.Windows.Media.Brushes.Transparent;
+            Resources.Remove(key);
+            if (SystemParameters.HighContrast)
+                Resources[key] = key switch
+                {
+                    "Panel" or "Hover" or "Hot" => System.Windows.SystemColors.WindowBrush,
+                    _ => System.Windows.SystemColors.WindowTextBrush
+                };
         }
-
-        FlyoutPowerChart.PositiveBrush = green;
-        FlyoutPowerChart.PositiveFillBrush = (Brush)FindResource("PbSuccessFillBrush");
-        FlyoutPowerChart.NegativeBrush = red;
-        FlyoutPowerChart.NegativeFillBrush = (Brush)FindResource("PbErrorFillBrush");
-        FlyoutPowerChart.GridBrush = grid;
-        FlyoutPowerChart.ChartBackground = chartBg;
-
-        FlyoutCpuChart.StrokeBrush = teal;
-        FlyoutCpuChart.FillBrush = MakeFill(teal, 0x30);
-        FlyoutCpuChart.GridBrush = grid;
-        FlyoutCpuChart.ChartBackground = chartBg;
-
-        FlyoutRamChart.StrokeBrush = indigo;
-        FlyoutRamChart.FillBrush = MakeFill(indigo, 0x30);
-        FlyoutRamChart.GridBrush = grid;
-        FlyoutRamChart.ChartBackground = chartBg;
-
-        FlyoutGpuUsageChart.StrokeBrush = fanBrush;
-        FlyoutGpuUsageChart.FillBrush = (Brush)FindResource("PbFanFillBrush");
-        FlyoutGpuUsageChart.SecondaryStrokeBrush = amber;
-        FlyoutGpuUsageChart.GridBrush = grid;
-        FlyoutGpuUsageChart.ChartBackground = chartBg;
-
-        FlyoutVramChart.StrokeBrush = ramBrush;
-        FlyoutVramChart.FillBrush = (Brush)FindResource("PbRamFillBrush");
-        FlyoutVramChart.GridBrush = grid;
-        FlyoutVramChart.ChartBackground = chartBg;
     }
+
+    private void OnBatteryTileClick(object sender, RoutedEventArgs e) => _openDashboardTab(4);
 
     internal static string ShortenGpuName(string name)
     {
@@ -672,7 +729,7 @@ public partial class QuickFlyoutWindow : Window
     }
 
     private void StyleChip(Button btn, bool isActive) =>
-        btn.Style = (Style)FindResource(isActive ? "PbChipButtonActive" : "PbChipButton");
+        btn.Style = (Style)FindResource(isActive ? "Chosen" : "Command");
 
     private void OnRecoveryActionClick(object sender, RoutedEventArgs e)
     {
@@ -686,7 +743,11 @@ public partial class QuickFlyoutWindow : Window
         }
     }
 
-    private void OnReturnToAutoClick(object sender, RoutedEventArgs e) => _controller.SetOemFanAuto();
+    private void OnReturnToAutoClick(object sender, RoutedEventArgs e)
+    {
+        _fanPreviewDirty = false;
+        _controller.SetOemFanAuto();
+    }
 
     private void OnToggleWhyClick(object sender, RoutedEventArgs e)
     {
@@ -721,6 +782,11 @@ public partial class QuickFlyoutWindow : Window
         if (_updatingUi || sender is not FrameworkElement fe) return;
         if (Enum.TryParse(fe.Tag?.ToString(), out ProfileId id))
         {
+            // The native radio template toggles before Click. Keep the previous
+            // verified selection visible until the controller publishes its result.
+            var prior = _controller.BuildTrayViewState().ProfileItems;
+            foreach (var radio in new[] { BtnEco, BtnPortable, BtnBalanced, BtnPerformance })
+                radio.IsChecked = prior.Any(p => p.IsChecked && p.Id.ToString() == radio.Tag?.ToString());
             _controller.SelectProfile(id);
         }
     }
@@ -762,6 +828,7 @@ public partial class QuickFlyoutWindow : Window
         if (_updatingUi || FlyoutFanPreviewText is null) return;
         int rpm = (int)(Math.Round(e.NewValue / 100.0) * 100);
         FlyoutFanPreviewText.Text = $"{rpm:N0} RPM";
+        CustomLabel.Text = "PREVIEW";
         _fanPreviewDirty = true;
     }
 
@@ -770,21 +837,6 @@ public partial class QuickFlyoutWindow : Window
         int rpm = Math.Clamp((int)(Math.Round(FlyoutFanSlider.Value / 100.0) * 100), RazerEcProtocol.Blade16MinManualRpm, RazerEcProtocol.Blade16MaxManualRpm);
         _fanPreviewDirty = false;
         _controller.SetOemFanManualRpm(rpm);
-    }
-
-    private void OnBatteryCapClick(object sender, RoutedEventArgs e)
-    {
-        if (_updatingUi || sender is not Button btn) return;
-        if (int.TryParse(btn.Tag?.ToString(), out int pct))
-        {
-            _controller.SetOemBatteryChargeLimit(pct);
-        }
-    }
-
-    private void OnLidLogoToggleClick(object sender, RoutedEventArgs e)
-    {
-        bool currentOn = _controller.Snapshot.Thermal.EcLidLogoOn is { IsAvailable: true, Value: true };
-        _controller.SetOemLidLogoPower(!currentOn);
     }
 
     private void OnOpenCableCompareClick(object sender, RoutedEventArgs e)

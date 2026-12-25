@@ -333,7 +333,7 @@
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="{StaticResource PbRadiusMd}"
+                                CornerRadius="4"
                                 Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
@@ -361,7 +361,7 @@
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="Bd"
                                 Background="{TemplateBinding Background}"
-                                CornerRadius="{StaticResource PbRadiusMd}"
+                                CornerRadius="4"
                                 Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
@@ -415,9 +415,9 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
-                        <Grid Background="Transparent" MinWidth="40" MinHeight="24">
+                        <Grid Background="Transparent" MinWidth="40" MinHeight="24" UseLayoutRounding="False" SnapsToDevicePixels="False">
                             <Border x:Name="Track"
-                                    Width="38" Height="22"
+                                    Width="40" Height="22"
                                     CornerRadius="11"
                                     Background="{DynamicResource PbToggleOffBg}"
                                     HorizontalAlignment="Center"
