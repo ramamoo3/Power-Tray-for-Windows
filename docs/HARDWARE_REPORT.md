@@ -2,6 +2,21 @@
 
 ## Adaptive USB-C power
 
+### 1.6.4 reconnect comparison · 26 December 2026
+
+One Blade 16 (2023), the same 100 W USB-C charger and cable, Power Tray minimized, Adaptive enabled. The laptop was awake on battery before each connection. The right side was tested first after a longer battery interval. The left followed about a minute on battery. Each observation starts at the first Windows AC-online sample.
+
+| Port | Reported class | Start → end | Change over ~107 s | Average net battery flow | Final minute |
+| --- | --- | --- | --- | --- | --- |
+| Right | 100 W | 60.768 → 60.630 Wh | −0.138 Wh | −4.65 W | 0 W |
+| Left | 100 W | 60.014 → 60.969 Wh | +0.955 Wh | +32.12 W | +40.17 W |
+
+Both ports initially lost energy. The right stabilized within the window and lost another 0.016 Wh before unplugging. The left gained charge and Portable returned to 35% boost. Both reported OEM Auto. Neither produced a latch warning. Sustained loss was covered by replay and simulation.
+
+Net flow uses the change in stored energy divided by elapsed time. The tests had no inline meter and workloads were uncontrolled. One run per side cannot diagnose a port fault or establish a universal port preference.
+
+### 1.5.1 light workload
+
 On 24 December 2026, a local 1.5.1 build on the Blade 16 held Portable at 35% during a five-minute light workload. All 101 samples reported the 100 W USB-C class, 60 Hz and OEM Auto. Stored battery energy held at 63.679 Wh. CPU package power averaged 8.9 W. Median CPU-side EC temperature was 59°C and fans ran at 2,200 and 2,100 RPM.
 
 The charger class does not measure delivered watts. Results depend on the supply and workload. An earlier candidate reduced boost to 30% during compilation and recovered to 35%, with a net loss of 47 mWh over five minutes. Repeated discharge bursts and interrupted power-plan writes were tested in simulation.

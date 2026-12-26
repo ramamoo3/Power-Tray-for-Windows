@@ -635,6 +635,12 @@ public partial class DashboardWindow : Window
 
     private void RefreshBatteryPage(AppConfig cfg, TelemetrySnapshot snap, bool level1)
     {
+        var report = _controller.Charging;
+        ChargeStatus.Text = report.Status;
+        ChargeEvidence.Text = report.Evidence;
+        ChargeWarning.Text = _controller.Decision?.SupplyWarning ?? "";
+        ChargeWarning.Visibility = ChargeWarning.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        ChargeHistory.Text = string.Join(Environment.NewLine, _controller.ChargeEvents);
         Brush green = (Brush)FindResource("PbSuccessBrush");
         Brush red = (Brush)FindResource("PbErrorBrush");
         Brush amber = (Brush)FindResource("PbWarningBrush");

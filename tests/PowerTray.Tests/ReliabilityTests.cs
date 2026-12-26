@@ -10,6 +10,51 @@ internal static partial class Program
     private static void RegisterReliabilityTests()
     {
         var cfg = new AppConfig { AdaptiveEnabled = true, AccessLevel = AccessLevel.Level1WindowsSafe };
+        TelemetrySnapshot Pack(int seconds, uint energy, long generation = 0)
+        {
+            var s = Supply(seconds, 100, -34000, generation);
+            return s with { Battery = s.Battery with { CurrentCapacityMwh =
+                Measurement<uint>.Ok(energy, "pack", MeasurementQuality.Measured, "mWh", s.CapturedAtUtc) } };
+        }
+        Run("USB-C reconnect traces separate initial drops, sustained loss and recovery", () =>
+        {
+            // Recorded post-reconnect mWh values, rounded to 3 s sample spacing.
+            uint[][] traces = [
+                [62693,62678,62647,62601,62586,62539,62478,62447,62385,62370,62324,62308,62278,62278,62278,62278,62278,62278,62278,62278,62278,62278,62278,62278,62278,62278,62278,62278,62278,62278,62278,62278,62278,62278],
+                [61431,61431,61431,61431,61431,61215,61215,61215,61215,61030,60999,60938,60938,60938,60938,60753,60722,60722,60722,60722,60722,60722,60722,60722,60430,60430,60430,60430,60430,60260,60260,60183,60137,60137],
+                [58751,58720,58720,58659,58659,58612,58597,58597,58643,58720,58720,58766,58813,58843,58890,58890,58951,58951,58997,59059,59059,59121,59121,59182,59228,59259,59305,59305,59352,59352,59413,59459,59506,59536],
+            ];
+            for (int j = 0; j < traces.Length; j++)
+            {
+                var g = new AdaptiveGovernor();
+                bool detected = false;
+                for (int i = 0; i < traces[j].Length; i++)
+                {
+                    var d = g.Evaluate(Pack(i * 3, traces[j][i]), cfg, true, false);
+                    if (d.ShouldApply) g.MarkApplied(d.TargetProfile, d.DrainConstraintStep, d.TimestampUtc, cfg.PowerStrategy);
+                    detected |= g.Charging.LossWatts.HasValue;
+                    if (j != 1) Assert(d.SupplyWarning == null, "Delayed warning after recovery");
+                }
+                Assert(detected == (j == 1), $"Wrong deficit result for trace {j}");
+            }
+        });
+        Run("USB-C history records recovery once and isolates reconnects and telemetry gaps", () =>
+        {
+            var monitor = new ChargeDiagnostics();
+            int count = 0;
+            for (int i = 0; i <= 120; i += 5)
+            {
+                var r = monitor.Observe(Pack(i, (uint)(60000 - Math.Min(i, 70) * 10)), cfg);
+                if (i == 70) Assert(r.LossWatts >= 30, "Missing loss");
+                if (i >= 85) Assert(r.LossWatts == null, "Stale loss");
+                if (r.Event?.Contains("Recovery") == true) count++;
+            }
+            Assert(count == 1, "Recovery event missing or repeated");
+            Assert(monitor.Observe(Pack(125, 56000, 1), cfg).LossWatts == null, "Reconnect mixed samples");
+            Assert(monitor.Observe(Pack(220, 52000, 1), cfg).LossWatts == null, "Gap mixed samples");
+            var stale = Pack(225, 51000) with { CapturedAtUtc = DateTimeOffset.UnixEpoch.AddHours(2) };
+            Assert(monitor.Observe(stale, cfg) == ChargeReport.Empty, "Stale telemetry accepted");
+        });
         Run("100 W startup suppresses false charging in labels, history and governor", () =>
         {
             var s = Supply(0, 100, 43442);
@@ -27,7 +72,7 @@ internal static partial class Program
         Run("100 W repeated bursts, stuck meter and critical reserve receive protection", () =>
         {
             foreach (var (rate, period, loss, critical, min) in new[] {
-                (-36000,3,0,false,4), (-18000,3,0,false,3), (0,1,15,false,4), (-1800,1,0,true,4) })
+                (-36000,3,17,false,4), (-18000,3,0,false,3), (0,1,15,false,4), (-1800,1,0,true,4) })
             {
                 var g = new AdaptiveGovernor();
                 GovernorDecision d = null!;

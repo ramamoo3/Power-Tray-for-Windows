@@ -541,6 +541,8 @@ internal static partial class Program
                 TelemetrySnapshot baseSnap = Supply(i * 5, 100, rateMw);
                 TelemetrySnapshot snap = baseSnap with
                 {
+                    Battery = baseSnap.Battery with { CurrentCapacityMwh =
+                        Measurement<uint>.Ok((uint)(60000 + rateMw * i * 5 / 3600), "pack", MeasurementQuality.Measured, "mWh", baseSnap.CapturedAtUtc) },
                     Gpus = new[] { dgpu },
                     CpuPowerOverride = new CpuPowerSnapshot(
                         Measurement<double>.Ok(cpuW, "RAPL", MeasurementQuality.Measured, "W", baseSnap.CapturedAtUtc),
@@ -562,7 +564,7 @@ internal static partial class Program
         Assert(latchSleep.SupplyWarning is not null &&
                latchSleep.SupplyWarning.Contains("USB-C PD low-input latch", StringComparison.OrdinalIgnoreCase) &&
                latchSleep.SupplyWarning.Contains("18.0 W", StringComparison.Ordinal) &&
-               latchSleep.SupplyWarning.Contains("restart Windows", StringComparison.OrdinalIgnoreCase),
+               latchSleep.SupplyWarning.Contains("other USB-C port", StringComparison.OrdinalIgnoreCase),
             $"Expected PD latch diagnosis (asleep dGPU), got: {latchSleep.SupplyWarning}");
 
         // Case B: 34 W drain with 18 W CPU + 5 W awake dGPU (23 W <= 30 W) -> PD latch + awake dGPU hint!

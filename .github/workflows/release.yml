@@ -9,7 +9,7 @@ on:
       version:
         description: 'Release version (e.g. 1.6.3)'
         required: true
-        default: '1.6.3'
+        default: '1.6.4'
       prerelease:
         description: 'Mark GitHub release as prerelease'
         type: boolean
@@ -204,9 +204,10 @@ jobs:
 
             ### What's new
 
-            - **Cryptographically Signed One-Click In-App Updates (ECDSA P-256):** Pinned Power Tray's release signing public key in `ReleaseUpdateService`, added zero-dependency signing scripts (`scripts/New-ReleaseSigningKey.ps1` & `scripts/Sign-ReleaseChecksums.ps1`), and wired automated detached `SHA256SUMS.txt.sig` signing + verification into the `release` GitHub Environment. After installing `v1.6.3` once, future releases verify ECDSA P-256 + SHA-256 directly inside the app and update in one click (keeping fail-closed rejection for unsigned or tampered releases).
-            - **Installed Apps Version Sync:** Portable/PowerShell in-app updates now also update `DisplayVersion` in `HKCU\...\Uninstall\PowerTray` when the install directory matches.
-            - Includes all `v1.6.2` upgrades: live **Processes** tab with D0-only dGPU VRAM holders, USB-C PD low-input latch diagnostics, automatic one-time `v1.1–v1.3.1` legacy record migration, non-hybrid CPU `PERFEPP1` support, bounded HID locks, original High-Contrast-aware tray branding, and **212 automated tests** + **11 installer fixtures**.
+            - **Charging diagnostics.** Open **Dashboard → Battery** to compare the reported adapter class, recent battery flow and change in stored energy.
+            - **Recovery history.** Expand **Connection and recovery history** to see the last 40 events, including when a dip stabilized or charging resumed.
+            - **Fewer late warnings.** A possible USB-C latch now requires recent, sustained capacity loss alongside low sampled load. Power Tray cannot measure USB-C input watts or reset the charging path.
+            - **Portable and cooling.** Portable still starts at 35% boost. Adaptive protection, fan curves, the thermal watchdog and OEM Auto are unchanged. 214 automated tests passed.
 
             [View screenshots](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/README.md#screenshots--visual-tour)
 
@@ -223,11 +224,12 @@ jobs:
             ### Downloads (Self-Contained Windows 11 x64 — No .NET Runtime Required)
             - **Installer (Recommended):** `PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe` — Standard-user Windows installer (Start Menu shortcut, Windows Installed Apps entry, restore-first uninstaller with timeout & interactive override).
             - **Portable ZIP:** `PowerTray-Portable-${{ steps.ver.outputs.version }}-win-x64.zip` — Extract anywhere and run `PowerTray.exe`.
-            - **Verification:** `SHA256SUMS.txt` + detached ECDSA P-256 signature `SHA256SUMS.txt.sig` for cryptographic verification and one-click in-app updates.
+            - **Verification:** `SHA256SUMS.txt` lists both downloads. In-app updates also require `SHA256SUMS.txt.sig`. If it is absent, follow the manual verification steps below.
 
             ### Verify Download Integrity & Provenance
             ```powershell
             Get-FileHash .\PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe -Algorithm SHA256
+            # Compare the hash above with the installer entry in SHA256SUMS.txt.
             gh attestation verify .\PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe --repo ramamoo3/Power-Tray-for-Windows
             ```
 

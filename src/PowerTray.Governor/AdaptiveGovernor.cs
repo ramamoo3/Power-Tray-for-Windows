@@ -165,6 +165,8 @@ public sealed class DrainMonitor
 public sealed class AdaptiveGovernor
 {
     private readonly object _lock = new();
+    private readonly ChargeDiagnostics _charge = new();
+    public ChargeReport Charging { get; private set; } = ChargeReport.Empty;
     private readonly DrainMonitor _drainMonitor = new();
 
     private DateTimeOffset _lastAppliedUtc = DateTimeOffset.MinValue;
@@ -185,6 +187,8 @@ public sealed class AdaptiveGovernor
     {
         lock (_lock)
         {
+            _charge.Reset();
+            Charging = ChargeReport.Empty;
             _drainMonitor.Reset();
             _lastAppliedUtc = DateTimeOffset.MinValue;
             _connection = null;
@@ -315,6 +319,7 @@ public sealed class AdaptiveGovernor
     {
         lock (_lock)
         {
+            Charging = _charge.Observe(snapshot, config);
             var reasons = new List<string>();
             var warnings = new List<string>();
 
@@ -368,7 +373,7 @@ public sealed class AdaptiveGovernor
             if (drainStep > 0)
             {
                 warnings.Add(hasDrainWindow && avgDrainW > 0
-                    ? $"Net battery drain {avgDrainW:F1} W on AC. Efficiency step {drainStep}/4."
+                    ? $"Recent average drain {avgDrainW:F1} W on AC. Efficiency step {drainStep}/4."
                     : $"Efficiency step {drainStep}/4. Waiting for sustained recovery.");
             }
             else if (hasDrainWindow && avgDrainW >= config.DrainInvestigateWatts)
@@ -554,7 +559,8 @@ public sealed class AdaptiveGovernor
 
             bool verified = !changed && _lastAppliedProfile.HasValue;
             string? supplyWarning = null;
-            if (verified && drainStep == 4 && hasDrainWindow && avgDrainW >= 1 &&
+            if ((Charging.LossWatts != null || snapshot.Battery.IsCritical) &&
+                verified && drainStep == 4 && hasDrainWindow && avgDrainW >= 1 &&
                 config.PowerStrategy == PowerControlStrategy.DuplicatedScheme &&
                 snapshot.CapturedAtUtc - _lastAppliedUtc >= TimeSpan.FromSeconds(config.DrainAverageWindowSeconds))
             {
@@ -565,27 +571,30 @@ public sealed class AdaptiveGovernor
                     discreteGpu.PowerState != GpuPowerState.Unknown;
                 double? dgpuW = discreteGpu switch
                 {
-                    null => 0.0,
+                    null => null,
                     { PowerState: GpuPowerState.SleepingD3 } => 0.0,
                     { PowerWatts: double pw } => pw,
                     _ => null,
                 };
 
                 if (source == PowerSourceKind.UsbPdLimited &&
-                    avgDrainW >= 20.0 &&
+                    avgDrainW >= 20.0 && Charging.LossWatts is double measured && measured >= 20 &&
+                    snapshot.Thermal.EcChargerWatts.IsFresh(snapshot.CapturedAtUtc, chargerMaxAge) &&
+                    snapshot.Thermal.EcChargerWatts.Value == 100 &&
+                    snapshot.CpuPower.PackageWatts.IsFresh(snapshot.CapturedAtUtc, TimeSpan.FromSeconds(config.TelemetryStaleSeconds)) &&
                     cpuPkgW is double cw &&
                     dgpuW is double gw &&
-                    (cw + gw) <= 30.0)
+                    cw >= 0 && gw >= 0 && (cw + gw) <= 30.0)
                 {
                     string awakeNote = dgpuAwake ? " (dGPU awake)" : string.Empty;
                     supplyWarning =
-                        $"Possible USB-C PD low-input latch: losing {avgDrainW:F1} W while CPU+GPU draw is only {cw + gw:F1} W{awakeNote}. Try the other USB-C port, unplug the wall charger for 15 s, or restart Windows.";
+                        $"Possible USB-C PD low-input latch: losing {measured:F1} W. CPU + dGPU sample {cw + gw:F1} W{awakeNote}. Try the other USB-C port. Input power is unmeasured.";
                 }
                 else
                 {
                     string awakeNote = dgpuAwake ? " Discrete GPU is awake." : string.Empty;
                     supplyWarning =
-                        $"Still losing {avgDrainW:F1} W on AC with boost disabled.{awakeNote} Check USB-C power delivery or use the OEM supply.";
+                        $"Recent drain {avgDrainW:F1} W on AC with boost disabled.{awakeNote} Check USB-C power delivery or use the OEM supply.";
                 }
             }
             if (supplyWarning is not null) warnings.Insert(0, supplyWarning);

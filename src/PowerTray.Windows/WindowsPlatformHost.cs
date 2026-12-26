@@ -104,7 +104,7 @@ public sealed class WindowsPlatformHost : IDisposable
         bool displayOff = false,
         int cpuPowerPrimeMs = 0,
         TelemetryPollScope scope = TelemetryPollScope.FullUiVisible,
-        bool curveActive = false)
+        bool curveActive = false, bool sampleChargePower = false)
     {
         BatterySnapshot bat = Battery.ReadBattery();
         if (bat.IsOnAcPower.IsAvailable)
@@ -129,7 +129,7 @@ public sealed class WindowsPlatformHost : IDisposable
             IReadOnlyList<GpuAdapterInfo> bgGpus;
             if (config.AdaptiveEnabled)
             {
-                bgGpus = Gpu.ReadAdaptersWakeSafe(includeLiveActivityWhenAwake: false);
+                bgGpus = Gpu.ReadAdaptersWakeSafe(includeLiveActivityWhenAwake: sampleChargePower);
             }
             else
             {
@@ -157,7 +157,7 @@ public sealed class WindowsPlatformHost : IDisposable
                 MemoryOverride: MemorySnapshot.Empty(),
                 CpuFrequencyOverride: CpuFrequencySnapshot.Empty(),
                 ThermalOverride: bgThermal,
-                CpuPowerOverride: CpuPowerSnapshot.Empty(),
+                CpuPowerOverride: sampleChargePower ? CpuPower.ReadCpuPower(0) : CpuPowerSnapshot.Empty(),
                 ConnectionGeneration: ConnectionGeneration);
         }
 

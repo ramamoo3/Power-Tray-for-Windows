@@ -72,6 +72,37 @@ internal sealed class AppController : IDisposable
     }
     public RestoreSummary? LastRestoreSummary { get; private set; }
     public CrashGuardState CachedCrashGuard { get; private set; }
+    public PowerTray.Governor.ChargeReport Charging => _host.Governor.Charging;
+    private volatile string[] _chargeEvents = [];
+    private bool _historyLoaded;
+    public IReadOnlyList<string> ChargeEvents => _chargeEvents;
+
+    private void RecordChargeEvent()
+    {
+        if (!_historyLoaded && Config.PersistDiagnosticLogs)
+        {
+            _historyLoaded = true;
+            try
+            {
+                using var stream = File.Open(_logger.LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream);
+                var recent = new Queue<string>();
+                while (reader.ReadLine() is string line)
+                {
+                    int i = line.IndexOf("] [CHARGE] ", StringComparison.Ordinal);
+                    if (i <= 1 || !DateTimeOffset.TryParse(line[1..i], out var time)) continue;
+                    recent.Enqueue($"{time.LocalDateTime:MMM dd HH:mm:ss}  {line[(i + 11)..]}");
+                    if (recent.Count > 40) recent.Dequeue();
+                }
+                _chargeEvents = _chargeEvents.Concat(recent.Reverse()).Take(40).ToArray();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        if (Charging.Event is not string entry) return;
+        _logger.Log("CHARGE", entry, Config.PersistDiagnosticLogs);
+        _chargeEvents = _chargeEvents.Prepend($"{Snapshot.CapturedAtUtc.LocalDateTime:MMM dd HH:mm:ss}  {entry}").Take(40).ToArray();
+    }
+
     public TelemetryHistoryBuffer History { get; } = new(capacity: 90);
     public long InventoryVersion => Interlocked.Read(ref _inventoryVersion);
     public bool FingerprintValid { get; private set; }
@@ -314,6 +345,7 @@ internal sealed class AppController : IDisposable
         Snapshot = _host.CollectTelemetry(Config, scope: initialScope);
         History.Add(Snapshot);
         Decision = _host.Governor.Evaluate(Snapshot, Config, FingerprintValid, HasActiveConflict, BlockingConflictNames);
+        RecordChargeEvent();
         Capabilities = _host.EvaluateCapabilities(Config, Inventory);
         _logger.Log("STARTUP",
             $"Power Tray v{AppVersionInfo.Current} started | Access={Config.AccessLevel} | Strategy={Config.PowerStrategy} | FingerprintValid={FingerprintValid} | CrashSafeMode={CrashSafeModeTriggered}",
@@ -668,7 +700,9 @@ internal sealed class AppController : IDisposable
         bool curveActive = _fanCoordinator.GetStatus().CurveActive;
         double sampledAt = _monoClock.ElapsedSeconds;
         Snapshot = _host.CollectTelemetry(Config, suspended: _isSuspended, displayOff: _isSessionLocked,
-            scope: scope, curveActive: curveActive);
+            scope: scope, curveActive: curveActive,
+            sampleChargePower: !_isSuspended && !_isSessionLocked && Config.AdaptiveEnabled &&
+                _host.Governor.Charging.SampleLoad);
         History.Add(Snapshot);
         if (_fanCoordinator.GetStatus().State == FanControlState.ManualConfirmed &&
             Snapshot.Thermal.EcFanMode is { IsAvailable: true, Value: "Auto" } &&
@@ -703,6 +737,7 @@ internal sealed class AppController : IDisposable
             }
         }
         Decision = _host.Governor.Evaluate(Snapshot, Config, FingerprintValid, HasActiveConflict, BlockingConflictNames);
+        RecordChargeEvent();
 
         // Revalidate without rewriting a plan edited elsewhere.
         if (Decision.TargetVerified && Config.PowerStrategy == PowerControlStrategy.DuplicatedScheme &&
@@ -737,7 +772,7 @@ internal sealed class AppController : IDisposable
                 NotificationRequested?.Invoke("Battery still draining", warning);
             _supplyWarningShown = true;
         }
-        else if (Decision.DrainConstraintStep != 4)
+        else if (Decision.DrainConstraintStep != 4 || _host.Governor.Charging.Recovered)
         {
             _supplyWarningShown = false;
             _lastSupplyWarnLogUtc = DateTimeOffset.MinValue;

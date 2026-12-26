@@ -3,6 +3,14 @@
 All notable changes to **Power Tray for Windows** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.6.4] — 2026-12-26
+
+- Added a Battery page timeline of adapter classes, capacity changes and recovery. Diagnostic logging retains the latest events across restarts when enabled.
+- Check recent battery loss before warning about a possible USB-C latch. No resets or charging commands are issued.
+- Portable retains its 35% base boost policy and existing adaptive protection. Fan curves, the thermal watchdog and OEM Auto behavior are unchanged.
+- Added reconnect trace replays and recovery checks. All 214 tests passed. See the [two-port results](docs/HARDWARE_REPORT.md#adaptive-usb-c-power).
+- Upgrade using the [installation guide](README.md#installation-guide). Return fans to OEM Auto before updating.
+
 ## [1.6.3] — 2026-12-26
 
 ### Added & Improved

@@ -342,7 +342,40 @@ internal static class Program
             accept.Invoke(procView, new object[] { rows });
         }
         RenderDashboard("DashboardProcesses", 1020, 740);
-        Console.WriteLine("DashboardAnalytics + DashboardProcesses captured cleanly.");
+        w.SelectTab(4);
+        Find<TextBlock>("ChargeStatus").Text = "AC · 100 W class · Gaining charge";
+        Find<TextBlock>("ChargeEvidence").Text = "Battery +24.0 W over 75 s · +0.420 Wh since baseline · Input watts unmeasured";
+        Find<TextBlock>("ChargeWarning").Visibility = Visibility.Collapsed;
+        var history = Find<TextBlock>("ChargeHistory");
+        history.Text = string.Join(Environment.NewLine, new[] {
+            "Dec 26 10:00:45  AC · 100 W class · Recovery · Gaining charge · 60.100 Wh (+0.100 Wh)",
+            "Dec 26 10:00:20  AC · 100 W class · Checking recovery · 59.950 Wh (-0.050 Wh)",
+            "Dec 26 10:00:05  AC · 100 W class · Capacity falling · 59.940 Wh (-0.060 Wh)",
+            "Dec 26 10:00:00  AC · 100 W class · Checking flow · 60.000 Wh (0.000 Wh)" });
+        ((Expander)LogicalTreeHelper.GetParent(LogicalTreeHelper.GetParent(history))).IsExpanded = true;
+        Find<TextBlock>("BatPagePctHeader").Text = "79%";
+        Find<TextBlock>("BatPagePctHeader").Foreground = green;
+        Find<TextBlock>("BatPageFlowHeader").Text = "+25.0 W";
+        Find<SparklineChart>("BatPctChart").SetData(Enumerable.Range(0,90).Select(i => (double?)(i < 63 ? 78 : 79)).ToArray());
+        Find<SparklineChart>("BatPowerChart").SetData(Enumerable.Range(0,90).Select(i => (double?)(i < 14 ? -32 + Math.Cos(i) : 25 + 3*Math.Sin(i*.32))).ToArray());
+        Find<TextBlock>("BatRecentFlow").Text = "Charging · 100 W USB-C class";
+        var details = Find<StackPanel>("BatteryDetailsPanel");
+        void Detail(string label, string value) =>
+            dashType.GetMethod("AddKvRow", flags)!.Invoke(w, new object[] { details, label, value });
+        Detail("Charge", "79%");
+        Detail("Power source", "USB-C connected — Firmware reports 100 W class (0x07)");
+        Detail("Battery net flow", "+25.0 W (Charging)");
+        Detail("Expected adapter (hint)", "Auto detect");
+        Detail("Active PD contract (V × A)", "Unknown — Requires an external meter");
+        Detail("Measured wall input", "Unknown — Requires an external meter");
+        Detail("EC charger class (0x078c)", "100 W class (0x07)");
+        Detail("Partial estimate from CPU and battery", "≥39.9 W");
+        Detail("Next step", "Monitor battery flow under your normal workload.");
+        Detail("Voltage", "16.02 V (16020 mV)");
+        Detail("Current / Full / Design", "60420 / 76500 / 95200 mWh");
+        Detail("Estimated battery health", "80.4% (battery-reported estimate)");
+        RenderDashboard("DashboardBattery");
+        Console.WriteLine("Analytics, Processes and Battery captured with sample data.");
         w.Close();
     }
 
