@@ -1,8 +1,9 @@
 <div align="center">
   <img src="assets/branding/powertray-icon-128.png" alt="Power Tray for Windows Logo" width="84" height="84" />
-  <h1>Power Tray for Windows</h1>
+  <h1>Power Tray for Razer Blade</h1>
   <p><strong>Performance without waste.</strong><br/>
-  A lightweight, native, local-first Windows 11 system-tray power manager and live hardware analytics utility.</p>
+  A Windows 11 power manager and live hardware monitor built around the Razer Blade 16 (2023).<br/>
+  An independent community project, unaffiliated with Razer.</p>
 
   <p>
     <a href="https://github.com/ramamoo3/Power-Tray-for-Windows/releases"><img src="https://img.shields.io/github/v/release/ramamoo3/Power-Tray-for-Windows?style=flat-square&color=44D62C" alt="Latest Release" /></a>
@@ -309,14 +310,18 @@ All four profiles keep **`MaxProcessorPercent = 100%`** (zero CPU frequency capp
 
 ## Hardware Compatibility Matrix
 
-| Capability | Any Windows 11 x64 Laptop | Verified Reference: Razer Blade 16 (2023, `RZ09-0483`, BIOS `2.02`) |
+**Which features work on my PC?** Power Tray was developed and tested on the [Blade 16 reference machine](docs/HARDWARE_REPORT.md#reference-device-read-only-probe). On other Windows 11 x64 PCs, start in monitoring mode. Available metrics depend on the sensors and drivers Windows exposes. Enable Windows power management separately if your device supports the settings.
+
+The Razer name alone does not establish compatibility. Only the verified Blade 16 with USB product ID `0x029F` supports the optional Razer temperature, fan and adapter readings, fan curves and OEM presets in this release. Leave cooling to the manufacturer on other models. A reported charger class is not a measurement of delivered watts.
+
+| Capability | Other Windows 11 x64 PCs | Verified Reference: Razer Blade 16 (2023, `RZ09-0483`, BIOS `2.02`) |
 |---|---|---|
-| Level 1 Windows Power Plans (`PERFEPP`/`PERFEPP1`/`PERFBOOSTMODE`/`PERFBOOSTPOL`) | ✅ Supported | ✅ Live-verified |
-| Display Refresh-Rate Switching & Auto-Restore (`CDS_TEST`) | ✅ Supported (multi-Hz panels) | ✅ Live-verified (`60/75/100/120/240 Hz`) |
-| Wake-Safe dGPU Sleep Detection + D0-Only Live % / VRAM / Holder Process | ✅ Supported (NVIDIA/AMD/Intel WDDM) | ✅ Live-verified (RTX 4080 + Intel UHD) |
-| Per-App GPU Preferences + One-Click Everyday iGPU Optimizer | ✅ Supported | ✅ Live-verified |
-| Standard-User RAPL CPU Package / Cores / iGPU Wattage | ✅ Intel/AMD CPUs exposing Windows Energy Meter | ✅ Live-verified (i9-13950HX) |
-| Battery Rate, Health & Sign-Inversion Protection | ✅ Supported | ✅ Live-verified (incl. 60W USB-C quirk) |
+| Level 1 Windows Power Plans (`PERFEPP`/`PERFEPP1`/`PERFBOOSTMODE`/`PERFBOOSTPOL`) | Where Windows exposes the settings | ✅ Live-verified |
+| Display Refresh-Rate Switching & Auto-Restore (`CDS_TEST`) | Where the display and driver offer multiple rates | ✅ Live-verified (`60/75/100/120/240 Hz`) |
+| Wake-Safe dGPU Sleep Detection + D0-Only Live % / VRAM / Holder Process | Depends on GPU, driver and available counters | ✅ Live-verified (RTX 4080 + Intel UHD) |
+| Per-App GPU Preferences + One-Click Everyday iGPU Optimizer | Where Windows exposes the settings | ✅ Live-verified |
+| Standard-User RAPL CPU Package / Cores / iGPU Wattage | Where a Windows energy meter is available | ✅ Live-verified (i9-13950HX) |
+| Battery Rate, Health & Sign-Inversion Protection | Depends on battery telemetry | ✅ Live-verified (incl. 60W USB-C quirk) |
 | Windows thermal zone | When available | When available |
 | Razer EC temperatures, both fan speeds and control | Unavailable | Opt-in on PID 0x029F |
 | Lighting and charge thresholds | Unavailable | Unavailable |
