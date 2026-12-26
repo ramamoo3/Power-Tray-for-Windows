@@ -336,14 +336,14 @@ public sealed class Win32BatteryReader : IBatteryReader
         {
             if (_lastAc != ac) _capacityHistory.Clear();
             _lastAc = ac;
-            // Keep a rolling 30-second mWh history (reset on backward clock jump).
+            // Keep a rolling 90-second mWh history so coarse 10–15 mWh fuel gauges confirm light AC trickle cleanly (reset on backward clock jump).
             if (_capacityHistory.Count > 0 && nowUtc < _capacityHistory.Last().TimestampUtc)
             {
                 _capacityHistory.Clear();
             }
 
             _capacityHistory.Enqueue((nowUtc, currentMwh));
-            while (_capacityHistory.Count > 0 && (nowUtc - _capacityHistory.Peek().TimestampUtc) > TimeSpan.FromSeconds(30))
+            while (_capacityHistory.Count > 0 && (nowUtc - _capacityHistory.Peek().TimestampUtc) > TimeSpan.FromSeconds(90))
             {
                 _capacityHistory.Dequeue();
             }

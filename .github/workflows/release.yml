@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 1.6.1)'
+        description: 'Release version (e.g. 1.6.2)'
         required: true
-        default: '1.6.1'
+        default: '1.6.2'
       prerelease:
         description: 'Mark GitHub release as prerelease'
         type: boolean
@@ -47,7 +47,7 @@ jobs:
             $v = $tag.TrimStart('v')
           }
           if ($v -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
-            Write-Error "Invalid release version format: '$v'. Expected SemVer (e.g. 1.6.1 or 1.6.1-beta.1)."
+            Write-Error "Invalid release version format: '$v'. Expected SemVer (e.g. 1.6.2 or 1.6.2-beta.1)."
             exit 1
           }
           $isPre = if (($v -match '-') -or ($env:INPUT_PRERELEASE -eq 'true')) { 'true' } else { 'false' }
@@ -64,7 +64,7 @@ jobs:
       - name: Select the tested SDK
         shell: pwsh
         run: |
-          dotnet new globaljson --sdk-version 10.0.405 --roll-forward disable
+          dotnet new globaljson --sdk-version 10.0.405 --roll-forward disable --force
           if ($LASTEXITCODE -ne 0 -or (dotnet --version) -ne '10.0.405') { throw "Expected .NET SDK 10.0.405" }
 
       - name: Run Static Safety Audit & Automated Test Suite
@@ -174,21 +174,21 @@ jobs:
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
-          name: Power Tray for Windows ${{ steps.ver.outputs.tag }} (Public Beta)
+          name: Power Tray for Windows ${{ steps.ver.outputs.tag }}
           draft: false
           prerelease: ${{ steps.ver.outputs.is_prerelease == 'true' }}
           fail_on_unmatched_files: true
           generate_release_notes: true
           body: |
-            ## Power Tray for Windows `${{ steps.ver.outputs.tag }}` (Public Beta)
+            ## Power Tray for Windows `${{ steps.ver.outputs.tag }}`
 
             ### What's new
 
-            Buttons, switches and dropdowns now share continuous G3 corners. Switches slide into position, keyboard focus follows the shape of each control, and hover and press feedback ease between states. The new transitions respect Windows animation preferences.
-
-            Power Tray now filters extreme NVIDIA power readings before they reach the dashboard and history. For example, a 588 W sample against a 55 W limit is treated as unavailable. The next valid sample appears immediately. This check adds no GPU polling and changes no power limits.
-
-            Adaptive power management, the 35% starting boost policy for Portable, dynamic fan curves, thermal watchdog and OEM Auto recovery are unchanged.
+            - **Live Processes Tab (`Dashboard → Processes`):** Standard-user, read-only per-process CPU, memory, I/O, thread/handle, and live D0-only **dGPU VRAM holder** telemetry with 60-sample sparklines, debounced filtering, resizable columns, and a Compact (9-column) / All (22-column) toggle. Pauses automatically when hidden.
+            - **USB-C PD Low-Input Latch Diagnostics & Forensics:** Detects when a 100 W USB-C connection sustains `≥ 20 W` battery drain while CPU + GPU compute draw stays `≤ 30 W` at minimum boost, explains the probable PD/EC latch with actionable recovery steps, logs rate-limited redacted `[SUPPLY_WARN]` entries, and widens the battery capacity trend window to 90 s.
+            - **Seamless Upgrade Migration (`v1.1`–`v1.3.1` → `v1.6.2`):** Automatically retires legacy Battery Care / backlight / lid-logo journal records on startup (and during Restore) with an explicit reminder of your original baseline values to verify in Razer Synapse — preventing upgrades or uninstalls from trapping `CrashGuard`.
+            - **Broader Hardware Compatibility & Safety Hardening:** Supports non-hybrid CPUs without `PERFEPP1`, replaces unbounded HID read locks with bounded 400 ms acquisition, serializes manual fan failure rollbacks under `_fanDispatchLock`, fixes `UsbPdLimited` 30 s governor dwell tracking, and fixes a PowerShell 5.1 default-path bug in `Install-PowerTray.ps1`.
+            - **Tray Flyout Polish & Accessibility:** Removed legacy read-only footer placeholders, replaced external motifs with original High-Contrast-aware Power Tray branding, hid scrollbar chrome, added `HotInk` contrast tokens and gold keyboard focus rings on sliders and dropdowns, preserved circular icon buttons in `G3Border`, and verified **210 automated tests** + **11 installer fixture tests** on `.NET 10.0.405` with zero warnings.
 
             [View screenshots](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/README.md#screenshots--visual-tour)
 

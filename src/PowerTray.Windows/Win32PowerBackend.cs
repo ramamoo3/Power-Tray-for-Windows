@@ -14,7 +14,9 @@ public sealed class Win32PowerBackend : IPowerBackend
 {
     private const uint AccessScheme = 16;
     private const uint ErrorSuccess = 0;
+    private const uint ErrorFileNotFound = 2;
     private const uint ErrorNoMoreItems = 259;
+    private const uint ErrorNotFound = 1168;
 
     [DllImport("powrprof.dll")]
     private static extern uint PowerEnumerate(
@@ -239,7 +241,7 @@ public sealed class Win32PowerBackend : IPowerBackend
         Guid subPcie = WindowsPowerGuids.SubPciExpress;
 
         WriteAcDc("PERFEPP", schemeGuid, subProc, WindowsPowerGuids.PerfEpp, policy.EppPercent.Value, dc.EppPercent.Value, failures);
-        WriteAcDc("PERFEPP1", schemeGuid, subProc, WindowsPowerGuids.PerfEppClass1, policy.EppClass1Percent.Value, dc.EppClass1Percent.Value, failures);
+        WriteOptionalAcDc("PERFEPP1", schemeGuid, subProc, WindowsPowerGuids.PerfEppClass1, policy.EppClass1Percent.Value, dc.EppClass1Percent.Value, failures);
         WriteAcDc("PERFBOOSTMODE", schemeGuid, subProc, WindowsPowerGuids.PerfBoostMode, (uint)policy.BoostMode, (uint)dc.BoostMode, failures);
         WriteAcDc("PERFBOOSTPOL", schemeGuid, subProc, WindowsPowerGuids.PerfBoostPolicy, policy.BoostPolicyPercent.Value, dc.BoostPolicyPercent.Value, failures);
         WriteAcDc("PROCTHROTTLEMIN", schemeGuid, subProc, WindowsPowerGuids.ProcThrottleMin, policy.MinProcessorPercent.Value, dc.MinProcessorPercent.Value, failures);
@@ -340,8 +342,10 @@ public sealed class Win32PowerBackend : IPowerBackend
             return false;
         }
 
+        bool eppClass1Consistent = (snap.AcEppClass1.HasValue && snap.DcEppClass1.HasValue) ||
+            (!snap.AcEppClass1.HasValue && !snap.DcEppClass1.HasValue);
         if (snap.AcBoostPolicy is null || snap.DcBoostPolicy is null ||
-            snap.AcEppClass1 is null || snap.DcEppClass1 is null ||
+            !eppClass1Consistent ||
             snap.AcMinProcessor is null || snap.DcMinProcessor is null ||
             snap.AcMaxProcessor is null || snap.DcMaxProcessor is null ||
             snap.AcPcieAspm is null || snap.DcPcieAspm is null)
@@ -415,6 +419,27 @@ public sealed class Win32PowerBackend : IPowerBackend
         {
             failures.Add($"{label}: AC={rcAc}, DC={rcDc}");
         }
+    }
+
+    private static void WriteOptionalAcDc(string label, Guid scheme, Guid sub, Guid setting, uint acValue, uint dcValue, List<string> failures)
+    {
+        uint rcAc = PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, acValue);
+        uint rcDc = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref setting, dcValue);
+        if (rcAc == ErrorSuccess && rcDc == ErrorSuccess)
+        {
+            return;
+        }
+
+        // Non-hybrid CPUs (e.g. AMD Ryzen / older Intel) do not define Efficiency Class 1 (PERFEPP1).
+        // Ignore only when BOTH AC and DC explicitly report that the setting does not exist.
+        bool acMissing = rcAc is ErrorFileNotFound or ErrorNotFound;
+        bool dcMissing = rcDc is ErrorFileNotFound or ErrorNotFound;
+        if (acMissing && dcMissing)
+        {
+            return;
+        }
+
+        failures.Add($"{label}: AC={rcAc}, DC={rcDc}");
     }
 
     private static Guid? ReadActiveSchemeGuid()

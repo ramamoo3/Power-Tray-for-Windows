@@ -101,6 +101,7 @@ public sealed record RazerDualZoneFanModeState(
 public interface IRazerOemControlBackend
 {
     bool IsVerifiedBlade16Available { get; }
+    bool SupportsNonCoolingOemControls => true;
     bool TrySetFanAuto(RazerSafePerfPreset perfPreset, out string error);
     bool TrySetFanManualRpm(int rpm, out string error);
 

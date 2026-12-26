@@ -2,11 +2,13 @@ using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using PowerTray.App;
 using PowerTray.Core;
 using PowerTray.Safety;
+using PowerTray.Windows;
 
 // Offline screenshot and layout checks. Never instantiate the controller or platform host.
 internal static class Program
@@ -17,10 +19,13 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
+        var app = new PowerTray.App.App { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.InitializeComponent();
         var dest = Directory.CreateDirectory(args.FirstOrDefault() ?? "captures").FullName;
-        foreach (string state in new[] { "Portable","Eco","Balanced","Performance","Unknown","Recovery","Monitoring" })
+        foreach (string state in new[] { "Portable","Eco","Balanced","Performance","Dynamic","Unknown","Recovery","Monitoring" })
             Capture(state, dest);
+        CaptureDashboards(dest);
         app.Shutdown();
     }
 
@@ -29,13 +34,13 @@ internal static class Program
         int m = name switch { "Eco" => 0,"Balanced" => 2,"Performance" => 3,_ => 1 };
         T Pick<T>(T a,T b,T c,T d) => new[] { a,b,c,d }[m];
         ProfileId mode=Pick(ProfileId.Eco,ProfileId.Portable,ProfileId.Balanced,ProfileId.Performance);
-        bool recovery=name=="Recovery", monitoring=name=="Monitoring", uncertain=name=="Unknown";
+        bool recovery=name=="Recovery", monitoring=name=="Monitoring", uncertain=name=="Unknown", dynamicCurve=name=="Dynamic";
         var cfg=new AppConfig { AdaptiveEnabled=m!=3 && !monitoring, ManualPinnedProfile=m==3 ? mode : null,
             AutoSwitchRefreshRate=m==0,AllowAuditedOemHidControls=true,
             AccessLevel=monitoring? AccessLevel.Level0Monitoring:AccessLevel.Level1WindowsSafe };
         int hz=Pick(60,240,120,240), charge=Pick(68,79,82,42);
         double flow=Pick(3.8,0,12.6,-65.4), cpu=Pick(3,6,22,73), ram=Pick(14.4,23.7,21.5,26.3);
-        int rpm=Pick(2100,2600,2900,4000), rpm2=Pick(2000,2500,2800,4000), gpu=Pick(0,1,12,92);
+        int rpm=dynamicCurve?2400:Pick(2100,2600,2900,4000), rpm2=dynamicCurve?2400:Pick(2000,2500,2800,4000), gpu=Pick(0,1,12,92);
         int temp=Pick(53,64,69,78), gt=Pick(38,50,54,71);
         int watts=Pick(60,100,330,330);
         double used=Pick(0,412,2310,10035);
@@ -43,7 +48,7 @@ internal static class Program
             CurrentCapacityMwh=M(63000u), SignedRateMw=M(uncertain?43442L:(long)(flow*1000)),
             IsCharging=flow>0,IsDischarging=flow<0,HasCapacityTrend=!uncertain };
         var th=ThermalFanSnapshot.Empty() with { CpuTempC=M(temp),GpuTempC=M(gt),Fan1Rpm=M(rpm),Fan2Rpm=M(rpm2),
-            EcFanMode=M("Auto"),EcPerfMode=M("Balanced"),EcChargerWatts=M(watts),EcChargerKind=m>1?"main":"usb-c",
+            EcFanMode=M(dynamicCurve?"Manual":"Auto"),EcPerfMode=M("Balanced"),EcChargerWatts=M(watts),EcChargerKind=m>1?"main":"usb-c",
             EcChargerRawCode=(byte)Pick(3,7,18,18),EcLidLogoOn=M(false),IsVerifiedBlade16Hid=true };
         var gpuInfo=new GpuAdapterInfo("NVIDIA GeForce RTX 4080 Laptop GPU","","","",true,false,
             m==0?GpuPowerState.SleepingD3:GpuPowerState.AwakeD0Active,false,Array.Empty<string>(),
@@ -58,9 +63,13 @@ internal static class Program
             $"{mode} active — {ProfileCatalog.Get(mode).Summary}",Array.Empty<string>(),Array.Empty<string>())
             {TargetVerified=!monitoring,VerifiedProfile=monitoring?null:mode};
         var power=PowerPresentationBuilder.Build(snap,cfg,decision,Now);
-        var fans=new FanControlStatus(recovery?FanControlState.RecoveryPending:FanControlState.AutoConfirmed,
-            null,null,rpm,rpm2,Now,null,null,null,null,0);
-        var summary=new FanSummaryForView(recovery,recovery,false,!recovery,recovery,null,null,rpm,rpm2,fans.BadgeText,null,null,null,null);
+        var fans=dynamicCurve
+            ? new FanControlStatus(FanControlState.ManualConfirmed,2400,2400,rpm,rpm2,Now,null,null,null,null,0) { CurveActive=true }
+            : new FanControlStatus(recovery?FanControlState.RecoveryPending:FanControlState.AutoConfirmed,
+                null,null,rpm,rpm2,Now,null,null,null,null,0);
+        var summary=dynamicCurve
+            ? new FanSummaryForView(true,false,true,false,false,2400,2400,rpm,rpm2,fans.BadgeText,null,null,null,null)
+            : new FanSummaryForView(recovery,recovery,false,!recovery,recovery,null,null,rpm,rpm2,fans.BadgeText,null,null,null,null);
         var view=TrayViewStateBuilder.Build(snap,cfg,decision,power,summary,JournalReadStatus.Valid,1,recovery,false,true);
         var history=new List<TelemetryHistorySample>();
         for(int n=0;n<=40;n++)
@@ -79,7 +88,9 @@ internal static class Program
         int opened=-1;
         bool restoreRequested=false;
         var w=(QuickFlyoutWindow)type.GetConstructors(flags).Single().Invoke(new object?[]{null,(Action<int>)(tab=>opened=tab),(Action)(()=>{}),(Action)(()=>restoreRequested=true)});
-        string notice=Pick("Eco verified — battery saving enabled.","Display verified at 240 Hz (was 60 Hz).","Balanced verified — display set to 120 Hz.","Performance active — discharging at 65.4 W.");
+        string notice=dynamicCurve
+            ? "Dynamic cooling active. The higher CPU or GPU demand sets both fans."
+            : Pick("Eco verified — battery saving enabled.","Display verified at 240 Hz (was 60 Hz).","Balanced verified — display set to 120 Hz.","Performance active — discharging at 65.4 W.");
         object?[] frame={view,cfg,snap,history,decision,fans,true,recovery,null,monitoring?"Monitoring only":notice,m!=3,new[]{60,120,240}};
         var render=type.GetMethod("RenderFrame",flags)!;
         render.Invoke(w,frame);
@@ -118,7 +129,7 @@ internal static class Program
         }
         if(!monitoring && !recovery) Check(Find<RadioButton>("Btn"+mode).IsChecked==true,"mode");
         foreach(string id in new[]{"CapState","LogoState"})
-            Check(w.FindName(id) is TextBlock, id+" must be read-only");
+            Check(w.FindName(id) is null, id+" dead read-only placeholder must be removed");
         Check(Find<Button>("BtnFanAuto").Visibility != Find<Button>("BtnDirectReturnToAuto").Visibility,
             "show exactly one Auto action");
         if(recovery) Check(Find<Button>("BtnDirectReturnToAuto").Visibility==Visibility.Visible,"return to OEM");
@@ -136,6 +147,16 @@ internal static class Program
         Check(!restoreRequested,"navigation triggered restore");
         if(name=="Portable")
         {
+            // Capture clean full-height expanded Why? drawer BEFORE mutating slider preview.
+            type.GetField("_whyExpanded",flags)!.SetValue(w,true);
+            render.Invoke(w,frame);
+            Layout(w.Width,double.PositiveInfinity);
+            Check(Find<Border>("WhyDrawer").Visibility==Visibility.Visible,"power details (expanded capture)");
+            Save("PortableExpanded");
+            type.GetField("_whyExpanded",flags)!.SetValue(w,false);
+            render.Invoke(w,frame);
+            Layout(w.Width,double.PositiveInfinity);
+
             var slider=Find<Slider>("FlyoutFanSlider");
             slider.Value=3200;
             var preview=Find<TextBlock>("FlyoutFanPreviewText");
@@ -184,5 +205,157 @@ internal static class Program
         Layout(w.Width,630);
         Check(Find<Border>("WhyDrawer").Visibility==Visibility.Visible,"power details");
         w.Close();
+    }
+
+    private static void CaptureDashboards(string dest)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var dashType = typeof(DashboardWindow);
+        var w = (DashboardWindow)dashType.GetConstructors(flags).Single().Invoke(new object?[] { null });
+        var root = (Grid)w.Content;
+        root.Background = (Brush)w.FindResource("PbSolidBg");
+
+        T Find<T>(string id) => (T)w.FindName(id);
+        dashType.GetMethod("ApplyChartThemes", flags)!.Invoke(w, null);
+
+        Find<TextBlock>("SidebarSubtitle").Text = "Active • Windows Safe";
+        Find<Button>("SidebarVersionButton").Content = $"v{AppVersionInfo.Current}";
+        Find<TextBlock>("FeedbackText").Text = "Portable power settings verified via DuplicatedScheme.";
+        Find<Border>("FeedbackBanner").Background = (Brush)w.FindResource("PbAccentSubtleBg");
+        Find<Border>("FeedbackBanner").Visibility = Visibility.Visible;
+
+        void RenderDashboard(string fileName, double width = 1020, double height = 740)
+        {
+            root.Measure(new Size(width, height));
+            root.Arrange(new Rect(0, 0, width, height));
+            root.UpdateLayout();
+            var bitmap = new RenderTargetBitmap((int)Math.Ceiling(width * 1.25), (int)Math.Ceiling(height * 1.25), 120, 120, PixelFormats.Pbgra32);
+            bitmap.Render(root);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using var output = File.Create(Path.Combine(dest, fileName + ".png"));
+            encoder.Save(output);
+        }
+
+        // 1. Analytics tab (Page 0) — 100% synthetic sample readings, zero host PII
+        w.SelectTab(0);
+        Brush green = (Brush)w.FindResource("PbSuccessBrush");
+        Brush accent = (Brush)w.FindResource("PbAccentBrush");
+        Find<TextBlock>("DeviceMeta").Text = "Razer Blade 16 (2023) • Intel Core i9-13950HX (8P/16E) • BIOS 2.02 • Windows 11 24H2";
+        Find<TextBlock>("OvPolicyTarget").Text = "Target • Portable  ·  Boost policy 35%";
+        Find<TextBlock>("OvRecentFlow").Text = "Charging · 2 min avg +20.6 W on 100 W USB-C class";
+        Find<Button>("OvPerformance").IsEnabled = false;
+        Find<TextBlock>("OvBatPctBadge").Text = " • 79%";
+        Find<TextBlock>("OvPowerArrow").Text = "▲";
+        Find<TextBlock>("OvPowerArrow").Foreground = green;
+        Find<TextBlock>("OvPowerWatts").Text = "+20.6 W";
+        Find<TextBlock>("OvPowerWatts").Foreground = green;
+        Find<TextBlock>("OvPowerExplain").Text = "USB-C connected • Firmware reports 100 W class (0x07)";
+        Find<TextBlock>("OvPowerRange").Text = "Avg +20.6 W • Min +17.4 W • Max +24.1 W";
+        Find<TextBlock>("OvPowerUseText").Text = "Use: ≥14.9 W";
+        Find<TextBlock>("OvPowerInText").Text = "In: ≥35.5 W";
+        Find<TextBlock>("OvPowerInText").Foreground = green;
+
+        Find<TextBlock>("OvBatBigPct").Text = "79%";
+        Find<TextBlock>("OvBatBigPct").Foreground = green;
+        Find<TextBlock>("OvBatDelta").Text = "Session +3% (76% → 79%)";
+        Find<TextBlock>("OvBatTrendSub").Text = "Session charge level (0–100%)";
+
+        Find<TextBlock>("OvCpuVal").Text = "8%";
+        Find<TextBlock>("OvCpuGhz").Text = "1.88 GHz • 14.9 W";
+        Find<TextBlock>("OvCpuSub").Text = "Pkg 14.9 W (Cores 7.8 W • iGPU 1.1 W)";
+
+        Find<TextBlock>("OvRamVal").Text = "64%";
+        Find<TextBlock>("OvRamGb").Text = "20.5 / 32.0 GB";
+        Find<TextBlock>("OvRamSub").Text = "Available 11.5 GB";
+
+        Find<TextBlock>("OvGpuCardTitle").Text = "Discrete GPU (RTX 4080)";
+        Find<TextBlock>("OvGpuVal").Text = "Asleep (D3)";
+        Find<TextBlock>("OvGpuVal").Foreground = green;
+        Find<TextBlock>("OvGpuSub").Text = "No external display attached • Wake-safe PnP state (zero GPU polling)";
+        Find<TextBlock>("OvGpuResidencyText").Text = "GPU asleep (D3) for 94% of 120 s observed";
+
+        Find<TextBlock>("OvDispVal").Text = "60 Hz";
+        Find<TextBlock>("OvDispVal").Foreground = accent;
+        Find<TextBlock>("OvDispSub").Text = "2560×1600 • Verified live";
+        Find<TextBlock>("OvPlanSub").Text = "Windows Plan: Power Tray • Mode: Portable";
+
+        Find<TextBlock>("OvThermalVal").Text = "58°C / 44°C";
+        Find<TextBlock>("OvThermalSub").Text = "CPU-side / GPU (Razer EC)";
+        Find<TextBlock>("OvFanVal").Text = "2,200 / 2,100";
+        Find<TextBlock>("OvFanSub").Text = "OEM Auto • RPM (L / R)";
+
+        var pwrPts = new List<double?>();
+        var batPts = new List<double?>();
+        var cpuPts = new List<double?>();
+        var ramPts = new List<double?>();
+        for (int i = 0; i < 60; i++)
+        {
+            pwrPts.Add(20.6 + 2.4 * Math.Sin(i * 0.35) + 0.9 * Math.Cos(i * 0.7));
+            batPts.Add(76.0 + 3.0 * i / 59.0);
+            cpuPts.Add(Math.Clamp(8.0 + 12.0 * Math.Exp(-Math.Pow((i - 16) / 2.6, 2)) + 9.0 * Math.Exp(-Math.Pow((i - 42) / 2.4, 2)) + 2.4 * Math.Sin(i * 0.55), 2, 48));
+            ramPts.Add(63.2 + 0.8 * i / 59.0 + 0.45 * Math.Sin(i * 0.4));
+        }
+        Find<SparklineChart>("DashPowerChart").SetData(pwrPts);
+        Find<SparklineChart>("DashBatPctChart").SetData(batPts);
+        Find<SparklineChart>("DashCpuChart").SetData(cpuPts);
+        Find<SparklineChart>("DashRamChart").SetData(ramPts);
+
+        // Pre-layout once to size GpuSleepBarFill cleanly from actual width
+        root.Measure(new Size(1020, 804));
+        root.Arrange(new Rect(0, 0, 1020, 804));
+        root.UpdateLayout();
+        double barHostW = Find<Grid>("GpuSleepBarHost").ActualWidth;
+        Find<Border>("GpuSleepBarFill").Width = Math.Max(0, barHostW * 0.94);
+        RenderDashboard("DashboardAnalytics", 1020, 804);
+
+        // 2. Processes tab (Page 7) — 100% synthetic workload with D0 dGPU VRAM holders, zero real host processes
+        w.SelectTab(7);
+        var procView = Find<ProcessAnalytics>("PageProcesses");
+        var synthGpu = new GpuAdapterInfo(
+            "NVIDIA GeForce RTX 4080 Laptop GPU", "", "", "", true, false,
+            GpuPowerState.AwakeD0Active, false, Array.Empty<string>(),
+            UtilizationPercent: 14, DedicatedVramUsedMb: 6540, DedicatedVramTotalMb: 11980,
+            ActiveVramProcesses: new[] { "ollama_llama_server (6.2 GB)", "chrome (184 MB)" },
+            PowerWatts: 18.4, PowerPercent: 16, TemperatureC: 51);
+        typeof(ProcessAnalytics).GetMethod("SetSystemContext", flags)!.Invoke(procView, new object?[] { "+14.2 W", 16.4, 66, synthGpu });
+
+        var accept = typeof(ProcessAnalytics).GetMethod("Accept", flags)!;
+        const long MB = 1024L * 1024L;
+        for (int f = 0; f < 60; f++)
+        {
+            double wave = Math.Sin(f * 0.30);
+            double burst = Math.Exp(-Math.Pow((f - 36) / 3.4, 2));
+            var rows = new List<ProcessActivity>
+            {
+                SynthProc(4120, "ollama_llama_server", 9.8 + 5.2 * burst + 1.1 * wave, 2650 * MB, 2410 * MB, 18.2 * MB * burst + 1.4 * MB, 0.3 * MB, 42, 418, TimeSpan.FromMinutes(38)),
+                SynthProc(1840, "chrome", 4.6 + 1.4 * Math.Cos(f * 0.45), 3920 * MB, 3580 * MB, 3.1 * MB, 1.8 * MB, 96, 2480, TimeSpan.FromHours(3.2)),
+                SynthProc(3104, "Code", 2.9 + 1.1 * Math.Sin(f * 0.4), 1480 * MB, 1340 * MB, 1.9 * MB, 0.9 * MB, 54, 1120, TimeSpan.FromHours(2.5)),
+                SynthProc(5216, "Antigravity", 2.1 + 0.7 * Math.Cos(f * 0.3), 980 * MB, 910 * MB, 0.8 * MB, 0.5 * MB, 38, 864, TimeSpan.FromHours(1.8)),
+                SynthProc(2290, "Spotify", 0.9 + 0.2 * wave, 420 * MB, 360 * MB, 0.4 * MB, 0.1 * MB, 29, 640, TimeSpan.FromHours(4.1)),
+                SynthProc(6044, "WhatsApp", 0.5, 310 * MB, 275 * MB, 0.15 * MB, 0.08 * MB, 24, 512, TimeSpan.FromHours(4.1)),
+                SynthProc(1412, "explorer", 0.4, 215 * MB, 188 * MB, 0.2 * MB, 0.05 * MB, 68, 1890, TimeSpan.FromHours(6.5)),
+                SynthProc(7108, "PowerTray", 0.1, 68 * MB, 46 * MB, 0.02 * MB, 0.01 * MB, 14, 342, TimeSpan.FromHours(6.4)),
+                SynthProc(880, "dwm", 0.7 + 0.2 * Math.Sin(f * 0.6), 164 * MB, 128 * MB, 0.0, 0.0, 18, 495, TimeSpan.FromHours(6.5)),
+                SynthProc(4, "System", 0.6, 12 * MB, 4 * MB, 0.5 * MB, 0.9 * MB, 248, 3910, TimeSpan.FromHours(6.5)),
+            };
+            accept.Invoke(procView, new object[] { rows });
+        }
+        RenderDashboard("DashboardProcesses", 1020, 740);
+        Console.WriteLine("DashboardAnalytics + DashboardProcesses captured cleanly.");
+        w.Close();
+    }
+
+    private static ProcessActivity SynthProc(
+        int pid, string name, double cpuPct, long workingBytes, long privateBytes,
+        double readRate, double writeRate, int threads, int handles, TimeSpan age)
+    {
+        var sample = new ProcessSample(
+            pid, name, 133700000000000000L + pid,
+            (long)(age.Ticks * 0.08), (long)(age.Ticks * 0.02),
+            workingBytes, privateBytes, (long)(workingBytes * 1.12),
+            threads, handles, 1, 8,
+            (ulong)(readRate * 30), (ulong)(writeRate * 30), 420, 180);
+        return new ProcessActivity(sample, Math.Round(cpuPct, 1), readRate, writeRate, readRate > 0 ? 48 : 0, writeRate > 0 ? 18 : 0, 0, age);
     }
 }

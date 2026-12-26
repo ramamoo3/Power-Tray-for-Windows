@@ -74,8 +74,9 @@ public sealed class G3Border : Border
     {
         var r = CornerRadius.TopLeft;
         var stroke = BorderThickness.Left;
-        // Common corner run for control faces. Switches retain half-height ends.
-        if (r > 0 && TemplatedParent is (ButtonBase or ComboBoxItem) &&
+        // Common corner run for rectangular control faces. Circular icon buttons and switches retain full ends.
+        bool isCircularOrCapsule = r >= Math.Min(ActualWidth, ActualHeight) / 2.0 - 0.5;
+        if (r > 0 && !isCircularOrCapsule && TemplatedParent is (ButtonBase or ComboBoxItem) &&
             TemplatedParent is not CheckBox && CornerRadius == new CornerRadius(r))
             r = Math.Min(10, ActualHeight * 0.20);
         if (r <= 0 || CornerRadius != new CornerRadius(CornerRadius.TopLeft) ||
@@ -96,7 +97,10 @@ public sealed class G3Border : Border
         if (stroke == 0 || edge == null)
             _pen = null;
         else if (_pen?.Brush != edge || _pen.Thickness != stroke)
+        {
             _pen = new Pen(edge, stroke);
+            if (_pen.CanFreeze) _pen.Freeze();
+        }
 
         dc.DrawGeometry(_fill ?? Background, _pen, _shape);
     }
@@ -106,10 +110,10 @@ public sealed class G3Border : Border
     // displacement starts at t^4, so curvature and its arc-length derivative
     // both vanish at each straight join (G3). The tangent stays nonzero.
     private static double F(double t) =>
-        t*t*t*t * (12.25 + t * (-24.15 + t * (17.15 - 4.25*t)));
+        t * t * t * t * (12.25 + t * (-24.15 + t * (17.15 - 4.25 * t)));
 
     private static double D(double t) =>
-        t*t*t * (49 + t * (-120.75 + t * (102.9 - 29.75*t)));
+        t * t * t * (49 + t * (-120.75 + t * (102.9 - 29.75 * t)));
 
     private static StreamGeometry Outline(Size size, double radius, double stroke)
     {
@@ -132,14 +136,14 @@ public sealed class G3Border : Border
                 const int spans = 8;
                 Point Sample(double t, double offset = 0)
                 {
-                    double u = F(1-t) - offset * D(1-t);
+                    double u = F(1 - t) - offset * D(1 - t);
                     double v = F(t) + offset * D(t);
                     return new Point(x + dx * (swap ? v : u), y + dy * (swap ? u : v));
                 }
                 path.LineTo(Sample(0), true, true);
                 for (int i = 0; i < spans; i++)
                 {
-                    double t = (double)i / spans, end = (double)(i+1) / spans;
+                    double t = (double)i / spans, end = (double)(i + 1) / spans;
                     const double step = 1.0 / (3 * spans);
                     path.BezierTo(Sample(t, step), Sample(end, -step), Sample(end), true, true);
                 }

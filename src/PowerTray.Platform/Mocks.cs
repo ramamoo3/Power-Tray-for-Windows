@@ -81,6 +81,7 @@ public sealed class MockThermalFanReader : IThermalFanReader
 public sealed class MockRazerOemControlBackend : IRazerOemControlBackend
 {
     public bool IsVerifiedBlade16Available { get; set; } = true;
+    public bool SupportsNonCoolingOemControls { get; set; } = true;
     public bool FailNextWrite { get; set; }
     public bool FailNextWriteBeforeSend { get; set; } = true;
     public bool FailBaselineRead { get; set; }
@@ -290,6 +291,7 @@ public sealed class MockPowerBackend : IPowerBackend
     public bool FailVerify { get; set; }
     public int PartialPolicyFailures { get; set; }
     public bool OmitBoostPolicy { get; set; }
+    public bool OmitEppClass1 { get; set; }
     public bool SimulateSilentActivateNoOp { get; set; }
     public bool SimulateSilentOverlayNoOp { get; set; }
     public bool SimulatePartialOverlayFailure { get; set; }
@@ -333,8 +335,8 @@ public sealed class MockPowerBackend : IPowerBackend
             name,
             isManaged ? LastAppliedPolicy!.EppPercent : new WindowsPercent(50),
             isManaged ? (LastAppliedDcPolicy ?? LastAppliedPolicy)!.EppPercent : new WindowsPercent(60),
-            isManaged ? LastAppliedPolicy!.EppClass1Percent : new WindowsPercent(50),
-            isManaged ? (LastAppliedDcPolicy ?? LastAppliedPolicy)!.EppClass1Percent : new WindowsPercent(60),
+            OmitEppClass1 ? null : isManaged ? LastAppliedPolicy!.EppClass1Percent : new WindowsPercent(50),
+            OmitEppClass1 ? null : isManaged ? (LastAppliedDcPolicy ?? LastAppliedPolicy)!.EppClass1Percent : new WindowsPercent(60),
             isManaged ? LastAppliedPolicy!.BoostMode : CpuBoostMode.Aggressive,
             isManaged ? (LastAppliedDcPolicy ?? LastAppliedPolicy)!.BoostMode : CpuBoostMode.EfficientEnabled,
             new WindowsPercent(5),

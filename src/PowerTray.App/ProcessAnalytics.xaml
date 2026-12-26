@@ -1,0 +1,235 @@
+<UserControl x:Class="PowerTray.App.ProcessAnalytics"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="clr-namespace:PowerTray.App"
+    Foreground="{DynamicResource PbTextPrimary}" FontFamily="{StaticResource PbFont}"
+    FontSize="13" PreviewKeyDown="OnKey">
+    <UserControl.Resources>
+        <Style x:Key="Caption" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource PbTextSecondary}"/>
+            <Setter Property="FontSize" Value="12"/>
+        </Style>
+        <Style x:Key="ColumnTitle" TargetType="DataGridColumnHeader">
+            <Setter Property="Foreground" Value="{DynamicResource PbTextSecondary}"/>
+            <Setter Property="Background" Value="{DynamicResource PbSidebarBg}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="DataGridColumnHeader">
+                        <Border Background="{TemplateBinding Background}" BorderThickness="0,0,1,1"
+                                Padding="9,0,4,0" BorderBrush="{DynamicResource PbDividerBrush}">
+                            <DockPanel VerticalAlignment="Center">
+                                <TextBlock DockPanel.Dock="Right" x:Name="Arrow" FontSize="11" Foreground="{DynamicResource PbTextPrimary}"/>
+                                <ContentPresenter/>
+                            </DockPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource PbControlHoverBg}"/>
+                            </Trigger>
+                            <Trigger Property="SortDirection" Value="Ascending">
+                                <Setter TargetName="Arrow" Property="Text" Value="▲"/>
+                            </Trigger>
+                            <Trigger Property="SortDirection" Value="Descending">
+                                <Setter TargetName="Arrow" Property="Text" Value="▼"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="CellText" TargetType="TextBlock">
+            <Setter Property="Margin" Value="9,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+        </Style>
+        <Style x:Key="NumberText" TargetType="TextBlock" BasedOn="{StaticResource CellText}">
+            <Setter Property="TextAlignment" Value="Right"/>
+        </Style>
+        <Style TargetType="DataGridCell">
+            <Setter Property="Foreground" Value="{DynamicResource PbTextPrimary}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Style.Triggers>
+                <Trigger Property="IsSelected" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource PbAccentSubtleBg}"/>
+                </Trigger>
+                <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                    <Setter Property="BorderBrush" Value="{DynamicResource PbFocusBrush}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="13"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Grid Background="{DynamicResource PbControlBg}">
+                            <Track x:Name="PART_Track" IsDirectionReversed="True">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton x:Name="Less" Command="ScrollBar.PageUpCommand" Focusable="False" Opacity="0"/>
+                                </Track.DecreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb>
+                                        <Thumb.Template>
+                                            <ControlTemplate TargetType="Thumb">
+                                                <Grid Background="Transparent">
+                                                    <Border Margin="3" CornerRadius="4" Background="{DynamicResource PbTextMuted}" Opacity="0.8"/>
+                                                </Grid>
+                                            </ControlTemplate>
+                                        </Thumb.Template>
+                                    </Thumb>
+                                </Track.Thumb>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton x:Name="More" Command="ScrollBar.PageDownCommand" Focusable="False" Opacity="0"/>
+                                </Track.IncreaseRepeatButton>
+                            </Track>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="Orientation" Value="Horizontal">
+                                <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/>
+                                <Setter TargetName="Less" Property="Command" Value="ScrollBar.PageLeftCommand"/>
+                                <Setter TargetName="More" Property="Command" Value="ScrollBar.PageRightCommand"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="Orientation" Value="Horizontal">
+                    <Setter Property="Width" Value="Auto"/>
+                    <Setter Property="Height" Value="13"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style TargetType="DataGridRow">
+            <Setter Property="Background" Value="{DynamicResource PbCardBg}"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource PbCardHoverBg}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid MaxWidth="1280">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <DockPanel Margin="0,0,0,16">
+            <Button DockPanel.Dock="Right" Style="{StaticResource PbButton}" MinWidth="84" VerticalAlignment="Center"
+                    x:Name="PauseButton" Content="Pause" Click="OnPause" ToolTip="Freeze this view only"/>
+            <StackPanel>
+                <TextBlock Text="Processes" FontSize="{StaticResource PbFontTitle}" FontFamily="{StaticResource PbDisplayFont}" FontWeight="Bold"/>
+                <TextBlock x:Name="SystemLine" Margin="0,3,4,0" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
+            </StackPanel>
+        </DockPanel>
+
+        <DockPanel Grid.Row="1" Margin="0,0,0,12">
+            <Button DockPanel.Dock="Right" x:Name="ClearSelectionButton" Style="{StaticResource PbButton}"
+                    Margin="8,0,0,0" Content="All matches" Click="OnClearSelection" IsEnabled="False"
+                    ToolTip="Return to totals for all matching processes (Esc)"/>
+            <Button DockPanel.Dock="Right" x:Name="ColumnsButton" Style="{StaticResource PbButton}"
+                    Margin="10,0,0,0" Content="All columns" Click="OnToggleColumns"
+                    AutomationProperties.Name="Toggle between compact and all process columns"
+                    ToolTip="Switch between the 9 compact columns and all 22 telemetry columns"/>
+            <local:G3Border Background="{DynamicResource PbControlBg}" CornerRadius="8" Padding="11,0"
+                            BorderBrush="{DynamicResource PbBorderBrush}" BorderThickness="1" MinHeight="34">
+                <DockPanel>
+                    <TextBlock Text="&#xE721;" FontFamily="{StaticResource PbIconFont}" VerticalAlignment="Center"
+                               Foreground="{DynamicResource PbTextSecondary}" Margin="0,0,10,0"/>
+                    <Button DockPanel.Dock="Right" x:Name="ClearQueryButton" Style="{StaticResource PbIconButton}"
+                            Width="24" Height="24" Margin="6,0,0,0" Visibility="Collapsed" Click="OnClearQuery"
+                            AutomationProperties.Name="Clear process filter" ToolTip="Clear filter (Esc)">
+                        <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE711;" FontSize="10"/>
+                    </Button>
+                    <Grid VerticalAlignment="Center">
+                        <TextBlock x:Name="Hint" Text="Filter by name or PID   ·   Ctrl+F" IsHitTestVisible="False" Style="{StaticResource Caption}"/>
+                        <TextBox x:Name="Query" TextChanged="OnFilter" Background="Transparent" BorderThickness="0" Padding="0"
+                                 MaxLength="100" Foreground="{DynamicResource PbTextPrimary}" CaretBrush="{DynamicResource PbTextPrimary}"
+                                 AutomationProperties.Name="Filter by process name or ID"/>
+                    </Grid>
+                </DockPanel>
+            </local:G3Border>
+        </DockPanel>
+
+        <DockPanel Grid.Row="2" Margin="0,0,0,8">
+            <TextBlock x:Name="Status" DockPanel.Dock="Right" Margin="10,0,0,0" VerticalAlignment="Center" Style="{StaticResource Caption}"/>
+            <TextBlock x:Name="Scope" Text="Reading processes…" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+
+        <UniformGrid Grid.Row="3" Columns="4" Margin="-4,0,-4,14">
+                <local:G3Border Style="{StaticResource PbCard}" Margin="4,0" Padding="0" ToolTip="CPU time as a share of total logical CPU capacity for the selected processes.">
+                    <StackPanel Margin="10,9">
+                        <TextBlock Style="{StaticResource Caption}" Text="CPU share"/>
+                        <Viewbox StretchDirection="DownOnly" Height="29" HorizontalAlignment="Left">
+                            <TextBlock x:Name="CpuValue" Text="—" FontSize="21" FontWeight="SemiBold" Foreground="{DynamicResource PbSuccessBrush}"/>
+                        </Viewbox>
+                        <local:SparklineChart x:Name="CpuChart" Height="34" Margin="0,5,0,0"
+                            AutomationProperties.Name="CPU share history"/>
+                    </StackPanel>
+                </local:G3Border>
+                <local:G3Border Style="{StaticResource PbCard}" Margin="4,0" Padding="0" ToolTip="Sum of private committed memory. This can include paged-out memory.">
+                    <StackPanel Margin="10,9">
+                        <TextBlock Style="{StaticResource Caption}" Text="Private"/>
+                        <Viewbox StretchDirection="DownOnly" Height="29" HorizontalAlignment="Left">
+                            <TextBlock x:Name="CommitValue" Text="—" FontSize="21" FontWeight="SemiBold" Foreground="{DynamicResource PbRamBrush}"/>
+                        </Viewbox>
+                        <local:SparklineChart x:Name="CommitChart" Height="34" Margin="0,5,0,0"
+                            AutomationProperties.Name="Private history"/>
+                    </StackPanel>
+                </local:G3Border>
+                <local:G3Border Style="{StaticResource PbCard}" Margin="4,0" Padding="0" ToolTip="Data read per second across all types of process I/O, including files and devices.">
+                    <StackPanel Margin="10,9">
+                        <TextBlock Style="{StaticResource Caption}" Text="I/O read"/>
+                        <Viewbox StretchDirection="DownOnly" Height="29" HorizontalAlignment="Left">
+                            <TextBlock x:Name="ReadValue" Text="—" FontSize="21" FontWeight="SemiBold" Foreground="{DynamicResource PbFanBrush}"/>
+                        </Viewbox>
+                        <local:SparklineChart x:Name="ReadChart" Height="34" Margin="0,5,0,0"
+                            AutomationProperties.Name="I/O read history"/>
+                    </StackPanel>
+                </local:G3Border>
+                <local:G3Border Style="{StaticResource PbCard}" Margin="4,0" Padding="0" ToolTip="Data written per second across all types of process I/O.">
+                    <StackPanel Margin="10,9">
+                        <TextBlock Style="{StaticResource Caption}" Text="I/O write"/>
+                        <Viewbox StretchDirection="DownOnly" Height="29" HorizontalAlignment="Left">
+                            <TextBlock x:Name="WriteValue" Text="—" FontSize="21" FontWeight="SemiBold" Foreground="{DynamicResource PbThermalBrush}"/>
+                        </Viewbox>
+                        <local:SparklineChart x:Name="WriteChart" Height="34" Margin="0,5,0,0"
+                            AutomationProperties.Name="I/O write history"/>
+                    </StackPanel>
+                </local:G3Border>
+        </UniformGrid>
+
+        <Grid Grid.Row="4">
+            <DataGrid x:Name="Table" AutoGenerateColumns="False" HeadersVisibility="Column"
+                      Background="{DynamicResource PbCardBg}" Foreground="{DynamicResource PbTextPrimary}"
+                      GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{DynamicResource PbDividerBrush}"
+                      BorderBrush="{DynamicResource PbBorderBrush}" BorderThickness="1" FontSize="12"
+                      SelectionMode="Single" SelectionUnit="FullRow" IsReadOnly="True" FrozenColumnCount="1"
+                      CanUserAddRows="False" CanUserDeleteRows="False" CanUserResizeRows="False"
+                      CanUserReorderColumns="False" CanUserResizeColumns="True" CanUserSortColumns="True"
+                      ClipboardCopyMode="None" EnableRowVirtualization="True" EnableColumnVirtualization="True"
+                      VirtualizingPanel.VirtualizationMode="Recycling" IsSynchronizedWithCurrentItem="False"
+                      RowHeight="29" ColumnHeaderHeight="32" ColumnHeaderStyle="{StaticResource ColumnTitle}"
+                      SelectionChanged="OnSelect" AutomationProperties.Name="Process resource usage"/>
+            <TextBlock x:Name="Empty" Text="No matching processes" HorizontalAlignment="Center"
+                       VerticalAlignment="Center" Visibility="Collapsed" IsHitTestVisible="False"/>
+        </Grid>
+        <StackPanel Grid.Row="5" Margin="0,10,0,0">
+            <TextBlock x:Name="Details" TextWrapping="Wrap" FontSize="12"/>
+            <TextBlock x:Name="Coverage" Style="{StaticResource Caption}" Margin="0,4,0,0" TextWrapping="Wrap"
+                       ToolTip="CPU is normalized across logical processors. Rates cover readable intervals. I/O includes device, file and other transfers. Private memory is committed, not necessarily resident."/>
+        </StackPanel>
+    </Grid>
+</UserControl>

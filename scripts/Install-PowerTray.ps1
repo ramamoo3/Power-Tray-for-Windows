@@ -6,8 +6,8 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$SourceDir = (Join-Path (Split-Path -Parent $PSScriptRoot) "dist\PowerTray"),
-    [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "Programs\PowerTray"),
+    [string]$SourceDir = "",
+    [string]$InstallDir = "",
     [switch]$NoLaunch,
     [switch]$NoShortcut,
     [switch]$SkipRegistry,
@@ -15,6 +15,13 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+if ([string]::IsNullOrWhiteSpace($SourceDir)) {
+    $SourceDir = Join-Path (Split-Path -Parent $PSScriptRoot) "dist\PowerTray"
+}
+if ([string]::IsNullOrWhiteSpace($InstallDir)) {
+    $InstallDir = Join-Path $env:LOCALAPPDATA "Programs\PowerTray"
+}
 
 $helperPath = Join-Path $PSScriptRoot "PowerTray.InstallHelpers.ps1"
 if (-not (Test-Path -LiteralPath $helperPath -PathType Leaf)) {
@@ -116,7 +123,7 @@ foreach ($entry in $payloadEntries) {
 }
 
 $versionRaw = ((& $installedCli --version) 2>$null) -replace '^PowerTray\.Cli\s+', ''
-if ([string]::IsNullOrWhiteSpace($versionRaw)) { $versionRaw = "1.6.1" }
+if ([string]::IsNullOrWhiteSpace($versionRaw)) { $versionRaw = "1.6.2" }
 Write-Host "Installed version: $versionRaw"
 
 # Write manifest atomically after staged copy completes.

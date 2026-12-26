@@ -346,10 +346,15 @@ public sealed class AdaptiveGovernor
                 chargerMaxAge);
 
             bool newConnection = _connection != (snapshot.ConnectionGeneration, source);
-            // Retain the restriction across AC status noise and unclassified EC polls.
+            // Retain the restriction across AC status noise and unclassified EC polls,
+            // while still recording UsbPdLimited so dwell timing is honored after initial switch.
             if (source is PowerSourceKind.Battery or PowerSourceKind.OemFullPower or PowerSourceKind.UsbPdLowPower)
             {
                 _drainMonitor.Reset();
+                _connection = (snapshot.ConnectionGeneration, source);
+            }
+            else if (source == PowerSourceKind.UsbPdLimited)
+            {
                 _connection = (snapshot.ConnectionGeneration, source);
             }
             var (avgDrainW, hasDrainWindow, drainStep) =
@@ -548,11 +553,41 @@ public sealed class AdaptiveGovernor
                 };
 
             bool verified = !changed && _lastAppliedProfile.HasValue;
-            string? supplyWarning = verified && drainStep == 4 && hasDrainWindow && avgDrainW >= 1 &&
+            string? supplyWarning = null;
+            if (verified && drainStep == 4 && hasDrainWindow && avgDrainW >= 1 &&
                 config.PowerStrategy == PowerControlStrategy.DuplicatedScheme &&
-                snapshot.CapturedAtUtc - _lastAppliedUtc >= TimeSpan.FromSeconds(config.DrainAverageWindowSeconds)
-                ? $"Still losing {avgDrainW:F1} W on AC with boost disabled. Check USB-C power delivery or use the OEM supply."
-                : null;
+                snapshot.CapturedAtUtc - _lastAppliedUtc >= TimeSpan.FromSeconds(config.DrainAverageWindowSeconds))
+            {
+                double? cpuPkgW = snapshot.CpuPower.PackageWatts.IsAvailable ? snapshot.CpuPower.PackageWatts.Value : null;
+                GpuAdapterInfo? discreteGpu = snapshot.Gpus.FirstOrDefault(g => g.IsDiscrete);
+                bool dgpuAwake = discreteGpu is not null &&
+                    discreteGpu.PowerState != GpuPowerState.SleepingD3 &&
+                    discreteGpu.PowerState != GpuPowerState.Unknown;
+                double? dgpuW = discreteGpu switch
+                {
+                    null => 0.0,
+                    { PowerState: GpuPowerState.SleepingD3 } => 0.0,
+                    { PowerWatts: double pw } => pw,
+                    _ => null,
+                };
+
+                if (source == PowerSourceKind.UsbPdLimited &&
+                    avgDrainW >= 20.0 &&
+                    cpuPkgW is double cw &&
+                    dgpuW is double gw &&
+                    (cw + gw) <= 30.0)
+                {
+                    string awakeNote = dgpuAwake ? " (dGPU awake)" : string.Empty;
+                    supplyWarning =
+                        $"Possible USB-C PD low-input latch: losing {avgDrainW:F1} W while CPU+GPU draw is only {cw + gw:F1} W{awakeNote}. Try the other USB-C port, unplug the wall charger for 15 s, or restart Windows.";
+                }
+                else
+                {
+                    string awakeNote = dgpuAwake ? " Discrete GPU is awake." : string.Empty;
+                    supplyWarning =
+                        $"Still losing {avgDrainW:F1} W on AC with boost disabled.{awakeNote} Check USB-C power delivery or use the OEM supply.";
+                }
+            }
             if (supplyWarning is not null) warnings.Insert(0, supplyWarning);
             string headline = supplyWarning ?? (!verified
                 ? $"{effective.DisplayName} {(allowAutomaticChanges ? "pending verification" : "suggested")}." +

@@ -40,6 +40,98 @@ public sealed partial class SafeExecutor
         }
     }
 
+    /// <summary>
+    /// One-time startup migration for users upgrading from v1.1–v1.3.1: retires legacy non-cooling
+    /// OEM records (Battery Care charge limit, keyboard backlight, lid logo) when the active backend
+    /// is cooling-only, returning an advisory with the exact recorded original values to verify in
+    /// Razer Synapse. Active Windows or cooling obligations are preserved untouched.
+    /// </summary>
+    public bool TryRetireLegacyNonCoolingRecords(out string? advisory)
+    {
+        advisory = null;
+        if (_razerOem is not { SupportsNonCoolingOemControls: false })
+        {
+            return false;
+        }
+
+        lock (_txLock)
+        {
+            if (!TryBeginTx(out IDisposable? scope, out JournalReadResult read, out _))
+            {
+                return false;
+            }
+
+            using (scope)
+            {
+                if (read.Status != JournalReadStatus.Valid)
+                {
+                    return false;
+                }
+
+                RecoveryJournalData data = read.Data;
+                bool hasBattery = data.PowerTrayModifiedBatteryLimit || data.PendingBatteryLimit;
+                bool hasKeyboard = data.PowerTrayModifiedKeyboardBrightness || data.PendingKeyboardBrightness;
+                bool hasLogo = data.PowerTrayModifiedLidLogo || data.PendingLidLogo;
+                if (!hasBattery && !hasKeyboard && !hasLogo)
+                {
+                    return false;
+                }
+
+                RecoveryJournalData before = data.DeepCopy();
+                var retired = new List<string>(3);
+                if (hasBattery)
+                {
+                    string orig = data.OriginalBatteryChargeLimitPercent.HasValue
+                        ? $"{data.OriginalBatteryChargeLimitPercent.Value}%"
+                        : "unknown";
+                    retired.Add($"Battery Care limit (original: {orig})");
+                    data.PowerTrayModifiedBatteryLimit = false;
+                    data.PendingBatteryLimit = false;
+                    data.OriginalBatteryChargeLimitPercent = null;
+                }
+                if (hasKeyboard)
+                {
+                    string orig = data.OriginalKeyboardBrightnessPercent.HasValue
+                        ? $"{data.OriginalKeyboardBrightnessPercent.Value}%"
+                        : "unknown";
+                    retired.Add($"Keyboard backlight (original: {orig})");
+                    data.PowerTrayModifiedKeyboardBrightness = false;
+                    data.PendingKeyboardBrightness = false;
+                    data.OriginalKeyboardBrightnessPercent = null;
+                }
+                if (hasLogo)
+                {
+                    string orig = data.OriginalLidLogoOn.HasValue
+                        ? (data.OriginalLidLogoOn.Value ? "On" : "Off")
+                        : "unknown";
+                    retired.Add($"Lid logo (original: {orig})");
+                    data.PowerTrayModifiedLidLogo = false;
+                    data.PendingLidLogo = false;
+                    data.OriginalLidLogoOn = null;
+                }
+
+                data.RefreshAggregatePendingFlag();
+                if (!data.HasPendingTransaction)
+                {
+                    data.PendingDescription = null;
+                }
+
+                bool persisted = data.HasAnyUnresolvedObligation
+                    ? _journal.TrySave(data, out _)
+                    : _journal.TryClear(out _);
+
+                if (!persisted)
+                {
+                    RestoreDataSnapshot(data, before);
+                    return false;
+                }
+
+                advisory = $"Retired legacy v1.3 setting record(s): {string.Join(", ", retired)}. Verify these in Razer Synapse — Power Tray now manages cooling only.";
+                return true;
+            }
+        }
+    }
+
     public RestoreSummary RestoreAllDetailed(bool includeRoutineCleanup = true)
     {
         lock (_txLock)
@@ -566,7 +658,22 @@ public sealed partial class SafeExecutor
         if (data.PowerTrayModifiedBatteryLimit || data.PendingBatteryLimit)
         {
             _safeCore.Validate(SafeOperationId.RestoreOemHardwareControls, restoreCtx);
-            if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
+            if (_razerOem is { SupportsNonCoolingOemControls: false })
+            {
+                RecoveryJournalData before = data.DeepCopy();
+                string priorText = data.OriginalBatteryChargeLimitPercent.HasValue
+                    ? $" (previous baseline: {data.OriginalBatteryChargeLimitPercent.Value}%)"
+                    : string.Empty;
+                data.PowerTrayModifiedBatteryLimit = false;
+                data.PendingBatteryLimit = false;
+                bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
+                results.Add(saved
+                    ? new RestoreResourceResult("RestoreBatteryCare", "Battery Care limit", RestoreResourceOutcome.AlreadyVerified,
+                        $"Cleared legacy Battery Care record{priorText}; this build only manages cooling — verify your charge limit in Razer Synapse.")
+                    : new RestoreResourceResult("RestoreBatteryCare", "Battery Care limit", RestoreResourceOutcome.Failed,
+                        $"Could not save cleared legacy Battery Care record: {finalizationError}"));
+            }
+            else if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
             {
                 results.Add(new RestoreResourceResult("RestoreBatteryCare", "Battery Care limit", RestoreResourceOutcome.Deferred,
                     "This setting is outside cooling control. Use the manufacturer’s software. Battery Care restore deferred."));
@@ -620,7 +727,22 @@ public sealed partial class SafeExecutor
         if (data.PowerTrayModifiedKeyboardBrightness || data.PendingKeyboardBrightness)
         {
             _safeCore.Validate(SafeOperationId.RestoreOemHardwareControls, restoreCtx);
-            if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
+            if (_razerOem is { SupportsNonCoolingOemControls: false })
+            {
+                RecoveryJournalData before = data.DeepCopy();
+                string priorText = data.OriginalKeyboardBrightnessPercent.HasValue
+                    ? $" (previous baseline: {data.OriginalKeyboardBrightnessPercent.Value}%)"
+                    : string.Empty;
+                data.PowerTrayModifiedKeyboardBrightness = false;
+                data.PendingKeyboardBrightness = false;
+                bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
+                results.Add(saved
+                    ? new RestoreResourceResult("RestoreKeyboardBrightness", "Keyboard backlight", RestoreResourceOutcome.AlreadyVerified,
+                        $"Cleared legacy keyboard backlight record{priorText}; this build only manages cooling — verify lighting in Razer Synapse.")
+                    : new RestoreResourceResult("RestoreKeyboardBrightness", "Keyboard backlight", RestoreResourceOutcome.Failed,
+                        $"Could not save cleared legacy keyboard backlight record: {finalizationError}"));
+            }
+            else if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
             {
                 results.Add(new RestoreResourceResult("RestoreKeyboardBrightness", "Keyboard backlight", RestoreResourceOutcome.Deferred,
                     "This setting is outside cooling control. Use the manufacturer’s software. keyboard backlight restore deferred."));
@@ -674,7 +796,22 @@ public sealed partial class SafeExecutor
         if (data.PowerTrayModifiedLidLogo || data.PendingLidLogo)
         {
             _safeCore.Validate(SafeOperationId.RestoreOemHardwareControls, restoreCtx);
-            if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
+            if (_razerOem is { SupportsNonCoolingOemControls: false })
+            {
+                RecoveryJournalData before = data.DeepCopy();
+                string priorText = data.OriginalLidLogoOn.HasValue
+                    ? $" (previous baseline: {(data.OriginalLidLogoOn.Value ? "On" : "Off")})"
+                    : string.Empty;
+                data.PowerTrayModifiedLidLogo = false;
+                data.PendingLidLogo = false;
+                bool saved = PersistProgressOrRollback(data, before, ref finalizationError);
+                results.Add(saved
+                    ? new RestoreResourceResult("RestoreLidLogo", "Lid logo lighting", RestoreResourceOutcome.AlreadyVerified,
+                        $"Cleared legacy lid logo record{priorText}; this build only manages cooling — verify lighting in Razer Synapse.")
+                    : new RestoreResourceResult("RestoreLidLogo", "Lid logo lighting", RestoreResourceOutcome.Failed,
+                        $"Could not save cleared legacy lid logo record: {finalizationError}"));
+            }
+            else if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
             {
                 results.Add(new RestoreResourceResult("RestoreLidLogo", "Lid logo lighting", RestoreResourceOutcome.Deferred,
                     "This setting is outside cooling control. Use the manufacturer’s software. lid logo restore deferred."));

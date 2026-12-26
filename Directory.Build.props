@@ -1,16 +1,14 @@
 <Project>
   <PropertyGroup>
-    <!-- Auto-selects net10.0 LTS on .NET 10 SDK (MSBuild 18+) and net8.0/net6.0 on older local SDKs; explicit -p:PowerTrayBaseTfm=... overrides. -->
-    <PowerTrayBaseTfm Condition="'$(PowerTrayBaseTfm)' == '' and '$(MSBuildVersion)' != '' and $([MSBuild]::VersionGreaterThanOrEquals('$(MSBuildVersion)', '18.0'))">net10.0</PowerTrayBaseTfm>
-    <PowerTrayBaseTfm Condition="'$(PowerTrayBaseTfm)' == '' and '$(MSBuildVersion)' != '' and $([MSBuild]::VersionGreaterThanOrEquals('$(MSBuildVersion)', '17.8'))">net8.0</PowerTrayBaseTfm>
-    <PowerTrayBaseTfm Condition="'$(PowerTrayBaseTfm)' == ''">net6.0</PowerTrayBaseTfm>
+    <!-- Targets .NET 10 LTS by default; explicit -p:PowerTrayBaseTfm=... overrides. -->
+    <PowerTrayBaseTfm Condition="'$(PowerTrayBaseTfm)' == ''">net10.0</PowerTrayBaseTfm>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
-    <AnalysisLevel>6.0</AnalysisLevel>
-    <Version>1.6.1</Version>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <Version>1.6.2</Version>
     <Authors>Vigneshwer Ramamoorthi and Power Tray Contributors</Authors>
     <Product>Power Tray for Windows</Product>
     <Description>Lightweight, local-first, standard-user Windows 11 tray power manager &amp; live hardware analytics.</Description>

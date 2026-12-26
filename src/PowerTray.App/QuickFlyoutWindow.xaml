@@ -34,7 +34,7 @@
                     </Border>
                     <CheckBox x:Name="Level1Toggle" Tag="Master" Margin="5,0,0,0" Click="OnLevel1ToggleClick" AutomationProperties.Name="Power Control" ToolTip="Power Control — turn off to monitor only"/>
                 </StackPanel>
-                <TextBlock Grid.Column="1" x:Name="BusCaption" HorizontalAlignment="Right" Margin="5,0" FontSize="10.5" Foreground="{DynamicResource Dim}" Text="SYS-1138 // MAIN POWER BUS"/>
+                <TextBlock Grid.Column="1" x:Name="BusCaption" HorizontalAlignment="Right" Margin="5,0" FontSize="10.5" Foreground="{DynamicResource Dim}" Text="POWER BUS // LIVE TELEMETRY"/>
                 <StackPanel Grid.Column="2" Orientation="Horizontal">
                     <Button Width="28" Style="{DynamicResource Bare}" Click="OnOpenSettingsButtonClick" AutomationProperties.Name="Settings" ToolTip="Settings"><Viewbox Width="16" Height="16" ><Canvas Width="64" Height="64"><Path Stroke="{Binding (TextElement.Foreground),RelativeSource={RelativeSource AncestorType=Viewbox}}" StrokeThickness="3.7" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="{DynamicResource gear}"/></Canvas></Viewbox></Button>
                     <Button Width="25" Style="{DynamicResource Bare}" Click="OnCloseClick" AutomationProperties.Name="Hide to tray" ToolTip="Hide to tray (Esc)"><Viewbox Width="15" Height="15" ><Canvas Width="64" Height="64"><Path Stroke="{Binding (TextElement.Foreground),RelativeSource={RelativeSource AncestorType=Viewbox}}" StrokeThickness="5" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="{DynamicResource close}"/></Canvas></Viewbox></Button>
@@ -47,48 +47,7 @@
                 <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource Alarm}" x:Name="RecoveryBannerText"/>
             </DockPanel>
         </Border>
-        <ScrollViewer x:Name="RootScroll" ScrollChanged="OnBodyScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-            <ScrollViewer.Resources>
-                <Style TargetType="ScrollBar">
-                    <Style.Triggers>
-                        <Trigger Property="Orientation" Value="Vertical">
-                            <Setter Property="Width" Value="11"/>
-                            <Setter Property="Template">
-                                <Setter.Value>
-                                    <ControlTemplate TargetType="ScrollBar">
-                                        <Grid Background="{DynamicResource Panel}">
-                                            <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="Vertical">
-                                                <Track.DecreaseRepeatButton>
-                                                    <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/>
-                                                </Track.DecreaseRepeatButton>
-                                                <Track.Thumb>
-                                                    <Thumb Background="{DynamicResource Edge}">
-                                                        <Thumb.Template>
-                                                            <ControlTemplate TargetType="Thumb">
-                                                                <Border Background="Transparent">
-                                                                    <Border x:Name="Handle" Background="{TemplateBinding Background}" Margin="3,2" CornerRadius="2"/>
-                                                                </Border>
-                                                                <ControlTemplate.Triggers>
-                                                                    <Trigger Property="IsMouseOver" Value="True">
-                                                                        <Setter TargetName="Handle" Property="Background" Value="{DynamicResource Ink}"/>
-                                                                    </Trigger>
-                                                                </ControlTemplate.Triggers>
-                                                            </ControlTemplate>
-                                                        </Thumb.Template>
-                                                    </Thumb>
-                                                </Track.Thumb>
-                                                <Track.IncreaseRepeatButton>
-                                                    <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/>
-                                                </Track.IncreaseRepeatButton>
-                                            </Track>
-                                        </Grid>
-                                    </ControlTemplate>
-                                </Setter.Value>
-                            </Setter>
-                        </Trigger>
-                    </Style.Triggers>
-                </Style>
-            </ScrollViewer.Resources>
+        <ScrollViewer x:Name="RootScroll" ScrollChanged="OnBodyScroll" Grid.Row="2" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled" Focusable="False">
             <StackPanel x:Name="StackBody" Margin="28,0">
                 <Border x:Name="PowerBand" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Line}" MinHeight="175" Padding="0,22,0,17">
                     <Grid>
@@ -126,21 +85,11 @@
                             </DockPanel>
                             <Grid x:Name="Orb" Grid.RowSpan="4" Margin="0,10,0,0" IsHitTestVisible="False"><Viewbox Width="68" Height="68" HorizontalAlignment="Right" IsHitTestVisible="False">
     <Canvas Width="100" Height="100">
-        <Ellipse Width="97" Height="97" Canvas.Left="1.5" Canvas.Top="1.5" Stroke="#EDFAFC" StrokeThickness="1.6"/>
-        <Canvas Width="94" Height="94" Canvas.Top="3" Canvas.Left="3" Clip="M0 47 A47 47 0 1 1 94 47 A47 47 0 1 1 0 47">
-            <Ellipse Canvas.Left="39.5" Width="15" Height="94" Stroke="#98B1B6" StrokeThickness=".75"/>
-            <Ellipse Canvas.Left="29.5" Width="35" Height="94" Stroke="#98B1B6" StrokeThickness=".75"/>
-            <Ellipse Canvas.Left="20" Width="54" Height="94" Stroke="#98B1B6" StrokeThickness=".75"/>
-            <Ellipse Canvas.Left="10" Width="74" Height="94" Stroke="#98B1B6" StrokeThickness=".75"/>
-            <Ellipse Canvas.Left="2" Width="90" Height="94" Stroke="#98B1B6" StrokeThickness=".75"/>
-            <Path Stroke="#B4C7CB" StrokeThickness=".85" Data="M47 0V94 M0 8H94 M0 17H94 M0 29H94 M0 43H94 M0 52H94 M0 68H94 M0 80H94 M0 87H94"/>
-            <Path Stroke="#728B90" StrokeThickness=".8" Data="M0 19H34V14 M12 34H27V24H38 M4 38H14 M24 35V41 M49 4V13H56 M81 60H65V66H57 M70 71H83 M60 69V79H46V76 M32 80V62H23V56 M14 27V46 M7 56H20 M49 33H60V40 M6 60H16V64 M37 31V36H40"/>
-            <Path Stroke="#D9EAED" StrokeThickness="1.3" Data="M0 45H94M0 49H94 M29 28V31M56 6V11 M56 37V42 M70 57V64M37 80V86M15 14H19 M20 35H24 M38 24V26 M34 57V60M28 9H30M11 63H15 M52 73H55 M76 63H81"/>
-            <Ellipse Canvas.Left="54" Canvas.Top="12" Width="28" Height="28" Fill="#071012" Stroke="#D6E9EC" StrokeThickness="1.1"/>
-            <Ellipse Canvas.Left="57" Canvas.Top="15" Width="22" Height="22" Stroke="#A8BFC4"/>
-            <Path Stroke="#91AEB5" StrokeThickness=".8" Data="M55 26H81M68 13V39M58 16L78 36M58 36L78 16"/>
-            <Ellipse Canvas.Left="64" Canvas.Top="22" Width="8" Height="8" Stroke="White" Fill="#071012"/>
-        </Canvas>
+        <Ellipse Width="92" Height="92" Canvas.Left="4" Canvas.Top="4" Stroke="{DynamicResource Edge}" StrokeThickness="1.3"/>
+        <Ellipse Width="74" Height="74" Canvas.Left="13" Canvas.Top="13" Stroke="{DynamicResource Line}" StrokeThickness="1.0" StrokeDashArray="4 3"/>
+        <Ellipse Width="52" Height="52" Canvas.Left="24" Canvas.Top="24" Stroke="{DynamicResource Dim}" StrokeThickness="1.1"/>
+        <Path Stroke="{DynamicResource Edge}" StrokeThickness="1.0" Data="M50 4V14 M50 86V96 M4 50H14 M86 50H96 M18 18L24 24 M76 76L82 82 M82 18L76 24 M24 76L18 82"/>
+        <Path Stroke="{DynamicResource Signal}" StrokeThickness="1.8" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M54 31 L40 52 H50 L46 69 L60 48 H50 Z"/>
     </Canvas>
 </Viewbox></Grid>
                         </Grid>
@@ -276,7 +225,7 @@
                 <Border x:Name="ProfileBand" MinHeight="108" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Line}" Padding="0,13,0,10">
                     <StackPanel>
                         <DockPanel>
-                            <CheckBox x:Name="AdaptiveToggle" DockPanel.Dock="Right" Content="ADAPTIVE" Click="OnAdaptiveToggleClick"/>
+                            <CheckBox x:Name="AdaptiveToggle" DockPanel.Dock="Right" Content="ADAPTIVE" Click="OnAdaptiveToggleClick" AutomationProperties.Name="Adaptive automatic profile switching"/>
                             <TextBlock x:Name="EffectiveProfileText" FontSize="12.5" FontWeight="SemiBold"/>
                         </DockPanel>
                         <Grid x:Name="ProfileButtons" Height="26" Margin="0,8,0,13">
@@ -306,7 +255,7 @@
                     <StackPanel>
                         <Grid>
                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                            <CheckBox x:Name="AutoHzToggle" HorizontalAlignment="Right" Click="OnAutoHzToggleClick" Content="AUTO-Hz"/>
+                            <CheckBox x:Name="AutoHzToggle" HorizontalAlignment="Right" Click="OnAutoHzToggleClick" Content="AUTO-Hz" AutomationProperties.Name="Auto-switch display refresh rate"/>
                             <TextBlock x:Name="DisplayHzLabel" HorizontalAlignment="Left" Foreground="{DynamicResource Dim}"/>
                             <StackPanel x:Name="DisplayHzChipsPanel" HorizontalAlignment="Left" Margin="98,0,0,0" Orientation="Horizontal"/>
                         </Grid>
@@ -348,11 +297,6 @@
                             <TextBlock x:Name="FlyoutFanPreviewText" DockPanel.Dock="Right" Width="72" TextAlignment="Center"
                                        ToolTip="Preview only until you press Apply" Typography.NumeralAlignment="Tabular"/>
                             <Slider x:Name="FlyoutFanSlider" Margin="-12,0,-5,0" Height="24" ToolTip="Preview fan target · Apply to confirm" Minimum="2000" Maximum="5000" TickFrequency="100" SmallChange="100" LargeChange="500" IsSnapToTickEnabled="True" AutomationProperties.Name="Preview fan RPM" ValueChanged="OnFlyoutFanSliderValueChanged"/>
-                        </DockPanel>
-                        <DockPanel Margin="0,7,0,0" ToolTip="Read-only status from the device. Power Tray does not set the charge limit or lid logo.">
-                            <TextBlock x:Name="LogoState" DockPanel.Dock="Right" Foreground="{DynamicResource Dim}"/>
-                            <Grid Width="98"><TextBlock Text="BATTERY CAP" Foreground="{DynamicResource Dim}"/></Grid>
-                            <TextBlock x:Name="CapState" Foreground="{DynamicResource Dim}" FontSize="10.5"/>
                         </DockPanel>
                     </StackPanel>
                     <DockPanel x:Name="OemUnlockRow" Visibility="Collapsed">

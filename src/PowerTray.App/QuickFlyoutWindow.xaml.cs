@@ -337,8 +337,8 @@ public partial class QuickFlyoutWindow : Window
             if (view.ShowRecoveryBanner)
             {
                 RecoveryBanner.Visibility = Visibility.Visible;
-                RecoveryBannerText.Text = view.RecoveryBannerText;
-                BtnRecoveryAction.Content = view.RecoveryBannerActionText;
+                RecoveryBannerText.Text = view.RecoveryBannerText.ToUpperInvariant();
+                BtnRecoveryAction.Content = view.RecoveryBannerActionText.ToUpperInvariant();
                 BtnRecoveryAction.Tag = view.RecoveryBannerIsFanRetry ? "fan" : "restore";
             }
             else
@@ -504,9 +504,9 @@ public partial class QuickFlyoutWindow : Window
             // 4. Always-visible Mode Selector
             EffectiveProfileText.Text = level1
                 ? $"{view.EffectiveProfileLabel} • {view.PolicyModeLabel}".ToUpperInvariant()
-                : "Monitoring only";
+                : "MONITORING ONLY";
             PolicyReasonText.Text = !level1
-                ? $"Suggested: {view.EffectiveProfileLabel} (no changes applied)"
+                ? $"SUGGESTED: {view.EffectiveProfileLabel.ToUpperInvariant()} (NO CHANGES APPLIED)"
                 : decision.TargetVerified && cfg.PowerStrategy == PowerControlStrategy.DuplicatedScheme
                     && decision.DrainConstraintStep == 0 && decision.SupplyWarning == null
                     ? decision.TargetProfile switch
@@ -575,13 +575,13 @@ public partial class QuickFlyoutWindow : Window
 
             if (fsBadge.NeedsRecoveryAction)
             {
-                FlyoutWatchdogBadgeText.Text = fsBadge.BadgeText;
+                FlyoutWatchdogBadgeText.Text = fsBadge.BadgeText.ToUpperInvariant();
                 FlyoutWatchdogBadgeText.Foreground = red;
 
             }
             else if (fsBadge.State is FanControlState.ManualConfirmed or FanControlState.Applying)
             {
-                FlyoutWatchdogBadgeText.Text = fsBadge.CurveActive ? fsBadge.BadgeText : "Watchdog active (≥82°C CPU / ≥78°C GPU)";
+                FlyoutWatchdogBadgeText.Text = fsBadge.CurveActive ? fsBadge.BadgeText.ToUpperInvariant() : "WATCHDOG ACTIVE (≥82°C CPU / ≥78°C GPU)";
                 FlyoutWatchdogBadgeText.Foreground = green;
 
             }
@@ -602,10 +602,6 @@ public partial class QuickFlyoutWindow : Window
             if (verified029F && oemOptIn)
             {
                 FanControlStatus fs = fsBadge;
-                CapState.Text = th.EcBatteryChargeLimitPercent is { IsAvailable: true, Value: > 0 and <= 100 } cap
-                    ? $"{cap.Value}%  ·  READ ONLY" : "—  ·  READ ONLY";
-                LogoState.Text = th.EcLidLogoOn is { IsAvailable: true } logo
-                    ? (logo.Value ? "LOGO  ON" : "LOGO  OFF") : "LOGO  —";
                 bool manualAllowed = level1 && !fs.BlocksManualRequests;
                 BtnFanAuto.IsEnabled = true;
                 BtnFanQuiet.IsEnabled = manualAllowed;
@@ -701,17 +697,29 @@ public partial class QuickFlyoutWindow : Window
     private static readonly Brush RedTint = new SolidColorBrush(System.Windows.Media.Color.FromRgb(40,10,9));
     private static readonly Brush GreenTint = new SolidColorBrush(System.Windows.Media.Color.FromRgb(5,30,16));
     private static readonly Brush AmberTint = new SolidColorBrush(System.Windows.Media.Color.FromRgb(38,22,11));
+
+    static QuickFlyoutWindow()
+    {
+        if (Check.CanFreeze) Check.Freeze();
+        if (Caution.CanFreeze) Caution.Freeze();
+        if (Info.CanFreeze) Info.Freeze();
+        if (Reverse.CanFreeze) Reverse.Freeze();
+        if (RedTint.CanFreeze) RedTint.Freeze();
+        if (GreenTint.CanFreeze) GreenTint.Freeze();
+        if (AmberTint.CanFreeze) AmberTint.Freeze();
+    }
+
     private Brush Tone(string key) => (Brush)FindResource(key);
 
     private void ApplyContrast()
     {
-        foreach (string key in new[] { "Panel","Ink","Dim","Line","Edge","Signal","Gold","Amber","Alarm","Hot","Hover" })
+        foreach (string key in new[] { "Panel","Ink","Dim","Line","Edge","Signal","Gold","Amber","Alarm","Hot","HotInk","Hover" })
         {
             Resources.Remove(key);
             if (SystemParameters.HighContrast)
                 Resources[key] = key switch
                 {
-                    "Panel" or "Hover" or "Hot" => System.Windows.SystemColors.WindowBrush,
+                    "Panel" or "Hover" or "HotInk" => System.Windows.SystemColors.WindowBrush,
                     _ => System.Windows.SystemColors.WindowTextBrush
                 };
         }

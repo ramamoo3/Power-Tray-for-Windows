@@ -27,6 +27,12 @@ public sealed class InstrumentChart : FrameworkElement
     private static readonly Pen GridPen = new(Ink(60,64,65),.6) { DashStyle = new DashStyle(new double[]{2,2},0) };
     private static readonly Pen CenterPen = new(Ink(108,112,113),.7);
 
+    static InstrumentChart()
+    {
+        if (GridPen.CanFreeze) GridPen.Freeze();
+        if (CenterPen.CanFreeze) CenterPen.Freeze();
+    }
+
     private static SolidColorBrush Ink(byte r, byte g, byte b, byte alpha = 255)
     {
         var brush = new SolidColorBrush(Color.FromArgb(alpha,r,g,b));
@@ -137,7 +143,7 @@ public sealed class InstrumentChart : FrameworkElement
         {
             Label($"+{scale} W",1,3);
             Label($"−{scale} W",1,h-14);
-            Label("S-FOIL PWR",w-1,3,true);
+            Label("NET FLOW",w-1,3,true);
             Label("120 s",w-1,h-14,true);
             for(int i=0;i<9;i++) dc.DrawLine(CenterPen,new Point(0,zero+(i-4)*7),new Point(5,zero+(i-4)*7));
         }

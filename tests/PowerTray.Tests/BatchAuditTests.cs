@@ -1,0 +1,507 @@
+using PowerTray.Core;
+using PowerTray.Governor;
+using PowerTray.Platform;
+using PowerTray.Safety;
+
+namespace PowerTray.Tests;
+
+internal static partial class Program
+{
+    private static void RegisterBatch1Tests()
+    {
+        Run("[Audit Batch 1] Legacy non-cooling OEM journal records clear cleanly on cooling-only backend while enforcing fan Auto", TestBatch1LegacyNonCoolingRestoreReconciles);
+        Run("[Audit Batch 1] Verbatim v1.2.3 JSON upgrade migration retires legacy records with Synapse advisory without trapping CrashGuard", TestBatch1VerbatimV123JsonUpgradeMigration);
+        Run("[Audit Batch 1] AdaptiveGovernor records UsbPdLimited connection so 30s dwell applies after initial switch", TestBatch1UsbPdLimitedRespectsDwell);
+        Run("[Audit Batch 1] AdaptiveGovernor detects USB-C PD low-input latch vs legitimate heavy load & low drain", TestBatch1UsbPdLowInputLatchDetection);
+        Run("[Audit Batch 1] Non-hybrid CPUs without PERFEPP1 apply, backup, roll back, and restore cleanly", TestBatch1NonHybridWithoutEppClass1);
+        Run("[Audit Batch 1] Bounded HID locks, fan rollback lock hardening, 90s battery trend & SUPPLY_WARN forensics", TestBatch1LockAndForensicInvariants);
+    }
+
+    private static void RegisterBatch2Tests()
+    {
+        Run("[Audit Batch 2] ProcessAnalytics XAML resources, resizable columns, debounce, pending-sample race & P/Invoke SetLastError", TestBatch2ProcessAnalyticsInvariants);
+    }
+
+    private static void RegisterBatch3Tests()
+    {
+        Run("[Audit Batch 3] Flyout a11y, High Contrast Performance, original branding, G3Border circles, frozen resources & toolchain hygiene", TestBatch3FlyoutCdoAndToolchainInvariants);
+    }
+
+    private static void TestBatch3FlyoutCdoAndToolchainInvariants()
+    {
+        string root = FindRepoRoot();
+        string appDir = Path.Combine(root, "src", "PowerTray.App");
+        string flyoutXaml = File.ReadAllText(Path.Combine(appDir, "QuickFlyoutWindow.xaml"));
+        string flyoutCs = File.ReadAllText(Path.Combine(appDir, "QuickFlyoutWindow.xaml.cs"));
+        string flyoutTheme = File.ReadAllText(Path.Combine(appDir, "FlyoutTheme.xaml"));
+        string chartCs = File.ReadAllText(Path.Combine(appDir, "InstrumentChart.cs"));
+        string g3Cs = File.ReadAllText(Path.Combine(appDir, "G3Border.cs"));
+        string dashXaml = File.ReadAllText(Path.Combine(appDir, "DashboardWindow.xaml"));
+        string buildProps = File.ReadAllText(Path.Combine(root, "Directory.Build.props"));
+        string ciYml = File.ReadAllText(Path.Combine(root, ".github", "workflows", "ci.yml"));
+        string relYml = File.ReadAllText(Path.Combine(root, ".github", "workflows", "release.yml"));
+
+        Assert(!flyoutXaml.Contains("CapState", StringComparison.Ordinal) &&
+               !flyoutXaml.Contains("LogoState", StringComparison.Ordinal) &&
+               !flyoutXaml.Contains("SYS-1138", StringComparison.Ordinal) &&
+               !flyoutXaml.Contains("#EDFAFC", StringComparison.Ordinal) &&
+               flyoutXaml.Contains("VerticalScrollBarVisibility=\"Hidden\"", StringComparison.Ordinal) &&
+               flyoutXaml.Contains("x:Name=\"AdaptiveToggle\"", StringComparison.Ordinal) &&
+               flyoutXaml.Contains("AutomationProperties.Name=\"Adaptive automatic profile switching\"", StringComparison.Ordinal) &&
+               flyoutXaml.Contains("AutomationProperties.Name=\"Auto-switch display refresh rate\"", StringComparison.Ordinal),
+            "QuickFlyoutWindow.xaml must remove dead placeholders & external IP, hide scrollbar, and expose toggle automation names.");
+
+        Assert(flyoutTheme.Contains("x:Key=\"HotInk\"", StringComparison.Ordinal) &&
+               flyoutTheme.Contains("Value=\"{DynamicResource HotInk}\"", StringComparison.Ordinal) &&
+               flyoutTheme.Contains("TargetName=\"SliderFocus\"", StringComparison.Ordinal) &&
+               flyoutTheme.Contains("TargetName=\"ComboFocus\"", StringComparison.Ordinal),
+            "FlyoutTheme.xaml must define HotInk for High Contrast Performance and gold focus rings for Slider and ComboBox.");
+
+        Assert(flyoutCs.Contains("\"HotInk\"", StringComparison.Ordinal) &&
+               flyoutCs.Contains("RedTint.Freeze()", StringComparison.Ordinal),
+            "QuickFlyoutWindow.xaml.cs must map HotInk in High Contrast and freeze static WPF resources.");
+
+        Assert(!chartCs.Contains("S-FOIL", StringComparison.OrdinalIgnoreCase) &&
+               chartCs.Contains("NET FLOW", StringComparison.Ordinal) &&
+               chartCs.Contains("GridPen.Freeze()", StringComparison.Ordinal),
+            "InstrumentChart.cs must use original NET FLOW caption and freeze static pens.");
+
+        Assert(g3Cs.Contains("isCircularOrCapsule", StringComparison.Ordinal) &&
+               g3Cs.Contains("_pen.Freeze()", StringComparison.Ordinal),
+            "G3Border.cs must preserve circular icon buttons and freeze cached pens.");
+
+        Assert(!dashXaml.Contains("BatCareCard", StringComparison.Ordinal) &&
+               !dashXaml.Contains("SetOemLightingPanel", StringComparison.Ordinal),
+            "DashboardWindow.xaml must remove dead collapsed BatCareCard and SetOemLightingPanel blocks.");
+
+        Assert(File.Exists(Path.Combine(root, "global.json")) &&
+               !buildProps.Contains("net6.0", StringComparison.Ordinal) &&
+               buildProps.Contains("<AnalysisLevel>latest</AnalysisLevel>", StringComparison.Ordinal) &&
+               ciYml.Contains("--roll-forward disable --force", StringComparison.Ordinal) &&
+               relYml.Contains("--roll-forward disable --force", StringComparison.Ordinal),
+            "Toolchain must pin global.json, drop EOL net6.0 fallback, enable AnalysisLevel=latest, and pass --force in CI/Release workflows.");
+    }
+
+    private static void TestBatch2ProcessAnalyticsInvariants()
+    {
+        string root = FindRepoRoot();
+        string appDir = Path.Combine(root, "src", "PowerTray.App");
+        string readerCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Windows", "ProcessActivityReader.cs"));
+        string xaml = File.ReadAllText(Path.Combine(appDir, "ProcessAnalytics.xaml"));
+        string cs = File.ReadAllText(Path.Combine(appDir, "ProcessAnalytics.xaml.cs"));
+        string appXaml = File.ReadAllText(Path.Combine(appDir, "App.xaml"));
+
+        Assert(readerCs.Contains("[DllImport(\"kernel32.dll\", SetLastError = true)]\r\n    private static extern SafeProcessHandle OpenProcess", StringComparison.Ordinal) ||
+               readerCs.Contains("[DllImport(\"kernel32.dll\", SetLastError = true)]\n    private static extern SafeProcessHandle OpenProcess", StringComparison.Ordinal),
+            "ProcessActivityReader P/Invokes must set SetLastError = true.");
+        Assert(xaml.Contains("CanUserResizeColumns=\"True\"", StringComparison.Ordinal) &&
+               xaml.Contains("x:Name=\"ColumnsButton\"", StringComparison.Ordinal) &&
+               xaml.Contains("x:Name=\"ClearQueryButton\"", StringComparison.Ordinal),
+            "ProcessAnalytics.xaml must allow column resizing and expose column toggle + filter clear button.");
+        Assert(cs.Contains("_samplePending", StringComparison.Ordinal) &&
+               cs.Contains("_filterDebounce", StringComparison.Ordinal) &&
+               cs.Contains("ProcessActivity.SummarizeAll", StringComparison.Ordinal) &&
+               cs.Contains("catch (Exception ex)", StringComparison.Ordinal),
+            "ProcessAnalytics.xaml.cs must guard Pause->Resume races, debounce filtering, precompute frame totals, and catch unexpected Sample exceptions.");
+
+        var definedKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string src in new[] { appXaml, xaml })
+        {
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(src, @"x:Key=""([^""]+)"""))
+            {
+                definedKeys.Add(m.Groups[1].Value);
+            }
+        }
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(xaml, @"\{StaticResource\s+([^}\s,]+)"))
+        {
+            Assert(definedKeys.Contains(m.Groups[1].Value), $"ProcessAnalytics.xaml references undefined StaticResource '{m.Groups[1].Value}'.");
+        }
+    }
+
+    private static void TestBatch1LegacyNonCoolingRestoreReconciles()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var sys = new MockSystemInfoReader();
+            var oem = new MockRazerOemControlBackend
+            {
+                SupportsNonCoolingOemControls = false,
+                CurrentFanMode = "Manual",
+                Zone2FanModeOverride = "Manual",
+            };
+            var exec = new SafeExecutor(new SafeCore(), journal, new MockPowerBackend(), new MockDisplayBackend(), new MockGpuPreferenceStore(), sys, oem);
+            var ctx = ValidLevel1Ctx() with { AllowAuditedOemHidControls = true, VerifiedRazerBlade16Hid = true };
+
+            // Cooling-only backend must reject new non-cooling writes before touching journal.
+            Assert(!exec.SetOemBatteryChargeLimit(80, ctx).Succeeded && oem.WriteCount == 0, "Cooling-only backend must reject Battery Care write.");
+            Assert(!exec.SetOemKeyboardBrightness(50, ctx).Succeeded && oem.WriteCount == 0, "Cooling-only backend must reject keyboard write.");
+            Assert(!exec.SetOemLidLogoPower(false, ctx).Succeeded && oem.WriteCount == 0, "Cooling-only backend must reject lid logo write.");
+            Assert(!journal.ReadDetailed().Data.HasAnyUnresolvedObligation, "Rejected legacy writes must leave journal clean.");
+
+            // Simulate upgrading from v1.3.x with recorded Battery Care + lighting + manual fan in journal.
+            var legacy = new RecoveryJournalData
+            {
+                HardwareFingerprint = sys.ReadFingerprint(),
+                DeviceIdentityKey = RecoveryJournalData.ComputeDeviceIdentityKey(sys.ReadFingerprint()),
+                PowerTrayModifiedBatteryLimit = true,
+                PendingBatteryLimit = true,
+                OriginalBatteryChargeLimitPercent = 100,
+                PowerTrayModifiedKeyboardBrightness = true,
+                OriginalKeyboardBrightnessPercent = 80,
+                PowerTrayModifiedLidLogo = true,
+                OriginalLidLogoOn = true,
+                PowerTrayModifiedOemFanManual = true,
+                PendingOemFanManual = true,
+                OriginalOemPerfMode = "Balanced",
+            };
+            Assert(journal.TrySave(legacy, out _), "Seed legacy journal failed.");
+
+            RestoreSummary summary = exec.RestoreAllDetailed();
+            Assert(summary.IsComplete && summary.PendingCount == 0, $"Legacy cooling-only restore must complete (pending={summary.PendingCount}).");
+            Assert(oem.CurrentFanMode == "Auto" && oem.WriteCount == 1, "Fan Auto must still be actively restored.");
+            Assert(!journal.ReadDetailed().Data.HasAnyUnresolvedObligation, "All legacy obligations must be cleared.");
+            Assert(summary.Resources.Any(r => r.ResourceId == "RestoreBatteryCare" && r.Outcome == RestoreResourceOutcome.AlreadyVerified && r.Message.Contains("Razer Synapse", StringComparison.Ordinal)),
+                "Battery Care reconciliation must advise checking Razer Synapse.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    /// <summary>
+    /// Stand-in backend mirroring Win32ThermalFanReader.OemControls.cs on v1.4+:
+    /// cooling-only, returning false for every legacy battery-limit and lighting call.
+    /// </summary>
+    private sealed class CoolingOnlyUpgradeBackend : IRazerOemControlBackend
+    {
+        public bool IsVerifiedBlade16Available => true;
+        public bool SupportsNonCoolingOemControls => false;
+        public bool TrySetFanAuto(RazerSafePerfPreset perfPreset, out string error) { error = string.Empty; return true; }
+        public bool TrySetFanManualRpm(int rpm, out string error) { error = string.Empty; return true; }
+        public bool TrySetBatteryChargeLimit(int percent, out string error) { error = "Not supported."; return false; }
+        public bool TrySetKeyboardBrightness(int percent, out string error) { error = "Not supported."; return false; }
+        public bool TrySetLidLogoPower(bool enabled, out string error) { error = "Not supported."; return false; }
+        public bool TryReadBatteryChargeLimit(out int percent) { percent = 0; return false; }
+        public bool TryReadKeyboardBrightness(out int percent) { percent = 0; return false; }
+        public bool TryReadLidLogoPower(out bool enabled) { enabled = false; return false; }
+        public bool TryReadPerfAndFanMode(out string? perfMode, out string? fanMode) { perfMode = "Balanced"; fanMode = "Auto"; return true; }
+        public bool TryReadDualZonePerfAndFanMode(out RazerDualZoneFanModeState? state)
+        {
+            state = new RazerDualZoneFanModeState("Balanced", "Auto", "Balanced", "Auto");
+            return true;
+        }
+        public bool TryConfirmBothZonesFanAuto() => true;
+    }
+
+    private static void TestBatch1VerbatimV123JsonUpgradeMigration()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var sys = new MockSystemInfoReader();
+            HardwareFingerprint fp = sys.ReadFingerprint();
+            string deviceKey = RecoveryJournalData.ComputeDeviceIdentityKey(fp);
+            var power = new MockPowerBackend();
+            Guid origGuid = power.ReadActiveSchemeSettings()!.SchemeGuid;
+
+            // Path A: Verbatim v1.2.3 journal JSON containing ONLY legacy non-cooling records (no newer v1.4+ fields).
+            string v123LegacyOnlyJson = $$"""
+            {
+              "schemaVersion": 2,
+              "generation": 4,
+              "operationId": "v123-battery-care-op",
+              "deviceIdentityKey": "{{deviceKey}}",
+              "completedClean": false,
+              "updatedAtUtc": "2026-12-20T18:00:00+00:00",
+              "originalGpuPreferenceRawValues": {},
+              "hasPendingTransaction": false,
+              "powerTrayModifiedScheme": false,
+              "powerTrayModifiedOverlay": false,
+              "powerTrayModifiedRefreshRate": false,
+              "powerTrayModifiedOemFan": false,
+              "powerTrayModifiedBatteryLimit": true,
+              "originalBatteryChargeLimitPercent": 100,
+              "powerTrayModifiedKeyboardBrightness": true,
+              "originalKeyboardBrightnessPercent": 75,
+              "powerTrayModifiedLidLogo": true,
+              "originalLidLogoOn": true,
+              "pendingScheme": false,
+              "pendingOverlay": false,
+              "pendingRefreshRate": false,
+              "pendingGpuPreferences": false,
+              "powerTrayModifiedOemFanManual": false,
+              "pendingOemFanManual": false,
+              "pendingOemPerfPreset": false,
+              "pendingBatteryLimit": false,
+              "pendingKeyboardBrightness": false,
+              "pendingLidLogo": false,
+              "hasLegacyAmbiguousPending": false,
+              "retainedOnCleanExit": true
+            }
+            """;
+
+            string pathA = Path.Combine(dir, "journal-a.json");
+            File.WriteAllText(pathA, v123LegacyOnlyJson);
+            var journalA = new RecoveryJournal(pathA);
+            var oem = new CoolingOnlyUpgradeBackend();
+            var execA = new SafeExecutor(new SafeCore(), journalA, power, new MockDisplayBackend(), new MockGpuPreferenceStore(), sys, oem);
+
+            Assert(execA.TryRetireLegacyNonCoolingRecords(out string? advisoryA) && advisoryA is not null,
+                "Startup migration must retire verbatim v1.2.3 non-cooling records.");
+            Assert(advisoryA!.Contains("100%", StringComparison.Ordinal) &&
+                   advisoryA.Contains("75%", StringComparison.Ordinal) &&
+                   advisoryA.Contains("On", StringComparison.Ordinal) &&
+                   advisoryA.Contains("Razer Synapse", StringComparison.Ordinal),
+                $"Startup migration advisory must surface original values and Synapse hint, got: {advisoryA}");
+            JournalReadResult afterA = journalA.ReadDetailed();
+            Assert(afterA.IsReadable && !afterA.Data.HasAnyUnresolvedObligation,
+                "Journal with only legacy v1.2.3 non-cooling records must be completely clean after migration.");
+            Assert(!execA.TryRetireLegacyNonCoolingRecords(out _), "Second migration call must be a no-op.");
+
+            // Path B: Verbatim v1.2.3 journal JSON with legacy Battery Care PLUS active Windows scheme change.
+            string v123MixedJson = $$"""
+            {
+              "schemaVersion": 2,
+              "generation": 7,
+              "operationId": "v123-mixed-op",
+              "deviceIdentityKey": "{{deviceKey}}",
+              "completedClean": false,
+              "updatedAtUtc": "2026-12-20T19:00:00+00:00",
+              "originalActiveSchemeGuid": "{{origGuid}}",
+              "originalActiveSchemeName": "Balanced",
+              "originalGpuPreferenceRawValues": {},
+              "hasPendingTransaction": false,
+              "powerTrayModifiedScheme": true,
+              "powerTrayModifiedBatteryLimit": true,
+              "originalBatteryChargeLimitPercent": 100,
+              "retainedOnCleanExit": true
+            }
+            """;
+
+            string pathB = Path.Combine(dir, "journal-b.json");
+            File.WriteAllText(pathB, v123MixedJson);
+            var journalB = new RecoveryJournal(pathB);
+            var execB = new SafeExecutor(new SafeCore(), journalB, power, new MockDisplayBackend(), new MockGpuPreferenceStore(), sys, oem);
+
+            Assert(execB.TryRetireLegacyNonCoolingRecords(out string? advisoryB) && advisoryB is not null &&
+                   advisoryB.Contains("100%", StringComparison.Ordinal),
+                "Mixed v1.2.3 migration must retire Battery Care and report 100% baseline.");
+            JournalReadResult afterB = journalB.ReadDetailed();
+            Assert(afterB.IsReadable && afterB.Data.PowerTrayModifiedScheme && !afterB.Data.PowerTrayModifiedBatteryLimit,
+                "Mixed migration must preserve active Windows power scheme obligation.");
+            RestoreSummary restoreB = execB.RestoreAllDetailed();
+            Assert(restoreB.IsComplete && restoreB.PendingCount == 0,
+                $"Restore after mixed migration must complete cleanly (pending={restoreB.PendingCount}).");
+
+            // Path C: Direct RestoreAllDetailed() on verbatim v1.2.3 JSON (e.g. CLI restore / uninstall) without startup migration first.
+            string pathC = Path.Combine(dir, "journal-c.json");
+            File.WriteAllText(pathC, v123LegacyOnlyJson);
+            var execC = new SafeExecutor(new SafeCore(), new RecoveryJournal(pathC), power, new MockDisplayBackend(), new MockGpuPreferenceStore(), sys, oem);
+            RestoreSummary restoreC = execC.RestoreAllDetailed();
+            Assert(restoreC.IsComplete && restoreC.PendingCount == 0 &&
+                   restoreC.Resources.All(r => r.IsResolved) &&
+                   restoreC.Resources.Any(r => r.ResourceId == "RestoreBatteryCare" && r.Message.Contains("100%", StringComparison.Ordinal) && r.Message.Contains("Razer Synapse", StringComparison.Ordinal)),
+                $"Direct RestoreAllDetailed on verbatim v1.2.3 JSON must complete cleanly without CrashGuard trap (pending={restoreC.PendingCount}).");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestBatch1UsbPdLimitedRespectsDwell()
+    {
+        var gov = new AdaptiveGovernor();
+        var cfg = new AppConfig
+        {
+            AccessLevel = AccessLevel.Level1WindowsSafe,
+            AdaptiveEnabled = true,
+            LimitedExternalProfile = ProfileId.Portable,
+            MinimumProfileDwellSeconds = 30,
+        };
+
+        DateTimeOffset t0 = new(2026, 12, 26, 10, 0, 0, TimeSpan.Zero);
+        gov.MarkApplied(ProfileId.Balanced, 0, t0, cfg.PowerStrategy);
+
+        // First UsbPdLimited tick (+5s) -> sourceTransition bypasses 30s dwell immediately!
+        TelemetrySnapshot s1 = Supply(5, 100, 0, 1) with { CapturedAtUtc = t0.AddSeconds(5) };
+        s1 = s1 with
+        {
+            Battery = s1.Battery with
+            {
+                IsOnAcPower = s1.Battery.IsOnAcPower with { TimestampUtc = t0.AddSeconds(5) },
+                SignedRateMw = s1.Battery.SignedRateMw with { TimestampUtc = t0.AddSeconds(5) },
+            },
+            ThermalOverride = s1.Thermal with
+            {
+                EcChargerWatts = s1.Thermal.EcChargerWatts with { TimestampUtc = t0.AddSeconds(5) },
+            },
+        };
+        GovernorDecision d1 = gov.Evaluate(s1, cfg, fingerprintValid: true, hasConflict: false);
+        Assert(d1.TargetProfile == ProfileId.Portable && d1.ShouldApply, "First UsbPdLimited tick must bypass dwell via sourceTransition.");
+        gov.MarkApplied(ProfileId.Portable, 0, t0.AddSeconds(5), cfg.PowerStrategy);
+
+        // 10s later (same connection gen=1, same UsbPdLimited): user changes LimitedExternalProfile to Balanced -> MUST wait for 30s dwell!
+        cfg.LimitedExternalProfile = ProfileId.Balanced;
+        TelemetrySnapshot s2 = s1 with
+        {
+            CapturedAtUtc = t0.AddSeconds(15),
+            Battery = s1.Battery with
+            {
+                IsOnAcPower = s1.Battery.IsOnAcPower with { TimestampUtc = t0.AddSeconds(15) },
+                SignedRateMw = s1.Battery.SignedRateMw with { TimestampUtc = t0.AddSeconds(15) },
+            },
+            ThermalOverride = s1.Thermal with
+            {
+                EcChargerWatts = s1.Thermal.EcChargerWatts with { TimestampUtc = t0.AddSeconds(15) },
+            },
+        };
+        GovernorDecision d2 = gov.Evaluate(s2, cfg, fingerprintValid: true, hasConflict: false);
+        Assert(d2.TargetProfile == ProfileId.Balanced && !d2.ShouldApply,
+            "Subsequent UsbPdLimited tick within 30s dwell must NOT bypass dwell as a fake sourceTransition.");
+
+        // After 30s dwell (+36s) -> now applies cleanly!
+        TelemetrySnapshot s3 = s1 with
+        {
+            CapturedAtUtc = t0.AddSeconds(36),
+            Battery = s1.Battery with
+            {
+                IsOnAcPower = s1.Battery.IsOnAcPower with { TimestampUtc = t0.AddSeconds(36) },
+                SignedRateMw = s1.Battery.SignedRateMw with { TimestampUtc = t0.AddSeconds(36) },
+            },
+            ThermalOverride = s1.Thermal with
+            {
+                EcChargerWatts = s1.Thermal.EcChargerWatts with { TimestampUtc = t0.AddSeconds(36) },
+            },
+        };
+        GovernorDecision d3 = gov.Evaluate(s3, cfg, fingerprintValid: true, hasConflict: false);
+        Assert(d3.TargetProfile == ProfileId.Balanced && d3.ShouldApply,
+            "After 30s dwell expires on UsbPdLimited, policy change should apply.");
+    }
+
+    private static void TestBatch1UsbPdLowInputLatchDetection()
+    {
+        var cfg = new AppConfig
+        {
+            AccessLevel = AccessLevel.Level1WindowsSafe,
+            AdaptiveEnabled = true,
+            PowerStrategy = PowerControlStrategy.DuplicatedScheme,
+            DrainAverageWindowSeconds = 30,
+        };
+
+        GovernorDecision RunScenario(int rateMw, double cpuW, GpuAdapterInfo dgpu)
+        {
+            var g = new AdaptiveGovernor();
+            GovernorDecision d = null!;
+            for (int i = 0; i <= 18; i++)
+            {
+                TelemetrySnapshot baseSnap = Supply(i * 5, 100, rateMw);
+                TelemetrySnapshot snap = baseSnap with
+                {
+                    Gpus = new[] { dgpu },
+                    CpuPowerOverride = new CpuPowerSnapshot(
+                        Measurement<double>.Ok(cpuW, "RAPL", MeasurementQuality.Measured, "W", baseSnap.CapturedAtUtc),
+                        Measurement<double>.Unavailable("RAPL", "W"),
+                        Measurement<double>.Unavailable("RAPL", "W")),
+                };
+                d = g.Evaluate(snap, cfg, fingerprintValid: true, hasConflict: false);
+                if (d.ShouldApply) g.MarkApplied(d.TargetProfile, d.DrainConstraintStep, d.TimestampUtc, cfg.PowerStrategy);
+            }
+            return d;
+        }
+
+        var dgpuSleep = new GpuAdapterInfo("RTX 4080", "1", "NVIDIA", "PCI\\1", true, false, GpuPowerState.SleepingD3, false, Array.Empty<string>());
+        var dgpuAwakeLow = dgpuSleep with { PowerState = GpuPowerState.AwakeD0Idle, PowerWatts = 5.0 };
+        var dgpuHeavy = dgpuSleep with { PowerState = GpuPowerState.AwakeD0Active, PowerWatts = 40.0, UtilizationPercent = 70.0 };
+
+        // Case A: 34 W drain with 18 W CPU + sleeping dGPU -> PD low-input latch!
+        GovernorDecision latchSleep = RunScenario(-34000, 18.0, dgpuSleep);
+        Assert(latchSleep.SupplyWarning is not null &&
+               latchSleep.SupplyWarning.Contains("USB-C PD low-input latch", StringComparison.OrdinalIgnoreCase) &&
+               latchSleep.SupplyWarning.Contains("18.0 W", StringComparison.Ordinal) &&
+               latchSleep.SupplyWarning.Contains("restart Windows", StringComparison.OrdinalIgnoreCase),
+            $"Expected PD latch diagnosis (asleep dGPU), got: {latchSleep.SupplyWarning}");
+
+        // Case B: 34 W drain with 18 W CPU + 5 W awake dGPU (23 W <= 30 W) -> PD latch + awake dGPU hint!
+        GovernorDecision latchAwake = RunScenario(-34000, 18.0, dgpuAwakeLow);
+        Assert(latchAwake.SupplyWarning is not null &&
+               latchAwake.SupplyWarning.Contains("USB-C PD low-input latch", StringComparison.OrdinalIgnoreCase) &&
+               latchAwake.SupplyWarning.Contains("23.0 W", StringComparison.Ordinal) &&
+               latchAwake.SupplyWarning.Contains("dGPU awake", StringComparison.OrdinalIgnoreCase),
+            $"Expected PD latch diagnosis (awake dGPU), got: {latchAwake.SupplyWarning}");
+
+        // Case C: 34 W drain with 25 W CPU + 40 W dGPU (65 W > 30 W) -> legitimate heavy load, NOT a latch!
+        GovernorDecision heavyLoad = RunScenario(-34000, 25.0, dgpuHeavy);
+        Assert(heavyLoad.SupplyWarning is not null &&
+               !heavyLoad.SupplyWarning.Contains("low-input latch", StringComparison.OrdinalIgnoreCase) &&
+               heavyLoad.SupplyWarning.Contains("Discrete GPU is awake", StringComparison.OrdinalIgnoreCase),
+            $"Heavy 65 W load must not be mislabeled as PD latch: {heavyLoad.SupplyWarning}");
+
+        // Case D: 12 W drain (< 20 W) with 15 W CPU -> ordinary supply warning, NOT a latch!
+        GovernorDecision lightDrain = RunScenario(-12000, 15.0, dgpuSleep);
+        Assert(lightDrain.SupplyWarning is not null &&
+               !lightDrain.SupplyWarning.Contains("low-input latch", StringComparison.OrdinalIgnoreCase),
+            $"12 W drain must not trigger PD latch diagnosis: {lightDrain.SupplyWarning}");
+    }
+
+    private static void TestBatch1NonHybridWithoutEppClass1()
+    {
+        string dir = NewTempDir();
+        try
+        {
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var power = new MockPowerBackend { OmitEppClass1 = true };
+            var exec = new SafeExecutor(new SafeCore(), journal, power, new MockDisplayBackend(), new MockGpuPreferenceStore(), new MockSystemInfoReader());
+
+            // Non-hybrid system with both AcEppClass1 & DcEppClass1 null -> must apply, verify, roll back, and restore cleanly!
+            OperationResult applyOk = exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Portable), PowerControlStrategy.DuplicatedScheme, ValidLevel1Ctx(), alsoApplyPreferredRefreshRate: false);
+            Assert(applyOk.Succeeded && applyOk.WasVerifiedByReadBack, $"Non-hybrid Portable apply failed: {applyOk.Message}");
+
+            var before = power.ReadActiveSchemeSettings();
+            var backup = ManagedPlanBackup.Capture(before);
+            Assert(backup is not null && backup.Ac.Epp1 is null && backup.Dc.Epp1 is null && backup.Ac.Valid && backup.Dc.Valid,
+                "ManagedPlanBackup must capture non-hybrid null Epp1 cleanly.");
+
+            // Half-missing EppClass1 (AC present, DC null) must still be rejected by Capture!
+            var halfSnapshot = before! with { AcEppClass1 = new WindowsPercent(50), DcEppClass1 = null };
+            Assert(ManagedPlanBackup.Capture(halfSnapshot) is null, "Half-missing EppClass1 must be rejected by ManagedPlanBackup.Capture.");
+
+            // Interrupted update on non-hybrid system rolls back cleanly.
+            power.PartialPolicyFailures = 1;
+            OperationResult failRes = exec.ApplyProfile(ProfileCatalog.Get(ProfileId.Eco), PowerControlStrategy.DuplicatedScheme, ValidLevel1Ctx(), alsoApplyPreferredRefreshRate: false);
+            Assert(!failRes.Succeeded && failRes.RolledBack && power.ReadActiveSchemeSettings() == before,
+                "Non-hybrid rollback must restore previous values cleanly.");
+
+            RestoreSummary restored = exec.RestoreAllDetailed();
+            Assert(restored.IsComplete, "Non-hybrid restore must complete.");
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestBatch1LockAndForensicInvariants()
+    {
+        string root = FindRepoRoot();
+        string oemCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Safety", "SafeExecutor.OemControls.cs"));
+        string tfCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Windows", "Win32ThermalFanReader.cs"));
+        string tfOemCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Windows", "Win32ThermalFanReader.OemControls.cs"));
+        string batCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Windows", "Win32BatteryReader.cs"));
+        string ctrlCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.App", "AppController.cs"));
+        string pwrCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Windows", "Win32PowerBackend.cs"));
+
+        Assert(System.Text.RegularExpressions.Regex.Matches(oemCs, @"lock\s*\(_fanDispatchLock\)").Count >= 3,
+            "SafeExecutor.OemControls must serialize manual writes AND both failure-rollback Auto writes under _fanDispatchLock.");
+        Assert(tfCs.Contains("Monitor.TryEnter(_lock, TimeSpan.FromMilliseconds(400))", StringComparison.Ordinal) &&
+               !tfCs.Contains("ReadThermalAndFans(bool allowEcHid, bool requireFresh)\r\n    {\r\n        lock (_lock)", StringComparison.Ordinal) &&
+               !tfCs.Contains("ReadThermalAndFans(bool allowEcHid, bool requireFresh)\n    {\n        lock (_lock)", StringComparison.Ordinal),
+            "Win32ThermalFanReader read paths must use bounded Monitor.TryEnter.");
+        Assert(tfOemCs.Contains("public bool SupportsNonCoolingOemControls => false;", StringComparison.Ordinal) &&
+               !tfOemCs.Contains("lock (_lock)", StringComparison.Ordinal),
+            "Win32ThermalFanReader.OemControls must declare SupportsNonCoolingOemControls=false and use bounded Monitor.TryEnter.");
+        Assert(batCs.Contains("TimeSpan.FromSeconds(90)", StringComparison.Ordinal),
+            "Win32BatteryReader must retain 90-second rolling capacity history for coarse fuel gauges.");
+        Assert(ctrlCs.Contains("\"SUPPLY_WARN\"", StringComparison.Ordinal) &&
+               ctrlCs.Contains("ActivePowerSettings = _host.Power.ReadActiveSchemeSettings()", StringComparison.Ordinal),
+            "AppController must log SUPPLY_WARN forensics and refresh ActivePowerSettings after verified Adaptive apply.");
+        Assert(pwrCs.Contains("WriteOptionalAcDc(\"PERFEPP1\"", StringComparison.Ordinal) &&
+               pwrCs.Contains("ErrorFileNotFound", StringComparison.Ordinal) &&
+               pwrCs.Contains("ErrorNotFound", StringComparison.Ordinal),
+            "Win32PowerBackend must tolerate missing PERFEPP1 on non-hybrid CPUs only on explicit NotFound error codes.");
+    }
+}

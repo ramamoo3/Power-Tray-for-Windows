@@ -46,7 +46,7 @@
                 <StackPanel DockPanel.Dock="Bottom" Margin="2,12,2,0">
                     <Button x:Name="SidebarVersionButton"
                             Style="{StaticResource PbChipButton}"
-                            Content="v1.4.0"
+                            Content="v1.6.2"
                             HorizontalAlignment="Stretch"
                             Margin="0,0,0,6"
                             AutomationProperties.Name="Installed version — open Settings to check for updates"
@@ -65,6 +65,15 @@
                                 <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE9D9;" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbAccentTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </local:G3Border>
                             <TextBlock Text="Analytics" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </RadioButton>
+
+                    <RadioButton x:Name="NavProcesses" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="7" AutomationProperties.Name="Processes">
+                        <StackPanel Orientation="Horizontal">
+                            <local:G3Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbRamBrush}" Margin="0,0,9,0">
+                                <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE8FD;" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbSuccessBadgeFg}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </local:G3Border>
+                            <TextBlock Text="Processes" VerticalAlignment="Center"/>
                         </StackPanel>
                     </RadioButton>
 
@@ -137,7 +146,7 @@
         </Border>
 
         <!-- Fluid Main Content Area -->
-        <ScrollViewer Grid.Column="1" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled" Padding="28,24">
+        <ScrollViewer x:Name="DashboardPages" Grid.Column="1" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled" Padding="28,24">
             <StackPanel MaxWidth="920" HorizontalAlignment="Stretch">
                 <!-- PAGE 0: LIVE ANALYTICS -->
                 <StackPanel x:Name="PageOverview">
@@ -798,58 +807,6 @@
                     </Grid>
 
                     <TextBlock x:Name="BatRecentFlow" TextWrapping="Wrap" FontWeight="SemiBold" Margin="2,0,0,12"/>
-                    <!-- Battery Care Hardware Charge Limit Card -->
-                    <Border x:Name="BatCareCard" Style="{StaticResource PbCard}" Margin="0,0,0,12" Visibility="Collapsed">
-                        <StackPanel>
-                            <Grid Margin="0,0,0,10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <StackPanel Margin="0,0,16,0">
-                                    <TextBlock Text="Battery Care (Hardware Charge Limit)" FontSize="{StaticResource PbFontMd}" FontWeight="SemiBold"/>
-                                    <TextBlock x:Name="BatCareHintText" Text="Caps charging at the firmware level (50–99%) to slow battery wear while plugged in. 100% disables the limit."
-                                               FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
-                                </StackPanel>
-                                <Border Grid.Column="1" Padding="10,4" CornerRadius="10" Background="{DynamicResource PbSuccessFillBrush}" VerticalAlignment="Top">
-                                    <TextBlock x:Name="BatCareStatusText" Text="EC: --" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbSuccessBrush}"/>
-                                </Border>
-                            </Grid>
-
-                            <WrapPanel Orientation="Horizontal" Margin="0,0,0,10">
-                                <Button x:Name="BtnBatCare60" Style="{StaticResource PbChipButton}" Content="60%" Margin="0,0,6,4" Click="OnBatCarePresetClick" Tag="60"/>
-                                <Button x:Name="BtnBatCare70" Style="{StaticResource PbChipButton}" Content="70%" Margin="0,0,6,4" Click="OnBatCarePresetClick" Tag="70"/>
-                                <Button x:Name="BtnBatCare80" Style="{StaticResource PbChipButton}" Content="80% (Recommended)" Margin="0,0,6,4" Click="OnBatCarePresetClick" Tag="80"/>
-                                <Button x:Name="BtnBatCare90" Style="{StaticResource PbChipButton}" Content="90%" Margin="0,0,6,4" Click="OnBatCarePresetClick" Tag="90"/>
-                                <Button x:Name="BtnBatCare100" Style="{StaticResource PbChipButton}" Content="100% (Off)" Margin="0,0,0,4" Click="OnBatCarePresetClick" Tag="100"/>
-                            </WrapPanel>
-
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/>
-                                    <ColumnDefinition Width="12"/>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="12"/>
-                                    <ColumnDefinition Width="86"/>
-                                </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0" Text="Custom Cap" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center"/>
-                                <Slider x:Name="BatCareSlider"
-                                        Grid.Column="2"
-                                        Style="{StaticResource PbMacSlider}"
-                                        Minimum="50" Maximum="100"
-                                        TickFrequency="1" SmallChange="1" LargeChange="5"
-                                        IsSnapToTickEnabled="True"
-                                        VerticalAlignment="Center"
-                                        AutomationProperties.Name="Battery charge limit percentage"
-                                        ValueChanged="OnBatCareSliderValueChanged"
-                                        Thumb.DragStarted="OnBatCareDragStarted"
-                                        Thumb.DragCompleted="OnBatCareDragCompleted"
-                                        PreviewMouseLeftButtonUp="OnBatCareMouseUp"
-                                        KeyUp="OnBatCareKeyUp"/>
-                                <TextBlock x:Name="BatCareSliderValText" Grid.Column="4" Text="100% (Off)" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
-                            </Grid>
-                        </StackPanel>
-                    </Border>
 
                     <Border Style="{StaticResource PbCard}" Margin="0,0,0,12">
                         <StackPanel x:Name="BatteryDetailsPanel"/>
@@ -1028,48 +985,6 @@
                                 <CheckBox Grid.Column="1" x:Name="SetOemHidToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center"
                                           AutomationProperties.Name="Enable Razer cooling" Click="OnOemHidToggleClick"/>
                             </Grid>
-
-                            <StackPanel x:Name="SetOemLightingPanel" Visibility="Collapsed" Margin="0,12,0,0">
-                                <Rectangle Height="1" Fill="{DynamicResource PbDividerBrush}" Margin="0,0,0,12"/>
-
-                                <Grid Margin="0,0,0,12">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="12"/>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="12"/>
-                                        <ColumnDefinition Width="58"/>
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="Keyboard Backlight" FontSize="{StaticResource PbFontBase}" FontWeight="Medium" VerticalAlignment="Center"/>
-                                    <Slider x:Name="SetKbdSlider"
-                                            Grid.Column="2"
-                                            Style="{StaticResource PbMacSlider}"
-                                            Minimum="0" Maximum="100"
-                                            TickFrequency="5" SmallChange="5" LargeChange="20"
-                                            IsSnapToTickEnabled="True"
-                                            VerticalAlignment="Center"
-                                            AutomationProperties.Name="Keyboard backlight brightness"
-                                            ValueChanged="OnSetKbdSliderValueChanged"
-                                            Thumb.DragStarted="OnSetKbdDragStarted"
-                                            Thumb.DragCompleted="OnSetKbdDragCompleted"
-                                            PreviewMouseLeftButtonUp="OnSetKbdMouseUp"
-                                            KeyUp="OnSetKbdKeyUp"/>
-                                    <TextBlock x:Name="SetKbdValText" Grid.Column="4" Text="--%" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
-                                </Grid>
-
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel>
-                                        <TextBlock Text="Lid Logo Lighting" FontSize="{StaticResource PbFontBase}" FontWeight="Medium"/>
-                                        <TextBlock Text="Turn off the exterior Razer lid logo to save power on battery or USB-C." FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}"/>
-                                    </StackPanel>
-                                    <CheckBox Grid.Column="1" x:Name="SetLidLogoToggle" Style="{StaticResource PbToggleSwitch}" VerticalAlignment="Center"
-                                              AutomationProperties.Name="Lid Logo Lighting" Click="OnSetLidLogoClick"/>
-                                </Grid>
-                            </StackPanel>
                         </StackPanel>
                     </Border>
 
@@ -1088,7 +1003,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock x:Name="SetVersionBadgeText" Text="Installed: v1.4.0" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="SetVersionBadgeText" Text="Installed: v1.6.2" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold"/>
                                     <TextBlock Text="Check GitHub for updates when opening panel or Settings (off by default, max once every 6 hours)."
                                                FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                 </StackPanel>
@@ -1131,5 +1046,6 @@
                 </StackPanel>
             </StackPanel>
         </ScrollViewer>
+        <local:ProcessAnalytics x:Name="PageProcesses" Grid.Column="1" Margin="26,20" Visibility="Collapsed"/>
     </Grid>
 </Window>

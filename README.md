@@ -8,7 +8,7 @@
   <p>
     <a href="https://github.com/ramamoo3/Power-Tray-for-Windows/releases"><img src="https://img.shields.io/github/v/release/ramamoo3/Power-Tray-for-Windows?style=flat-square&color=44D62C" alt="Latest Release" /></a>
     <a href="https://github.com/ramamoo3/Power-Tray-for-Windows/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/ramamoo3/Power-Tray-for-Windows/ci.yml?style=flat-square&label=CI" alt="CI Status" /></a>
-    <img src="https://img.shields.io/badge/Status-Public%20Beta-orange?style=flat-square" alt="Public Beta" />
+    <img src="https://img.shields.io/badge/Tests-210%20Passed-brightgreen?style=flat-square" alt="210 Tests Passed" />
     <img src="https://img.shields.io/badge/Runtime-.NET%2010%20LTS-512BD4?style=flat-square" alt=".NET 10 LTS" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue?style=flat-square" alt="Apache 2.0 License" /></a>
     <img src="https://img.shields.io/badge/Windows-11%20x64-0078D4?style=flat-square" alt="Windows 11 x64" />
@@ -16,17 +16,17 @@
     <img src="https://img.shields.io/badge/Admin%20Required-No%20(Standard%20User)-brightgreen?style=flat-square" alt="Standard User" />
   </p>
 
-**v1.6.1 Public Beta · Smoother controls and GPU telemetry checks**
+**v1.6.2 · Live Processes tab, USB-C PD latch diagnostics, safe legacy migration & tray polish**
 
-Buttons, switches and dropdowns now share continuous G3 corners. Switches slide into position, keyboard focus follows the shape of each control, and hover and press feedback ease between states. The new transitions respect Windows animation preferences.
+Power Tray now includes a standard-user **Processes** tab in the Dashboard tracking per-process CPU, memory, I/O, and live D0-only **dGPU VRAM holder** badges with sparklines, debounced search, resizable columns, and a Compact/All column toggle.
 
-Power Tray now filters extreme NVIDIA power readings before they reach the dashboard and history. For example, a 588 W sample against a 55 W limit is treated as unavailable. The next valid sample appears immediately. This check adds no GPU polling and changes no power limits.
+When a 100 W USB-C charger sustains heavy battery drain despite low CPU + GPU draw, Power Tray diagnoses probable **USB-C PD / EC low-input latches** with actionable recovery steps and redacted forensic logs. Upgrades from `v1.1–v1.3.1` automatically retire legacy non-cooling journal records on startup with a reminder of your original Synapse settings.
 
-The redesigned tray puts net battery flow, CPU, memory, GPU and VRAM history beside your power and cooling controls. Select a graph to open its dashboard page. Profile colors distinguish Eco, Portable, Balanced and Performance.
+The redesigned tray puts net battery flow, CPU, memory, GPU and VRAM history beside your power and cooling controls, with continuous G3 corners, original High-Contrast-aware branding, and full keyboard focus support. Select a graph to open its dashboard page.
 
 Adaptive selects Eco on 60 W USB-C and Portable on 100 W USB-C. Portable starts at 35% boost, reduces boost during sustained battery loss and restores it gradually. Confirmed full OEM power unlocks Performance. Existing Compute pins migrate to Performance.
 
-[Download Windows installer](https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.6.1/PowerTray-Setup-1.6.1-x64.exe) · [Portable ZIP](https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.6.1/PowerTray-Portable-1.6.1-win-x64.zip) · [Installation guide](#installation-guide) · [Release notes](CHANGELOG.md)
+[Download Windows installer](https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.6.2/PowerTray-Setup-1.6.2-x64.exe) · [Portable ZIP](https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.6.2/PowerTray-Portable-1.6.2-win-x64.zip) · [Installation guide](#installation-guide) · [Release notes](CHANGELOG.md)
 
 Power Tray can now adjust both fans using separate CPU and GPU curves. The higher cooling request wins. [Set up dynamic cooling](#dynamic-fan-curves) on a Blade 16 with PID `0x029F`. Other models can use Windows power management and available sensors.
 > **Upgrading?** Return the fans to OEM Auto and exit the old version before installing. Battery charge limits and lighting controls are disabled in this release. Check any previous overrides in the manufacturer's utility. Keep manual and dynamic cooling sessions attended. [Read the recovery limits](SECURITY.md).
@@ -35,7 +35,7 @@ Power Tray can now adjust both fans using separate CPU and GPU curves. The highe
 
 <img src="assets/screenshots/tray-control-center.png" width="320" alt="Portable profile on USB-C" /> <img src="assets/screenshots/dashboard-analytics.png" width="580" alt="Analytics with a sidebar notification" />
 
-*Power Tray 1.6.1 with sample readings.*
+*Power Tray 1.6.2 with sample readings.*
 
 ---
 
@@ -50,7 +50,7 @@ High-performance Windows laptops (gaming laptops and mobile workstations with HX
 
 **Power Tray for Windows** bridges the gap between workstation hardware and cool, quiet everyday portability — **without ever touching voltages, overclocking, undervolting, BIOS/EC firmware flashing, or installing risky kernel drivers**.
 
-> **Public Beta.** The self-contained packages include .NET 10. Fan tests cover one [Blade 16 reference device](docs/HARDWARE_REPORT.md#dynamic-fan-curve-tests). See the [hardware checklist](docs/SAFETY_CHECKLIST.md) for additional scenarios.
+> **Hardware Verification Scope.** Self-contained packages include **.NET 10 LTS** (supported through November 2028). Optional Razer cooling and fan-curve tests cover the [Blade 16 reference device](docs/HARDWARE_REPORT.md#dynamic-fan-curve-tests); see the [hardware checklist](docs/SAFETY_CHECKLIST.md) for additional scenarios. Windows power management and read-only telemetry run on any Windows 11 x64 laptop.
 
 - **Display.** The tray uses a black background and color-coded controls. The larger dashboard supports the Windows accent color.
 - **Standard user.** Monitoring is the default. Windows power settings and Razer cooling require separate opt-ins.
@@ -61,7 +61,7 @@ High-performance Windows laptops (gaming laptops and mobile workstations with HX
 ## Table of Contents
 
 - [Screenshots & Visual Tour](#screenshots--visual-tour)
-- [Key Features Built (v1.6.1)](#key-features-built-v161)
+- [Key Features Built (v1.6.2)](#key-features-built-v162)
   - [Dynamic fan curves](#dynamic-fan-curves)
 - [Hardware Safety & Privilege Model](#hardware-safety--privilege-model)
 - [System Architecture](#system-architecture)
@@ -86,18 +86,19 @@ These screenshots use simulated readings in the compiled Windows app. The Perfor
 | --- | --- | --- | --- |
 | ![Eco](assets/screenshots/tray-eco.png) | ![Portable](assets/screenshots/tray-control-center.png) | ![Balanced](assets/screenshots/tray-balanced.png) | ![Performance](assets/screenshots/tray-performance.png) |
 
-[Expanded power details](assets/screenshots/tray-control-center-expanded.png) · [Dynamic cooling](assets/screenshots/tray-dynamic.png) · [Analytics](assets/screenshots/dashboard-analytics.png)
+[Expanded power details](assets/screenshots/tray-control-center-expanded.png) · [Dynamic cooling](assets/screenshots/tray-dynamic.png) · [Analytics](assets/screenshots/dashboard-analytics.png) · [Processes](assets/screenshots/dashboard-processes.png)
 
-Status messages now sit in the sidebar so they stay visible while you scroll. The Battery page aligns charge level and net flow for easier comparison. The power governor, fan curves, thermal watchdog and OEM Auto recovery are unchanged.
+Status messages sit in the sidebar so they stay visible while you scroll. The **Processes** tab adds per-process CPU, memory, I/O, and live D0-only dGPU VRAM holder tracking with sparklines and Compact/All column modes.
 
-## Key Features Built (v1.6.1)
+## Key Features Built (v1.6.2)
 
 ### 1. Compact Single-Glance System-Tray Dashboard
 - Open the tray for Windows power, battery, display and available system telemetry.
 - Choose a profile or enable Adaptive. Use **Why?** for power details, **Dashboard** for full graphs, or **Settings** for sensor and cooling options.
 
-### 2. Analytics dashboard
-Use the sidebar to switch between Analytics, Thermals & Fans, Power & Modes, GPU & Apps, Battery, Diagnostics and Settings.
+### 2. Analytics & Process Monitoring Dashboard
+Use the sidebar to switch between Analytics, Processes, Thermals & Fans, Power & Modes, GPU & Apps, Battery, Diagnostics and Settings.
+- **Live Processes Tab (Read-Only, Standard User):** Tracks per-process CPU share, private/resident memory, I/O read/write rates, thread/handle counts, and live D0-only **dGPU VRAM holder badges** with 60-sample sparklines, debounced name/PID filtering, resizable columns, and a Compact (9-column) / All (22-column) toggle. Sampling pauses automatically when the tab or window is hidden.
 - **Live Signed Power Flow Chart:** Green (`▲ +W`) when positively charging, red (`▼ -W`) when discharging, neutral (`● 0.0 W`) when full or held at a charge cap — rendered via custom zero-GPU `DrawingContext` batched geometries (`SparklineChart`).
 - **Live Battery Percentage Trend (`0–100%`):** Tracks session battery delta (`Start% → Now%`) alongside estimated remaining runtime and battery health estimates.
 - **CPU power and battery flow.** Windows Energy Meter and battery readings provide a partial estimate. Power Tray can adapt Windows power policies to the detected supply. It does not measure wall input, set charging current or negotiate USB-C power.
@@ -139,7 +140,7 @@ The controller polls while the tray is hidden. It changes speed at most once per
 
 The independent watchdog remains active. A missing curve input, loss of verified manual control, conflicting controller, failed update or six seconds without a curve evaluation triggers a return to Auto. If both zones already confirm an external Auto selection, Power Tray yields. Check the recovery status if Auto cannot be confirmed. These are software safeguards. The default points have not been calibrated on a physical laptop. No firmware flashing, overclocking or undervolting is involved.
 
-- **ACPI Battery Sign-Inversion Protection (`BatteryRateSignResolver`):** Catches firmware quirks (such as Razer Blade 16 on 60W USB-C reporting positive unsigned `mW` while draining) by combining `IsOnAcPower`, `SystemBatteryState.Discharging`, and a rolling 30-second physical `RemainingCapacity (mWh)` trend (`±2 mWh` over `≥ 3s`).
+- **ACPI Battery Sign-Inversion Protection (`BatteryRateSignResolver`):** Catches firmware quirks (such as Razer Blade 16 on 60W USB-C reporting positive unsigned `mW` while draining) by combining `IsOnAcPower`, `SystemBatteryState.Discharging`, and a rolling 90-second physical `RemainingCapacity (mWh)` trend (`±2 mWh` over `≥ 3s`).
 
 ### 6. Ultra-Low Background Footprint & Sleep/Resume Resilience
 - The background worker reduces polling while idle and skips live GPU counters when hidden. On ambiguous multi-GPU systems the app skips live sampling rather than accessing an unidentified device. An AI server alone does not establish GPU activity.
@@ -150,7 +151,7 @@ The independent watchdog remains active. A missing curve input, loss of verified
 
 Power Tray enforces a strict, compile-time and runtime access hierarchy:
 
-| Access Tier | Status in v1.6.1 (Public Beta) | Scope |
+| Access Tier | Status in v1.6.2 | Scope |
 |---|---|---|
 | **Level 0 — Read-Only Monitoring** | **Default on first launch** | Hardware discovery, battery, RAPL CPU power, wake-safe dGPU state/VRAM, read-only EC/ACPI sensors, conflict detection, redacted diagnostics. **Writes zero Windows settings.** |
 | **Level 1 — Windows Safe Control** | **Explicit user opt-in** | Separate duplicated `"Power Tray"` Windows power scheme (`PERFEPP`/`PERFEPP1`/`PERFBOOSTMODE`/`PERFBOOSTPOL`/`PCIE_ASPM`) or Balanced+Overlay, `CDS_TEST`-validated refresh rate, opt-in HKCU per-app GPU preferences. |
@@ -171,11 +172,11 @@ Power Tray enforces a strict, compile-time and runtime access hierarchy:
 
 ```mermaid
 flowchart TD
-    UI["Presentation Layer<br/>PowerTray.App (WPF SoftwareOnly + Win32 Tray)<br/>QuickFlyout • 7-Tab Dashboard • CLI (PowerTray.Cli)"]
+    UI["Presentation Layer<br/>PowerTray.App (WPF SoftwareOnly + Win32 Tray)<br/>QuickFlyout • 8-Tab Dashboard • CLI (PowerTray.Cli)"]
     CTRL["Application Control<br/>AppController (Single Background Worker • 750ms Debounce • S0ix)"]
     GOV["Policy & Governor Layer<br/>PowerTray.Governor (AdaptiveGovernor • DrainMonitor • Hysteresis)"]
     SAFE["Safety & Transactional Layer<br/>PowerTray.Safety (SafeCore Default-Deny • SafeExecutor • RecoveryJournal • CrashGuard)"]
-    PLAT["Platform Abstractions<br/>PowerTray.Platform (Interfaces + In-Memory Mocks for 183 Unit Tests)"]
+    PLAT["Platform Abstractions<br/>PowerTray.Platform (Interfaces + In-Memory Mocks for 210 Unit Tests)"]
     WIN["Windows User-Mode Backends (PowerTray.Windows)<br/>powrprof • ChangeDisplaySettingsEx • BatteryIOCTL • PDH RAPL/GPU<br/>CM_POWER_DATA + D3DKMT • CreateToolhelp32Snapshot"]
 
     UI --> CTRL
@@ -195,9 +196,9 @@ flowchart TD
 | [`src/PowerTray.Safety`](src/PowerTray.Safety) | Independent default-deny `SafeCore`, transactional `SafeExecutor`, atomic `RecoveryJournal`, `CrashGuard`, and `FingerprintCache`. |
 | [`src/PowerTray.Governor`](src/PowerTray.Governor) | Deterministic `AdaptiveGovernor` and asymmetric-hysteresis `DrainMonitor` (moving-average AC drain detection, workload hysteresis, dwell-time anti-flapping). |
 | [`src/PowerTray.Windows`](src/PowerTray.Windows) | Documented standard-user Win32 P/Invoke backends (`powrprof.dll`, `user32.dll`, `setupapi.dll`, `cfgmgr32.dll`, `gdi32.dll`, `pdh.dll`, `kernel32.dll`). |
-| [`src/PowerTray.App`](src/PowerTray.App) | Native Windows 11 WPF (`RenderMode.SoftwareOnly`) Quick Flyout, 7-tab Analytics Dashboard, custom `SparklineChart`, live Windows theme sync, and system tray host. |
+| [`src/PowerTray.App`](src/PowerTray.App) | Native Windows 11 WPF (`RenderMode.SoftwareOnly`) Quick Flyout, 8-tab Analytics & Processes Dashboard, custom `SparklineChart` / `InstrumentChart`, live Windows theme sync, and system tray host. |
 | [`src/PowerTray.Cli`](src/PowerTray.Cli) | Scriptable CLI (`PowerTray.Cli.exe`) sharing the exact same `SafeCore` and `SafeExecutor` pipeline. |
-| [`tests/PowerTray.Tests`](tests/PowerTray.Tests) | Zero-dependency automated test runner executing **183 unit, invariant, 2,000-case fuzz, rollback, protocol, watchdog, updater, and simulation tests**. |
+| [`tests/PowerTray.Tests`](tests/PowerTray.Tests) | Zero-dependency automated test runner executing **210 unit, invariant, 2,000-case fuzz, rollback, protocol, watchdog, updater, process-analytics, and simulation tests**. |
 | [`installer/PowerTray.iss`](installer/PowerTray.iss) | Native Inno Setup 6 standard-user Windows installer script (`PrivilegesRequired=lowest`) with restore-first uninstaller. |
 | [`scripts/`](scripts) | Standard-user PowerShell installer ([`Install-PowerTray.ps1`](scripts/Install-PowerTray.ps1)) and restore-first uninstaller ([`Uninstall-PowerTray.ps1`](scripts/Uninstall-PowerTray.ps1)). |
 
@@ -209,17 +210,17 @@ The Windows x64 packages include the .NET runtime and install for the current us
 
 **Before upgrading**, select **Return to Razer Auto**, confirm both zones are on Auto and exit the tray app. Resolve pending recovery warnings first. Check old battery or lighting overrides using the manufacturer's software.
 
-After upgrading, open **Dashboard** and confirm **v1.6.1** in the sidebar. Check the selected profile in **Power & Modes**. If you use dynamic cooling, confirm both sensors are reporting before restarting your curves.
+After upgrading, open **Dashboard** and confirm **v1.6.2** in the sidebar. Check the selected profile in **Power & Modes**. If you use dynamic cooling, confirm both sensors are reporting before restarting your curves.
 
 ### Option 1 — Native Windows Installer (Recommended for Everyone)
-1. Open [the v1.6.1 release](https://github.com/ramamoo3/Power-Tray-for-Windows/releases/tag/v1.6.1).
-2. Download `PowerTray-Setup-1.6.1-x64.exe` and `SHA256SUMS.txt` from **Assets**.
+1. Open [the v1.6.2 release](https://github.com/ramamoo3/Power-Tray-for-Windows/releases/tag/v1.6.2).
+2. Download `PowerTray-Setup-1.6.2-x64.exe` and `SHA256SUMS.txt` from **Assets**.
 3. In PowerShell, compare the hash to the installer entry in `SHA256SUMS.txt`. If you have GitHub CLI, also verify the build attestation.
    ```powershell
-   Get-FileHash .\PowerTray-Setup-1.6.1-x64.exe -Algorithm SHA256
-   gh attestation verify .\PowerTray-Setup-1.6.1-x64.exe --repo ramamoo3/Power-Tray-for-Windows
+   Get-FileHash .\PowerTray-Setup-1.6.2-x64.exe -Algorithm SHA256
+   gh attestation verify .\PowerTray-Setup-1.6.2-x64.exe --repo ramamoo3/Power-Tray-for-Windows
    ```
-4. Run **`PowerTray-Setup-1.6.1-x64.exe`**. The wizard offers the following options.
+4. Run **`PowerTray-Setup-1.6.2-x64.exe`**. The wizard offers the following options.
    - Installs cleanly into `%LOCALAPPDATA%\Programs\PowerTray\` (no UAC prompt).
    - Creates a **Power Tray for Windows** Start Menu shortcut.
    - Registers in **Windows Settings → Apps → Installed Apps** for clean one-click uninstall.
@@ -230,7 +231,7 @@ After upgrading, open **Dashboard** and confirm **v1.6.1** in the sidebar. Check
 > The binaries are unsigned. Windows may display a SmartScreen warning. Verify the source and file before running it. Stop if the checksum differs or the attestation fails.
 
 ### Option 2 — Portable ZIP (No Installation)
-1. Download [PowerTray-Portable-1.6.1-win-x64.zip](https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.6.1/PowerTray-Portable-1.6.1-win-x64.zip). Verify it using the ZIP filename in the commands above.
+1. Download [PowerTray-Portable-1.6.2-win-x64.zip](https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.6.2/PowerTray-Portable-1.6.2-win-x64.zip). Verify it using the ZIP filename in the commands above.
 2. Extract the complete ZIP into a new folder and run `PowerTray.exe`. Keep the CLI and runtime files together. The portable and installed editions share settings and recovery data in `%LOCALAPPDATA%\PowerTray`. Run one copy at a time.
 
 ### Option 3 — Build & Install Locally From Source
@@ -243,7 +244,7 @@ Follow [Building & Testing From Source](#building--testing-from-source). The fin
 Power Tray for Windows follows **[Semantic Versioning (SemVer)](https://semver.org/)** (`MAJOR.MINOR.PATCH`):
 - Every tagged release (`v1.0.0`, `v1.1.0`, `v1.2.0`, etc.) is built via [GitHub Actions (`.github/workflows/release.yml`)](.github/workflows/release.yml) with SHA-pinned actions, `-p:ContinuousIntegrationBuild=true`, build provenance attestation, the expanded static safety audit (`scripts/Test-StaticSafety.ps1`), installer fixture tests, and all unit tests.
 - **First launch.** Enable Power Control and select Adaptive for automatic switching. Use the duplicated Windows plan for boost adjustment. Verify the detected supply and battery trend in the dashboard. If you previously pinned Compute, select Adaptive to clear the migrated Performance pin.
-- **Updating to v1.6.1.** Return both fans to OEM Auto and exit Power Tray first. Install over the previous version after exiting, or extract a fresh portable folder. Automatic installation stays disabled without a signed checksum manifest. Download updates from [GitHub Releases](https://github.com/ramamoo3/Power-Tray-for-Windows/releases/latest).
+- **Updating to v1.6.2.** Return both fans to OEM Auto and exit Power Tray first. Install over the previous version after exiting, or extract a fresh portable folder. Automatic installation stays disabled without a signed checksum manifest. Download updates from [GitHub Releases](https://github.com/ramamoo3/Power-Tray-for-Windows/releases/latest).
 - Existing Windows preferences are retained. The previous general OEM permission does not grant cooling access. Re-enable cooling explicitly. Saved curve points persist, and starting a new session always requires user action.
 
 ---
@@ -282,7 +283,7 @@ All four profiles keep **`MaxProcessorPercent = 100%`** (zero CPU frequency capp
 - **Battery flow** → on Portable USB-C and unknown AC, average signed flow over a nominal 30 seconds. The fast check requires at least three samples spanning 15 seconds and a majority supporting a change. A separate check looks for repeated net energy loss in both halves of a 60–75 second window. Sparse idle polling can extend this window to nine intervals, up to three minutes. At critical charge or 5% and below, a sustained deficit of at least 1 W disables boost. At default sensitivity, 2, 3.5, 5 and 10 W of sustained net drain correspond to 30%, 25%, 15% and disabled boost. Move one step every 15 seconds, except severe sustained drain goes straight to disabled. Recover one step at a time below 8, 4, 2.5 and 1 W respectively. Zero flow at a charge ceiling counts toward recovery. Missing readings do not.
 - **Transitions** → a measured disconnect resets battery history. Routine Windows notifications and brief gaps in USB-C identification preserve protection. A full-power hint alone cannot unlock Performance. Full OEM power does not inherit USB restrictions. These changes use the duplicated Windows plan. The alternate Windows overlay strategy only requests a power mode and cannot tune individual boost steps.
 - **Analytics and Battery** → the recent battery average uses up to two minutes on the same connection. The GPU sleep percentage is time-weighted over observed intervals. Gaps and unknown states count toward neither sleep nor wake time. No Adaptive rule closes, pauses, changes priority or changes graphics preferences for any application. Graphics preferences remain separate explicit opt-in actions.
-- **Verification** → Power Tray withholds ambiguous flow readings while checking capacity. Persistent drain with boost disabled produces a supply warning. In duplicated-plan mode Power Tray backs up the AC and DC settings before writing and checks the result. If any required setting is unreadable, the switch stays unverified. If rollback fails, run Restore before making another change.
+- **Verification & USB-C PD Latch Diagnostics** → Power Tray withholds ambiguous flow readings while checking capacity. Persistent drain with boost disabled produces a supply warning (and logs redacted `[SUPPLY_WARN]` telemetry forensics). If a 100 W USB-C connection still drains `≥ 20 W` while measured CPU + GPU compute draw is `≤ 30 W`, Power Tray flags a possible **USB-C PD / EC low-input latch** and recommends trying the other USB-C port, power-cycling the wall charger for 15 s, or restarting Windows. In duplicated-plan mode Power Tray backs up the AC and DC settings before writing and checks the result (tolerating absent `PERFEPP1` on non-hybrid CPUs). If any required setting is unreadable, the switch stays unverified. If rollback fails, run Restore before making another change.
 - The boost setting is a Windows policy hint. Sustained workloads may still draw on the battery. Positive charging and a particular package power are not guaranteed.
 
 ---
@@ -291,7 +292,7 @@ All four profiles keep **`MaxProcessorPercent = 100%`** (zero CPU frequency capp
 
 | Command | Description |
 |---|---|
-| `PowerTray.Cli.exe --version` | Print installed version (`1.6.1`). |
+| `PowerTray.Cli.exe --version` | Print installed version (`1.6.2`). |
 | `PowerTray.Cli.exe probe --read-only [--json]` | Full read-only hardware, GPU, battery, display, and power-plan inventory (modifies nothing). |
 | `PowerTray.Cli.exe status [--json]` | Live governor decision, unified power source/battery flow (class vs. flow), RAPL CPU watts, partial CPU+battery estimate (diagnostics only), Windows temperatures and D0-only RTX/dGPU VRAM & holder processes. |
 | `PowerTray.Cli.exe capabilities [--json]` | List verified, read-only, opt-in, and safety-disabled capabilities. |
@@ -316,7 +317,7 @@ The Razer name alone does not establish compatibility. Only the verified Blade 1
 
 | Capability | Other Windows 11 x64 PCs | Verified Reference: Razer Blade 16 (2023, `RZ09-0483`, BIOS `2.02`) |
 |---|---|---|
-| Level 1 Windows Power Plans (`PERFEPP`/`PERFEPP1`/`PERFBOOSTMODE`/`PERFBOOSTPOL`) | Where Windows exposes the settings | ✅ Live-verified |
+| Level 1 Windows Power Plans (`PERFEPP`/`PERFEPP1`/`PERFBOOSTMODE`/`PERFBOOSTPOL`) | Where Windows exposes the settings (non-hybrid CPUs without `PERFEPP1` supported) | ✅ Live-verified |
 | Display Refresh-Rate Switching & Auto-Restore (`CDS_TEST`) | Where the display and driver offer multiple rates | ✅ Live-verified (`60/75/100/120/240 Hz`) |
 | Wake-Safe dGPU Sleep Detection + D0-Only Live % / VRAM / Holder Process | Depends on GPU, driver and available counters | ✅ Live-verified (RTX 4080 + Intel UHD) |
 | Per-App GPU Preferences + One-Click Everyday iGPU Optimizer | Where Windows exposes the settings | ✅ Live-verified |
@@ -363,8 +364,8 @@ dotnet publish src/PowerTray.Cli/PowerTray.Cli.csproj -c Release -r win-x64 --se
 
 The following history describes earlier releases. The current Razer cooling policy above supersedes older descriptions of hardware access.
 
-### Completed & Shipped (`v1.0.0` – `v1.6.1`)
-- [x] Standard-user native Windows 11 tray flyout & 7-tab resizable Analytics Dashboard (live Light/Dark + Accent sync)
+### Completed & Shipped (`v1.0.0` – `v1.6.2`)
+- [x] Standard-user native Windows 11 tray flyout & 8-tab resizable Analytics & Processes Dashboard (live Light/Dark + Accent sync)
 - [x] Zero-dependency `SafeCore` default-deny gate, atomic `RecoveryJournal`, `CrashGuard`, and hardware/BIOS `FingerprintCache`
 - [x] 4 uncapped-clock operating profiles (`Eco`, `Portable`, `Balanced`, `Performance`) with separated AC/DC power slots and `PERFBOOSTPOL` tuning
 - [x] Deterministic `AdaptiveGovernor` with asymmetric-hysteresis USB-C drain protection and modern Ollama v0.5+ active-runner detection
@@ -383,7 +384,7 @@ The following history describes earlier releases. The current Razer cooling poli
 
 ### Scope of restore
 
-Restore handles Windows settings and recorded fan obligations. Check any older charging or lighting changes with the manufacturer’s software.
+Restore handles Windows settings and recorded fan obligations. Legacy battery-limit and lighting records from older pre-`v1.4.0` journals are retired automatically on startup (and on Restore) with a reminder of your original baseline values to verify in Razer Synapse so upgrades and uninstalls are never blocked.
 - **Downgrade warning:** Do **not** downgrade to `v1.1.0` while a v2 recovery journal has pending/unresolved obligations. Run `PowerTray.Cli.exe restore` (exit code `0`) first.
 - [x] Audited strictly read-only Razer Blade 16 (`0x029F`) EC thermal/fan/charger reader + universal ACPI fallback
 - [x] Razer 60W USB-C ACPI battery sign-inversion protection (`BatteryRateSignResolver`)
@@ -397,10 +398,11 @@ Restore handles Windows settings and recorded fan obligations. Check any older c
 - [x] **v1.2.4 — Power Breakdown, Live dGPU/VRAM Graphs & Compact Tray:** Added `Use:` / `In:` stats alongside the cumulative `+/- W` readout on Dashboard and Flyout, added D0-only wake-safe NVML GPU power/limit/temp monitoring, replaced the blind `dGPU Awake` tile with dual-series **dGPU** (`Usage %` + `Power %` line) and **VRAM** sparklines, compacted refresh-rate pills to single-line `60 / 120 / 240 Hz`, and removed keyboard backlight controls from the tray flyout (kept in Settings).
 - [x] **v1.3.0 (Public Beta) — External Audit Hardening:** Migrated CI/Release to **.NET 10 LTS** (auto-detected via `Directory.Build.props`), eliminated `${{ ... }}` injection in `release.yml`, added `.github/CODEOWNERS` and golden call-site + 5-opcode enum gates in `scripts/Test-StaticSafety.ps1`, made the updater fail closed without a detached ECDSA P-256 signature (`SHA256SUMS.txt.sig`) with Inno-aware updates, narrowed CDN redirects, `ETag` caching & rate-limit fallback, added uninstaller timeout + explicit override escape hatches (`--timeout-seconds`, `-ForceSkipFailedRestore`, `/FORCEUNINSTALL`), wrapped `ExitApplicationCore` in a top-level crash/cleanup guard, added Synapse dual-EC coexistence advisory & external-Auto yield, fixed the fan-coordinator race test deterministically, and reconciled `SECURITY.md`, `README.md`, and `docs/SAFETY_AUDIT.md`.
 - [x] **v1.3.1 (Public Beta) — Post-Audit Bugfix Pass:** Fixed NVML/PDH handle release when hidden to tray with `AdaptiveEnabled == false` and on `CollectInventory()`, removed bare `"nvml.dll"` DLL search-order fallback, enforced both-zone EC Auto verification + atomic `RecoveryJournal` clearing on external-Auto yield, hardened `BuildInnoUpdaterScript` (`/DIR=` + failure recovery relaunch), signaled `_shutdownSignal` in `ExitApplicationCore`'s `catch` path, flushed `Console.Error` on CLI restore timeout, and expanded the suite to **153 tests**.
-- [x] **v1.6.1 (Public Beta) — Continuous corners, motion and NVIDIA power sample validation.**
-- [x] **v1.6.0 (Public Beta) — Tray and dashboard redesign.** [View screenshots](#screenshots--visual-tour)
-- [x] **v1.5.1 (Public Beta) — Adaptive USB-C power.** Four profiles, battery flow history, verified Windows policy changes and recovery. [Blade test results](docs/HARDWARE_REPORT.md#adaptive-usb-c-power)
-- [x] **v1.4.0 (Public Beta) — Dynamic fan curves.** Five editable points for each sensor, a graph preview, delayed speed reductions and independent watchdog recovery. Includes 183 automated tests and 11 installer fixtures.
+- [x] **v1.6.2 — Live Processes tab (with dGPU VRAM holders), USB-C PD low-input latch diagnostics, one-time `v1.1–v1.3.1` legacy record migration, non-hybrid CPU `PERFEPP1` support, bounded HID locks, original High-Contrast-aware tray branding, and 210 automated tests.**
+- [x] **v1.6.1 — Continuous corners, motion and NVIDIA power sample validation.**
+- [x] **v1.6.0 — Tray and dashboard redesign.** [View screenshots](#screenshots--visual-tour)
+- [x] **v1.5.1 — Adaptive USB-C power.** Four profiles, battery flow history, verified Windows policy changes and recovery. [Blade test results](docs/HARDWARE_REPORT.md#adaptive-usb-c-power)
+- [x] **v1.4.0 — Dynamic fan curves.** Five editable points for each sensor, a graph preview, delayed speed reductions and independent watchdog recovery. Includes 183 automated tests and 11 installer fixtures.
 
 ### Planned Next (Roadmap)
 - [ ] **Ultra-Lean Pure Win32 Tray Host:** Replace `UseWindowsForms=true` (`NotifyIcon`/`ContextMenuStrip`) with a pure Win32 `Shell_NotifyIconW` + native WPF menu to cut steady-state tray memory by another ~20–30 MB.

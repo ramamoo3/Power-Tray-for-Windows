@@ -147,6 +147,8 @@ public sealed partial class Win32ThermalFanReader
     }
 
     // Mandatory interface members for legacy journal entries. Never issue device commands.
+    public bool SupportsNonCoolingOemControls => false;
+
     private static bool Unsupported(out string error)
     {
         error = "This build only supports cooling and built-in fan presets.";
@@ -172,10 +174,11 @@ public sealed partial class Win32ThermalFanReader
 
     public bool TryReadPerfAndFanMode(out string? perfMode, out string? fanMode)
     {
-        lock (_lock)
+        perfMode = null;
+        fanMode = null;
+        if (!Monitor.TryEnter(_lock, TimeSpan.FromMilliseconds(400))) return false;
+        try
         {
-            perfMode = null;
-            fanMode = null;
             if (_disposed || !EnsureHidControlHandle()) return false;
             if (!TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPerfAndFanMode, new byte[] { 0, 1, 0, 0 }, out byte[] args))
             {
@@ -183,13 +186,15 @@ public sealed partial class Win32ThermalFanReader
             }
             return RazerEcProtocol.TryParsePerfAndFanMode(args, expectedZone: 1, out perfMode, out fanMode);
         }
+        finally { Monitor.Exit(_lock); }
     }
 
     public bool TryReadDualZonePerfAndFanMode(out RazerDualZoneFanModeState? state)
     {
-        lock (_lock)
+        state = null;
+        if (!Monitor.TryEnter(_lock, TimeSpan.FromMilliseconds(400))) return false;
+        try
         {
-            state = null;
             if (_disposed || !EnsureHidControlHandle()) return false;
             if (!TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPerfAndFanMode, new byte[] { 0, 1, 0, 0 }, out byte[] z1Args) ||
                 !RazerEcProtocol.TryParsePerfAndFanMode(z1Args, expectedZone: 1, out string? z1Perf, out string? z1Fan))
@@ -206,6 +211,7 @@ public sealed partial class Win32ThermalFanReader
             state = new RazerDualZoneFanModeState(z1Perf, z1Fan, z2Perf, z2Fan);
             return true;
         }
+        finally { Monitor.Exit(_lock); }
     }
 
     public bool TryConfirmBothZonesFanAuto() =>

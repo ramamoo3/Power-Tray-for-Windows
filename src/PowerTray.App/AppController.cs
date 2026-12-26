@@ -34,6 +34,7 @@ internal sealed class AppController : IDisposable
 
     private DateTimeOffset _lastConflictCheckUtc = DateTimeOffset.MinValue;
     private DateTimeOffset _lastPollErrorLogUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastSupplyWarnLogUtc = DateTimeOffset.MinValue;
     private int _consecutivePollErrors;
     private int _shutdownInFlight;
     private int _updateCheckInFlight;
@@ -246,6 +247,18 @@ internal sealed class AppController : IDisposable
         }
 
         JournalReadResult journalRead = _host.Journal.ReadDetailed();
+        string? legacyMigrationAdvisory = null;
+        if (journalRead.IsReadable &&
+            _host.Executor.TryRetireLegacyNonCoolingRecords(out legacyMigrationAdvisory) &&
+            legacyMigrationAdvisory is not null)
+        {
+            journalRead = _host.Journal.ReadDetailed();
+            _logger.Log("MIGRATION", legacyMigrationAdvisory, Config.PersistDiagnosticLogs);
+            if (string.IsNullOrWhiteSpace(LastBannerMessage))
+            {
+                SetBanner(legacyMigrationAdvisory, isSuccess: false);
+            }
+        }
         CachedJournalStatus = journalRead.Status;
         CachedJournal = journalRead.Data;
         Inventory = _host.CollectInventory();
@@ -289,7 +302,9 @@ internal sealed class AppController : IDisposable
             else if (!startupRestore.IsVerifiedNoOp)
             {
                 _fanCoordinator.SyncAfterRestore(afterRead.Data, fanWasVerifiedAuto: startupRestore.Resources.Any(r => r.ResourceId == "RestoreOemFanManual" && r.IsResolved));
-                SetBanner("Recovered interrupted settings from previous session.", isSuccess: true);
+                SetBanner(legacyMigrationAdvisory is not null
+                    ? $"Recovered interrupted settings from previous session. {legacyMigrationAdvisory}"
+                    : "Recovered interrupted settings from previous session.", isSuccess: legacyMigrationAdvisory is null);
             }
         }
 
@@ -610,6 +625,18 @@ internal sealed class AppController : IDisposable
         _lastConflictCheckUtc = _host.Clock.UtcNow;
         Capabilities = _host.EvaluateCapabilities(Config, Inventory);
         JournalReadResult journalRead = _host.Journal.ReadDetailed();
+        string? legacyMigrationAdvisory = null;
+        if (journalRead.IsReadable &&
+            _host.Executor.TryRetireLegacyNonCoolingRecords(out legacyMigrationAdvisory) &&
+            legacyMigrationAdvisory is not null)
+        {
+            journalRead = _host.Journal.ReadDetailed();
+            _logger.Log("MIGRATION", legacyMigrationAdvisory, Config.PersistDiagnosticLogs);
+            if (string.IsNullOrWhiteSpace(LastBannerMessage))
+            {
+                SetBanner(legacyMigrationAdvisory, isSuccess: false);
+            }
+        }
         CachedJournalStatus = journalRead.Status;
         CachedJournal = journalRead.Data;
         CachedCrashGuard = _host.CrashGuard.Load();
@@ -691,11 +718,30 @@ internal sealed class AppController : IDisposable
 
         if (Decision.SupplyWarning is string warning)
         {
+            DateTimeOffset now = _host.Clock.UtcNow;
+            if (!_supplyWarningShown || (now - _lastSupplyWarnLogUtc) >= TimeSpan.FromMinutes(5))
+            {
+                _lastSupplyWarnLogUtc = now;
+                GpuAdapterInfo? dgpu = Snapshot.Gpus.FirstOrDefault(g => g.IsDiscrete);
+                string batW = Snapshot.Battery.SignedRateMw.IsAvailable ? $"{Snapshot.Battery.SignedRateMw.Value / 1000.0:F1}W" : "n/a";
+                string cpuW = Snapshot.CpuPower.PackageWatts.IsAvailable ? $"{Snapshot.CpuPower.PackageWatts.Value:F1}W" : "n/a";
+                string gpuW = dgpu?.PowerWatts is double gw ? $"{gw:F1}W" : (dgpu?.PowerState == GpuPowerState.SleepingD3 ? "0.0W" : "n/a");
+                string gpuState = dgpu?.PowerState.ToString() ?? "None";
+                string ecW = Snapshot.Thermal.EcChargerWatts.IsAvailable ? $"{Snapshot.Thermal.EcChargerWatts.Value}W" : "n/a";
+                string ecCode = Snapshot.Thermal.EcChargerRawCode is byte code ? $"0x{code:X2}" : "n/a";
+                _logger.Log("SUPPLY_WARN",
+                    $"Bat={batW} Cpu={cpuW} Gpu={gpuW} ({gpuState}) Ec={ecW} ({ecCode}) Step={Decision.DrainConstraintStep}/4: {warning}",
+                    Config.PersistDiagnosticLogs);
+            }
             if (!_supplyWarningShown && Config.NotifyOnChange)
                 NotificationRequested?.Invoke("Battery still draining", warning);
             _supplyWarningShown = true;
         }
-        else if (Decision.DrainConstraintStep != 4) _supplyWarningShown = false;
+        else if (Decision.DrainConstraintStep != 4)
+        {
+            _supplyWarningShown = false;
+            _lastSupplyWarnLogUtc = DateTimeOffset.MinValue;
+        }
 
         var request = (Decision.TargetProfile, Decision.DrainConstraintStep, Config.PowerStrategy, Decision.ClassifiedSource);
         if (evaluateAndApply &&
@@ -727,6 +773,12 @@ internal sealed class AppController : IDisposable
                 Decision = Decision with { VerifiedProfile = Decision.TargetProfile, TargetVerified = true,
                     ShouldApply = false, Headline = $"{Decision.TargetProfile} verified · step {Decision.DrainConstraintStep}/4." };
                 _host.Governor.MarkApplied(Decision.TargetProfile, Decision.DrainConstraintStep, Snapshot.CapturedAtUtc, Config.PowerStrategy);
+                Inventory = Inventory with
+                {
+                    ActivePowerSettings = _host.Power.ReadActiveSchemeSettings(),
+                    PowerSchemes = _host.Power.ListSchemes(),
+                };
+                Interlocked.Increment(ref _inventoryVersion);
                 SetBanner(res.Message, isSuccess: true);
                 _logger.Log("ADAPTIVE", $"Applied {Decision.EffectivePolicy.DisplayName} (step={Decision.DrainConstraintStep}, source={Decision.ClassifiedSource}): {res.Message}", Config.PersistDiagnosticLogs);
                 if (Config.NotifyOnChange)
@@ -1394,11 +1446,6 @@ internal sealed class AppController : IDisposable
         RefreshTickLocked(evaluateAndApply: false);
     });
 
-    private void ExplainWindowsOnly() => SetBanner("Charging limits and lighting are managed outside Power Tray.", false);
-    public void SetOemBatteryChargeLimit(int percent) => ExplainWindowsOnly();
-    public void SetOemKeyboardBrightness(int percent) => ExplainWindowsOnly();
-    public void SetOemLidLogoPower(bool enabled) => ExplainWindowsOnly();
-
     public void RestoreOemSettings() => RunSafely("RESTORE", () =>
     {
         ReleaseManualIfNeeded("Restore requested. Returning to Razer Auto.");
@@ -1421,7 +1468,14 @@ internal sealed class AppController : IDisposable
         if (summary.IsComplete)
         {
             _host.CrashGuard.Reset();
-            SetBanner("Original settings restored and verified. Power Tray is now in monitoring mode.", isSuccess: true);
+            var legacyNotes = summary.Resources
+                .Where(r => r.Message.Contains("Cleared legacy ", StringComparison.Ordinal))
+                .Select(r => r.Message)
+                .ToList();
+            SetBanner(legacyNotes.Count > 0
+                ? $"Original settings restored. {string.Join(" ", legacyNotes)}"
+                : "Original settings restored and verified. Power Tray is now in monitoring mode.",
+                isSuccess: legacyNotes.Count == 0);
         }
         else
         {

@@ -6,5 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/PowerTray.App/PowerTray.App.csproj"/>
+    <Resource Include="..\..\assets\branding\powertray-logo.png" Link="Assets\powertray-logo.png"/>
   </ItemGroup>
 </Project>

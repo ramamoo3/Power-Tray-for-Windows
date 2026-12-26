@@ -326,7 +326,11 @@ public sealed partial class Win32ThermalFanReader : IThermalFanReader, IRazerOem
     /// </summary>
     public ThermalFanSnapshot ReadChargerOnlyCached(bool allowEcHid)
     {
-        lock (_lock)
+        if (!Monitor.TryEnter(_lock, TimeSpan.FromMilliseconds(400)))
+        {
+            return ThermalFanSnapshot.Empty("EC lock busy; skipping background charger refresh.");
+        }
+        try
         {
             if (_disposed || !allowEcHid)
             {
@@ -366,6 +370,7 @@ public sealed partial class Win32ThermalFanReader : IThermalFanReader, IRazerOem
 
             return ThermalFanSnapshot.Empty("Background tray mode (thermal/fan polling paused while UI hidden).");
         }
+        finally { Monitor.Exit(_lock); }
     }
 
     public ThermalFanSnapshot ReadThermalAndFans(bool allowEcHid) =>
@@ -373,7 +378,11 @@ public sealed partial class Win32ThermalFanReader : IThermalFanReader, IRazerOem
 
     internal ThermalFanSnapshot ReadThermalAndFans(bool allowEcHid, bool requireFresh)
     {
-        lock (_lock)
+        if (!Monitor.TryEnter(_lock, TimeSpan.FromMilliseconds(400)))
+        {
+            return ThermalFanSnapshot.Empty("EC lock busy; skipping thermal sample.");
+        }
+        try
         {
             if (_disposed)
             {
@@ -406,6 +415,7 @@ public sealed partial class Win32ThermalFanReader : IThermalFanReader, IRazerOem
             _lastSampleUtc = now;
             return fallback;
         }
+        finally { Monitor.Exit(_lock); }
     }
 
     private ThermalFanSnapshot? TryReadRazerEcReadOnly(DateTimeOffset now)

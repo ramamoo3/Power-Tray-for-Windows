@@ -228,8 +228,15 @@ public sealed partial class SafeExecutor
 
                 if (!writeOk)
                 {
-                    // Immediately attempt verified Auto on any partial/failed manual write.
-                    bool reverted = _razerOem.TrySetFanAuto(RazerSafePerfPreset.Balanced, out string revertErr);
+                    // Immediately attempt verified Auto on any partial/failed manual write,
+                    // serialized through _fanDispatchLock so rollback never races EmergencyRevertFanToAuto.
+                    bool reverted;
+                    string revertErr;
+                    lock (_fanDispatchLock)
+                    {
+                        Interlocked.Increment(ref _fanGeneration);
+                        reverted = _razerOem.TrySetFanAuto(RazerSafePerfPreset.Balanced, out revertErr);
+                    }
                     if (reverted)
                     {
                         journalData.PendingOemFanManual = false;
@@ -264,7 +271,12 @@ public sealed partial class SafeExecutor
                 if (!_journal.TrySave(journalData, out string commitErr))
                 {
                     // Journal commit failed after a live manual write -> attempt immediate Auto revert.
-                    bool reverted = _razerOem.TrySetFanAuto(RazerSafePerfPreset.Balanced, out _);
+                    bool reverted;
+                    lock (_fanDispatchLock)
+                    {
+                        Interlocked.Increment(ref _fanGeneration);
+                        reverted = _razerOem.TrySetFanAuto(RazerSafePerfPreset.Balanced, out _);
+                    }
                     return OperationResult.Failed(nameof(SafeOperationId.SetOemFanManualRpm),
                         $"Manual fan set but journal commit failed: {commitErr}", rolledBack: reverted);
                 }
@@ -390,6 +402,10 @@ public sealed partial class SafeExecutor
                 {
                     return OperationResult.Failed(nameof(SafeOperationId.SetOemBatteryChargeLimit), "Verified Razer Blade 16 (0x029F) HID backend is unavailable.");
                 }
+                if (!_razerOem.SupportsNonCoolingOemControls)
+                {
+                    return OperationResult.Failed(nameof(SafeOperationId.SetOemBatteryChargeLimit), "This build only supports cooling and built-in fan presets.");
+                }
 
                 RecoveryJournalData journalData = read.Data;
                 CaptureDeviceIdentityIfMissing(journalData);
@@ -469,6 +485,10 @@ public sealed partial class SafeExecutor
                 {
                     return OperationResult.Failed(nameof(SafeOperationId.SetOemKeyboardBrightness), "Verified Razer Blade 16 (0x029F) HID backend is unavailable.");
                 }
+                if (!_razerOem.SupportsNonCoolingOemControls)
+                {
+                    return OperationResult.Failed(nameof(SafeOperationId.SetOemKeyboardBrightness), "This build only supports cooling and built-in fan presets.");
+                }
 
                 RecoveryJournalData journalData = read.Data;
                 CaptureDeviceIdentityIfMissing(journalData);
@@ -542,6 +562,10 @@ public sealed partial class SafeExecutor
                 if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
                 {
                     return OperationResult.Failed(nameof(SafeOperationId.SetOemLidLogoPower), "Verified Razer Blade 16 (0x029F) HID backend is unavailable.");
+                }
+                if (!_razerOem.SupportsNonCoolingOemControls)
+                {
+                    return OperationResult.Failed(nameof(SafeOperationId.SetOemLidLogoPower), "This build only supports cooling and built-in fan presets.");
                 }
 
                 RecoveryJournalData journalData = read.Data;

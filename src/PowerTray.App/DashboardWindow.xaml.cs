@@ -19,8 +19,6 @@ public partial class DashboardWindow : Window
     private int _activeTabIndex;
     private bool _chartThemesApplied;
     private bool _isDraggingDashFanSlider;
-    private bool _isDraggingBatCareSlider;
-    private bool _isDraggingSetKbdSlider;
 
     private (bool Level1, ProfileId? Active)? _lastProfilesKey;
     private string? _lastGpuAdaptersKey;
@@ -67,6 +65,7 @@ public partial class DashboardWindow : Window
             4 => NavBattery,
             5 => NavDiagnostics,
             6 => NavSettings,
+            7 => NavProcesses,
             _ => NavOverview,
         };
         nav.IsChecked = true;
@@ -85,6 +84,8 @@ public partial class DashboardWindow : Window
     {
         if (PageOverview is null) return;
         _activeTabIndex = idx;
+        DashboardPages.Visibility = idx == 7 ? Visibility.Collapsed : Visibility.Visible;
+        PageProcesses.Visibility = idx == 7 ? Visibility.Visible : Visibility.Collapsed;
         PageOverview.Visibility = idx == 0 ? Visibility.Visible : Visibility.Collapsed;
         PageThermals.Visibility = idx == 1 ? Visibility.Visible : Visibility.Collapsed;
         PagePower.Visibility = idx == 2 ? Visibility.Visible : Visibility.Collapsed;
@@ -167,6 +168,13 @@ public partial class DashboardWindow : Window
                     break;
                 case 6:
                     RefreshSettingsPage(cfg, snap, level1);
+                    break;
+                case 7:
+                    var power = _controller.GetPowerPresentation();
+                    PageProcesses.SetSystemContext(power.IsStale ? "—" : power.BatteryRateText,
+                        snap.CpuPower.PackageWatts.IsAvailable ? snap.CpuPower.PackageWatts.Value : null,
+                        snap.Memory.LoadPercent.IsAvailable ? snap.Memory.LoadPercent.Value : null,
+                        snap.Gpus.FirstOrDefault(g => g.IsDiscrete));
                     break;
             }
         }
@@ -644,8 +652,6 @@ public partial class DashboardWindow : Window
         BatRecentFlow.Text = RecentFlowText();
         BatPowerChart.SetData(samples.Select(s => s.SignedBatteryWatts).ToList());
 
-        BatCareCard.Visibility = Visibility.Collapsed;
-
         BuildBatteryDetailsPanel(bat, snap.CpuPower, snap.Thermal);
     }
 
@@ -690,7 +696,6 @@ public partial class DashboardWindow : Window
             : "Open Thermals & Fans for manual RPM, Auto and presets.";
         if (_controller.HasRazerOemCoexistenceWarning)
             SetOemHardwareStatusText.Text += " Avoid changing fan settings in Synapse at the same time.";
-        SetOemLightingPanel.Visibility = Visibility.Collapsed;
 
         var crash = _controller.CachedCrashGuard;
         FingerprintStatusText.Text =
@@ -774,6 +779,7 @@ public partial class DashboardWindow : Window
 
     private void UpdateGpuResidencyBar()
     {
+        if (_controller is null) return;
         var (_, _, sleepPct, seconds) = _controller.History.RecentTrend();
         if (sleepPct.HasValue)
         {
@@ -790,6 +796,7 @@ public partial class DashboardWindow : Window
 
     private void ApplyChartThemes()
     {
+        PageProcesses.ApplyChartThemes();
         Brush grid = (Brush)FindResource("PbChartGrid");
         Brush bg = (Brush)FindResource("PbChartBg");
         Brush pos = (Brush)FindResource("PbSuccessBrush");
@@ -1172,7 +1179,7 @@ public partial class DashboardWindow : Window
             }
         }
         CurvePlot.SizeChanged += (_, _) => DrawCurve();
-        LoadPoints(_controller.Config.CoolingCurves);
+        LoadPoints(_controller?.Config.CoolingCurves ?? FanCurves.Default);
     }
 
     private void LoadPoints(FanCurves curves)
@@ -1271,84 +1278,6 @@ public partial class DashboardWindow : Window
         {
             _controller.SetOemPerfPreset(preset);
         }
-    }
-
-    private void OnBatCarePresetClick(object sender, RoutedEventArgs e)
-    {
-        if (_updatingUi || sender is not Button btn) return;
-        if (int.TryParse(btn.Tag?.ToString(), out int pct))
-        {
-            _controller.SetOemBatteryChargeLimit(pct);
-        }
-    }
-
-    private void OnBatCareSliderValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        if (_updatingUi || BatCareSliderValText is null) return;
-        int pct = (int)Math.Round(e.NewValue);
-        BatCareSliderValText.Text = pct == 100 ? "100% (Off)" : $"{pct}%";
-    }
-
-    private void OnBatCareDragStarted(object sender, DragStartedEventArgs e) => _isDraggingBatCareSlider = true;
-    private void OnBatCareDragCompleted(object sender, DragCompletedEventArgs e) { _isDraggingBatCareSlider = false; CommitBatCareSlider(); }
-    private void OnBatCareMouseUp(object sender, MouseButtonEventArgs e)
-    {
-        if (!_isDraggingBatCareSlider && !_updatingUi)
-        {
-            Dispatcher.BeginInvoke(() =>
-            {
-                if (!_isDraggingBatCareSlider && !_updatingUi) CommitBatCareSlider();
-            });
-        }
-    }
-    private void OnBatCareKeyUp(object sender, System.Windows.Input.KeyEventArgs e)
-    {
-        if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End or Key.PageUp or Key.PageDown)
-        {
-            CommitBatCareSlider();
-        }
-    }
-    private void CommitBatCareSlider()
-    {
-        int pct = Math.Clamp((int)Math.Round(BatCareSlider.Value), RazerEcProtocol.BatteryCareMinPercent, RazerEcProtocol.BatteryCareMaxPercent);
-        _controller.SetOemBatteryChargeLimit(pct);
-    }
-
-    private void OnSetKbdSliderValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        if (_updatingUi || SetKbdValText is null) return;
-        SetKbdValText.Text = $"{(int)Math.Round(e.NewValue)}%";
-    }
-
-    private void OnSetKbdDragStarted(object sender, DragStartedEventArgs e) => _isDraggingSetKbdSlider = true;
-    private void OnSetKbdDragCompleted(object sender, DragCompletedEventArgs e) { _isDraggingSetKbdSlider = false; CommitSetKbdSlider(); }
-    private void OnSetKbdMouseUp(object sender, MouseButtonEventArgs e)
-    {
-        if (!_isDraggingSetKbdSlider && !_updatingUi)
-        {
-            Dispatcher.BeginInvoke(() =>
-            {
-                if (!_isDraggingSetKbdSlider && !_updatingUi) CommitSetKbdSlider();
-            });
-        }
-    }
-    private void OnSetKbdKeyUp(object sender, System.Windows.Input.KeyEventArgs e)
-    {
-        if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End or Key.PageUp or Key.PageDown)
-        {
-            CommitSetKbdSlider();
-        }
-    }
-    private void CommitSetKbdSlider()
-    {
-        int pct = Math.Clamp((int)Math.Round(SetKbdSlider.Value), 0, 100);
-        _controller.SetOemKeyboardBrightness(pct);
-    }
-
-    private void OnSetLidLogoClick(object sender, RoutedEventArgs e)
-    {
-        if (_updatingUi) return;
-        _controller.SetOemLidLogoPower(SetLidLogoToggle.IsChecked == true);
     }
 
     private void OnOpenWinGraphicsClick(object sender, RoutedEventArgs e) => _controller.OpenWindowsGraphicsSettings();

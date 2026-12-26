@@ -9,6 +9,7 @@
     <SolidColorBrush x:Key="Amber" Color="#F99C31"/>
     <SolidColorBrush x:Key="Alarm" Color="#FF5448"/>
     <SolidColorBrush x:Key="Hot" Color="#D9352D"/>
+    <SolidColorBrush x:Key="HotInk" Color="#F4F5F6"/>
     <SolidColorBrush x:Key="Hover" Color="#292C2D"/>
     <Style TargetType="TextBlock">
         <Setter Property="VerticalAlignment" Value="Center"/>
@@ -97,7 +98,7 @@
                         </Trigger>
                         <MultiTrigger>
                             <MultiTrigger.Conditions><Condition Property="Tag" Value="Performance"/><Condition Property="IsChecked" Value="True"/></MultiTrigger.Conditions>
-                            <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource HotInk}"/>
                         </MultiTrigger>
                         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Shell" Property="BorderBrush" Value="{DynamicResource Ink}"/></Trigger>
                         <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Shell" Property="BorderBrush" Value="{DynamicResource Gold}"/></Trigger>
@@ -167,6 +168,7 @@
         <Setter Property="Template"><Setter.Value>
             <ControlTemplate TargetType="Slider">
                 <Grid Background="Transparent" Cursor="Hand" SnapsToDevicePixels="False">
+                    <local:G3Border x:Name="SliderFocus" CornerRadius="3" BorderThickness="1" BorderBrush="Transparent" Margin="4,0" IsHitTestVisible="False"/>
                     <TickBar Placement="Top" VerticalAlignment="Center" Height="13" Fill="{DynamicResource Edge}" Minimum="2000" Maximum="5000" TickFrequency="500" ReservedSpace="24"/>
                     <TickBar Placement="Top" VerticalAlignment="Center" Height="6" Fill="{DynamicResource Edge}" Minimum="2000" Maximum="5000" TickFrequency="100" ReservedSpace="24"/>
                     <Track x:Name="PART_Track">
@@ -178,6 +180,7 @@
                     </Track>
                 </Grid>
                 <ControlTemplate.Triggers>
+                    <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="SliderFocus" Property="BorderBrush" Value="{DynamicResource Gold}"/></Trigger>
                     <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".55"/></Trigger>
                 </ControlTemplate.Triggers>
             </ControlTemplate>
@@ -214,10 +217,14 @@
                         </ControlTemplate></ToggleButton.Template>
                     </ToggleButton>
                     <ContentPresenter Content="{TemplateBinding SelectionBoxItem}" Margin="8,0,18,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                    <local:G3Border x:Name="ComboFocus" CornerRadius="3" BorderThickness="1" BorderBrush="Transparent" IsHitTestVisible="False"/>
                     <Popup PopupAnimation="{DynamicResource {x:Static SystemParameters.ComboBoxPopupAnimationKey}}" x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" Focusable="False" IsOpen="{TemplateBinding IsDropDownOpen}">
                         <local:G3Border CornerRadius="6" Padding="3" Margin="0,3,0,0" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" MinWidth="{Binding ActualWidth,ElementName=Face}"><ItemsPresenter/></local:G3Border>
                     </Popup>
                 </Grid>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="ComboFocus" Property="BorderBrush" Value="{DynamicResource Gold}"/></Trigger>
+                </ControlTemplate.Triggers>
             </ControlTemplate>
         </Setter.Value></Setter>
     </Style>

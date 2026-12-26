@@ -3,6 +3,28 @@
 All notable changes to **Power Tray for Windows** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.6.2] — 2026-12-26
+
+### Added
+- **Live Processes Tab (`Dashboard → Processes`):** Standard-user, read-only per-process activity viewer tracking CPU share, private/working-set memory, I/O read/write rates, threads, handles, and live D0-only **dGPU VRAM holder badges** with 60-sample sparklines, `150 ms` debounced name/PID search with inline clear button, resizable columns, and a **Compact (9-column) / All (22-column)** toggle. Sampling pauses automatically when the tab or window is hidden.
+- **USB-C PD Low-Input Latch Diagnostics & Forensics:** When a 100 W USB-C supply sustains `≥ 20 W` net battery drain while measured CPU + GPU compute draw is `≤ 30 W` at maximum boost reduction (step 4/4), Power Tray flags a probable USB-C PD / EC low-input latch (noting awake dGPU when applicable), recommends trying the alternate USB-C port, power-cycling the wall charger for 15 s, or restarting Windows, and records rate-limited redacted `[SUPPLY_WARN]` diagnostics.
+- **One-Time Legacy Upgrade Migration (`v1.1`–`v1.3.1` → `v1.6.2`):** Automatically retires legacy Battery Care, keyboard backlight, and lid-logo recovery records on startup (and during Restore) on the cooling-only Windows backend, surfacing the exact original baseline values to verify in Razer Synapse while preserving active Windows power and fan safety obligations.
+
+### Fixed & Hardened
+- **Safety, Governor & Hardware Compatibility:**
+  - Bounded `Win32ThermalFanReader` HID lock acquisition (`400 ms` `Monitor.TryEnter`) across read and mode-query paths (returning an empty snapshot instead of stale unlocked cache on timeout).
+  - Serialized manual-fan failure Auto rollbacks under `_fanDispatchLock` + `_fanGeneration` in `SafeExecutor.OemControls`.
+  - Tolerated absent `PERFEPP1` on non-hybrid CPUs (only when both AC and DC explicitly return `ERROR_FILE_NOT_FOUND` / `ERROR_NOT_FOUND`), keeping half-missing baselines rejected.
+  - Fixed `AdaptiveGovernor` `_connection` tracking for `UsbPdLimited` so the 30 s dwell rule holds after the initial power-source switch, and refreshed `Inventory.ActivePowerSettings` immediately after verified Adaptive applies.
+  - Widened `Win32BatteryReader` rolling `RemainingCapacity` trend window from `30 s` to `90 s` for coarse fuel gauges.
+  - Fixed `scripts/Install-PowerTray.ps1` on Windows PowerShell 5.1 where `$PSScriptRoot` inside `param(...)` resolved empty.
+- **Tray Flyout CDO Polish, Accessibility & Toolchain Hygiene:**
+  - Removed dead read-only Battery Cap / Logo placeholders from the tray flyout and unused `BatCareCard` / `SetOemLightingPanel` blocks from `DashboardWindow`.
+  - Replaced external motifs with original High-Contrast-aware Power Tray branding (`POWER BUS // LIVE TELEMETRY`, geometric power-bus indicator, `NET FLOW` chart label), hid the flyout scrollbar chrome, added `AutomationProperties.Name` to tray toggles, added `HotInk` contrast mapping for High Contrast `Performance`, added gold focus rings to `Slider` and `ComboBox`, preserved circular icon buttons in `G3Border`, and froze static WPF brushes/pens/geometries.
+  - Pinned `global.json` to `.NET 10.0.405`, dropped EOL `net6.0` fallback in `Directory.Build.props`, enabled `<AnalysisLevel>latest</AnalysisLevel>`, and expanded the test suite to **210 automated tests** (including a verbatim `v1.2.3` JSON disk-fixture upgrade test) + **11 installer fixture tests**.
+
+[Install or upgrade](README.md#installation-guide) · [Screenshots](README.md#screenshots--visual-tour)
+
 ## [1.6.1] — 2026-12-26 (Public Beta)
 
 - Buttons, switches and dropdowns now share continuous G3 corners. Switches slide into position, keyboard focus follows the shape of each control, and hover and press feedback ease between states. The new transitions respect Windows animation preferences.
