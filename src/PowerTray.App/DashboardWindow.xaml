@@ -61,63 +61,63 @@
                 <StackPanel DockPanel.Dock="Top">
                     <RadioButton x:Name="NavOverview" Style="{StaticResource PbNavItem}" IsChecked="True" Checked="OnNavChecked" Tag="0" AutomationProperties.Name="Analytics">
                         <StackPanel Orientation="Horizontal">
-                            <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbAccentBrush}" Margin="0,0,9,0">
+                            <local:G3Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbAccentBrush}" Margin="0,0,9,0">
                                 <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE9D9;" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbAccentTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            </Border>
+                            </local:G3Border>
                             <TextBlock Text="Analytics" VerticalAlignment="Center"/>
                         </StackPanel>
                     </RadioButton>
 
                     <RadioButton x:Name="NavThermals" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="1" AutomationProperties.Name="Thermals and Fans">
                         <StackPanel Orientation="Horizontal">
-                            <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbThermalBrush}" Margin="0,0,9,0">
+                            <local:G3Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbThermalBrush}" Margin="0,0,9,0">
                                 <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE9CA;" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbThermalBadgeFg}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            </Border>
+                            </local:G3Border>
                             <TextBlock Text="Thermals &amp; Fans" VerticalAlignment="Center"/>
                         </StackPanel>
                     </RadioButton>
 
                     <RadioButton x:Name="NavPower" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="2" AutomationProperties.Name="Power and Modes">
                         <StackPanel Orientation="Horizontal">
-                            <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbSuccessBrush}" Margin="0,0,9,0">
+                            <local:G3Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbSuccessBrush}" Margin="0,0,9,0">
                                 <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE945;" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbSuccessBadgeFg}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            </Border>
+                            </local:G3Border>
                             <TextBlock Text="Power &amp; Modes" VerticalAlignment="Center"/>
                         </StackPanel>
                     </RadioButton>
 
                     <RadioButton x:Name="NavGpu" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="3" AutomationProperties.Name="GPU and Apps">
                         <StackPanel Orientation="Horizontal">
-                            <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbIndigoBrush}" Margin="0,0,9,0">
+                            <local:G3Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbIndigoBrush}" Margin="0,0,9,0">
                                 <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE7F4;" FontSize="{StaticResource PbFontSm}" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            </Border>
+                            </local:G3Border>
                             <TextBlock Text="GPU &amp; Apps" VerticalAlignment="Center"/>
                         </StackPanel>
                     </RadioButton>
 
                     <RadioButton x:Name="NavBattery" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="4" AutomationProperties.Name="Battery">
                         <StackPanel Orientation="Horizontal">
-                            <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbSuccessBrush}" Margin="0,0,9,0">
+                            <local:G3Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbSuccessBrush}" Margin="0,0,9,0">
                                 <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE83F;" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbSuccessBadgeFg}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            </Border>
+                            </local:G3Border>
                             <TextBlock Text="Battery" VerticalAlignment="Center"/>
                         </StackPanel>
                     </RadioButton>
 
                     <RadioButton x:Name="NavDiagnostics" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="5" AutomationProperties.Name="Diagnostics">
                         <StackPanel Orientation="Horizontal">
-                            <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbTealBrush}" Margin="0,0,9,0">
+                            <local:G3Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbTealBrush}" Margin="0,0,9,0">
                                 <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE9F5;" FontSize="{StaticResource PbFontSm}" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            </Border>
+                            </local:G3Border>
                             <TextBlock Text="Diagnostics" VerticalAlignment="Center"/>
                         </StackPanel>
                     </RadioButton>
 
                     <RadioButton x:Name="NavSettings" Style="{StaticResource PbNavItem}" Checked="OnNavChecked" Tag="6" AutomationProperties.Name="Settings">
                         <StackPanel Orientation="Horizontal">
-                            <Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbGrayBadgeBrush}" Margin="0,0,9,0">
+                            <local:G3Border Width="22" Height="22" CornerRadius="6" Background="{DynamicResource PbGrayBadgeBrush}" Margin="0,0,9,0">
                                 <TextBlock FontFamily="{StaticResource PbIconFont}" Text="&#xE713;" FontSize="{StaticResource PbFontSm}" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            </Border>
+                            </local:G3Border>
                             <TextBlock Text="Settings" VerticalAlignment="Center"/>
                         </StackPanel>
                     </RadioButton>

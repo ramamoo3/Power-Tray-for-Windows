@@ -6,6 +6,7 @@
     <AssemblyName>PowerTray.Tests</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/PowerTray.Windows/GpuPowerSample.cs" Link="GpuPowerSample.cs" />
     <ProjectReference Include="..\..\src\PowerTray.Core\PowerTray.Core.csproj" />
     <ProjectReference Include="..\..\src\PowerTray.Platform\PowerTray.Platform.csproj" />
     <ProjectReference Include="..\..\src\PowerTray.Safety\PowerTray.Safety.csproj" />

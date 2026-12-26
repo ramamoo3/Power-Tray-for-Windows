@@ -907,10 +907,7 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
                     limitW = Math.Round(mgmtMw / 1000.0, 1);
                 }
 
-                if (powerW.HasValue && limitW is > 0)
-                {
-                    powerPct = Math.Round(Math.Clamp(powerW.Value / limitW.Value * 100.0, 0.0, 100.0), 1);
-                }
+                (powerW, powerPct) = GpuPowerSample.Validate(powerW, limitW);
 
                 if (_nvmlGetTemperature is not null && _nvmlGetTemperature(nvmlDevice, 0 /* NVML_TEMPERATURE_GPU */, out uint tc) == 0 && tc is > 0 and < 150)
                 {

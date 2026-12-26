@@ -1,4 +1,4 @@
-<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:local="clr-namespace:PowerTray.App" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <SolidColorBrush x:Key="Panel" Color="#000000"/>
     <SolidColorBrush x:Key="Ink" Color="#F4F5F6"/>
     <SolidColorBrush x:Key="Dim" Color="#B5B9BC"/>
@@ -30,16 +30,16 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
-                    <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="3">
-                        <Border x:Name="Shell" BorderBrush="{TemplateBinding BorderBrush}"
+                    <local:G3Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="3">
+                        <local:G3Border x:Name="Shell" BorderBrush="{TemplateBinding BorderBrush}"
                             BorderThickness="1" CornerRadius="3" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" RecognizesAccessKey="False"/>
-                        </Border>
-                    </Border>
+                        </local:G3Border>
+                    </local:G3Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Shell" Property="BorderBrush" Value="{DynamicResource Ink}"/></Trigger>
                         <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Shell" Property="BorderBrush" Value="{DynamicResource Gold}"/></Trigger>
-                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Opacity" Value=".65"/></Trigger>
+                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Shell" Property="BorderBrush" Value="{DynamicResource Signal}"/></Trigger>
                         <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value=".62"/></Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -64,12 +64,12 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Button">
-                    <Border x:Name="Frame" CornerRadius="3" BorderBrush="Transparent" BorderThickness="1" Background="{TemplateBinding Background}">
+                    <local:G3Border x:Name="Frame" CornerRadius="3" BorderBrush="Transparent" BorderThickness="1" Background="{TemplateBinding Background}">
                         <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
-                    </Border>
+                    </local:G3Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Gold}"/></Trigger>
-                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Frame" Property="Opacity" Value=".75"/></Trigger>
+                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Signal}"/></Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
@@ -82,11 +82,11 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="RadioButton">
-                    <Border x:Name="Surface" CornerRadius="3" Background="{DynamicResource Panel}">
-                        <Border x:Name="Shell" CornerRadius="3" BorderBrush="{DynamicResource Edge}" BorderThickness="1">
+                    <local:G3Border x:Name="Surface" CornerRadius="3" Background="{DynamicResource Panel}">
+                        <local:G3Border x:Name="Shell" CornerRadius="3" BorderBrush="{DynamicResource Edge}" BorderThickness="1">
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                    </Border>
+                        </local:G3Border>
+                    </local:G3Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
                         <Trigger Property="IsChecked" Value="True">
@@ -100,8 +100,8 @@
                             <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
                         </MultiTrigger>
                         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Shell" Property="BorderBrush" Value="{DynamicResource Ink}"/></Trigger>
-                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Shell" Property="BorderBrush" Value="{DynamicResource Ink}"/><Setter TargetName="Shell" Property="BorderThickness" Value="1"/></Trigger>
-                        <Trigger Property="IsPressed" Value="True"><Setter Property="Opacity" Value=".7"/></Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Shell" Property="BorderBrush" Value="{DynamicResource Gold}"/></Trigger>
+                        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Shell" Property="BorderBrush" Value="{DynamicResource Signal}"/></Trigger>
                         <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".59"/></Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -116,14 +116,14 @@
                 <ControlTemplate TargetType="CheckBox">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Background="Transparent" MinHeight="24">
                         <ContentPresenter VerticalAlignment="Center"/>
-                        <Border x:Name="Track" Width="32" Height="16" Margin="6,0,0,0" CornerRadius="8" SnapsToDevicePixels="False" UseLayoutRounding="False" Background="{DynamicResource Hover}">
-                            <Border x:Name="Outline" BorderBrush="{DynamicResource Dim}" BorderThickness="1" CornerRadius="{Binding CornerRadius,ElementName=Track}">
+                        <local:G3Border x:Name="Track" Width="32" Height="16" Margin="6,0,0,0" CornerRadius="8" SnapsToDevicePixels="False" UseLayoutRounding="False" Background="{DynamicResource Hover}">
+                            <local:G3Border x:Name="Outline" BorderBrush="{DynamicResource Dim}" BorderThickness="1" CornerRadius="{Binding CornerRadius,ElementName=Track}">
                                 <Grid Margin="1,0">
                                     <TextBlock x:Name="SwitchText" VerticalAlignment="Center" Foreground="{DynamicResource Ink}" HorizontalAlignment="Right" FontSize="9" Margin="5,0" Visibility="Collapsed" Text="OFF"/>
                                     <Ellipse x:Name="Thumb" Fill="{DynamicResource Ink}" Width="12" Height="12" HorizontalAlignment="Left"/>
                                 </Grid>
-                            </Border>
-                        </Border>
+                            </local:G3Border>
+                        </local:G3Border>
                     </StackPanel>
                     <ControlTemplate.Triggers>
                         <Trigger Property="Tag" Value="Master">
@@ -133,13 +133,20 @@
                             <Setter TargetName="Thumb" Property="Width" Value="16"/><Setter TargetName="Thumb" Property="Height" Value="16"/>
                         </Trigger>
                         <Trigger Property="IsChecked" Value="True">
-                            <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
+                            <Setter TargetName="Thumb" Property="local:G3Border.Travel" Value="16"/>
                             <Setter TargetName="SwitchText" Property="Text" Value="ON"/>
                             <Setter TargetName="SwitchText" Property="HorizontalAlignment" Value="Left"/>
                             <Setter TargetName="SwitchText" Property="Foreground" Value="{DynamicResource Panel}"/>
                             <Setter TargetName="Track" Property="Background" Value="{DynamicResource Signal}"/>
                             <Setter TargetName="Outline" Property="BorderBrush" Value="Transparent"/>
                         </Trigger>
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsChecked" Value="True"/>
+                                <Condition Property="Tag" Value="Master"/>
+                            </MultiTrigger.Conditions>
+                            <Setter TargetName="Thumb" Property="local:G3Border.Travel" Value="26"/>
+                        </MultiTrigger>
                         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Outline" Property="BorderBrush" Value="{DynamicResource Ink}"/></Trigger>
                         <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Outline" Property="BorderBrush" Value="{DynamicResource Gold}"/></Trigger>
                         <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".55"/></Trigger>
@@ -180,9 +187,9 @@
         <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
         <Setter Property="Template"><Setter.Value>
             <ControlTemplate TargetType="ComboBoxItem">
-                <Border x:Name="Item" Background="{DynamicResource Panel}" Padding="8,5">
+                <local:G3Border CornerRadius="4" x:Name="Item" Background="{DynamicResource Panel}" Padding="8,5">
                     <ContentPresenter/>
-                </Border>
+                </local:G3Border>
                 <ControlTemplate.Triggers>
                     <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Item" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
                     <Trigger Property="IsSelected" Value="True"><Setter Property="Foreground" Value="{DynamicResource Signal}"/></Trigger>
@@ -197,15 +204,18 @@
                 <Grid>
                     <ToggleButton x:Name="Face" Focusable="False" Cursor="Hand" IsChecked="{Binding IsDropDownOpen,RelativeSource={RelativeSource TemplatedParent},Mode=TwoWay}">
                         <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
-                            <Border x:Name="Box" BorderThickness="1" CornerRadius="3" BorderBrush="{DynamicResource Edge}" Background="{DynamicResource Panel}">
+                            <local:G3Border x:Name="Box" BorderThickness="1" CornerRadius="3" BorderBrush="{DynamicResource Edge}" Background="{DynamicResource Panel}">
                                 <Path Data="M0 0 H7 L3.5 4 Z" Fill="{DynamicResource Dim}" Margin="0,0,7,0" HorizontalAlignment="Right" VerticalAlignment="Center"/>
-                            </Border>
-                            <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Ink}"/></Trigger></ControlTemplate.Triggers>
+                            </local:G3Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Ink}"/></Trigger>
+                                <Trigger Property="IsChecked" Value="True"><Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Gold}"/></Trigger>
+                            </ControlTemplate.Triggers>
                         </ControlTemplate></ToggleButton.Template>
                     </ToggleButton>
                     <ContentPresenter Content="{TemplateBinding SelectionBoxItem}" Margin="8,0,18,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
-                    <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" Focusable="False" IsOpen="{TemplateBinding IsDropDownOpen}">
-                        <Border Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" MinWidth="{Binding ActualWidth,ElementName=Face}"><ItemsPresenter/></Border>
+                    <Popup PopupAnimation="{DynamicResource {x:Static SystemParameters.ComboBoxPopupAnimationKey}}" x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True" Focusable="False" IsOpen="{TemplateBinding IsDropDownOpen}">
+                        <local:G3Border CornerRadius="6" Padding="3" Margin="0,3,0,0" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" MinWidth="{Binding ActualWidth,ElementName=Face}"><ItemsPresenter/></local:G3Border>
                     </Popup>
                 </Grid>
             </ControlTemplate>

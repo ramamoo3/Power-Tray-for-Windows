@@ -3,6 +3,14 @@
 All notable changes to **Power Tray for Windows** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.6.1] — 2026-12-26 (Public Beta)
+
+- Buttons, switches and dropdowns now share continuous G3 corners. Switches slide into position, keyboard focus follows the shape of each control, and hover and press feedback ease between states. The new transitions respect Windows animation preferences.
+- Power Tray now filters extreme NVIDIA power readings before they reach the dashboard and history. For example, a 588 W sample against a 55 W limit is treated as unavailable. The next valid sample appears immediately. This check adds no GPU polling and changes no power limits.
+- Adaptive power management, the 35% starting boost policy for Portable, dynamic fan curves, thermal watchdog and OEM Auto recovery are unchanged.
+
+[Install or upgrade](README.md#installation-guide) · [Screenshots](README.md#screenshots--visual-tour)
+
 ## [1.6.0] — 2026-12-25 (Public Beta)
 
 Status messages now sit in the sidebar so they stay visible while you scroll. The Battery page aligns charge level and net flow for easier comparison. The power governor, fan curves, thermal watchdog and OEM Auto recovery are unchanged.
