@@ -3,6 +3,18 @@
 All notable changes to **Power Tray for Windows** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.6.3] — 2026-12-26
+
+### Added & Improved
+- **Cryptographically Signed One-Click In-App Updates (ECDSA P-256):**
+  - Pinned Power Tray's NIST P-256 SPKI public key in `ReleaseUpdateService.PinnedReleaseSigningPublicKeyPem` so Power Tray verifies detached `SHA256SUMS.txt.sig` signatures **before** downloading or applying any release package. Releases without a valid detached signature continue to fail closed.
+  - Added zero-dependency signing helper scripts (`scripts/New-ReleaseSigningKey.ps1` and `scripts/Sign-ReleaseChecksums.ps1`) compatible with both PowerShell 7+ (`pwsh`) and Windows PowerShell 5.1 (.NET Framework 4.8).
+  - Updated `.github/workflows/release.yml` to run under the `release` GitHub Environment and automatically sign & verify `SHA256SUMS.txt` → `SHA256SUMS.txt.sig` against the pinned public key when `RELEASE_SIGNING_KEY_PEM` is configured (with clean offline-signing fallback otherwise).
+  - Portable/PowerShell in-app updates now also synchronize `DisplayVersion` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\PowerTray` when the install path matches.
+  - Expanded the automated test suite to **212 tests** (including end-to-end signed update staging, tamper rejection, and PowerShell → `.NET 10` cross-verification tests).
+
+[Install or upgrade](README.md#installation-guide) · [Screenshots](README.md#screenshots--visual-tour)
+
 ## [1.6.2] — 2026-12-26
 
 ### Added

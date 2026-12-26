@@ -7,7 +7,7 @@ Power Tray runs as a standard user. Monitoring is the default. Windows power pla
 - Enable read-only EC temperatures and tachometers independently of fan control. Only the Razer Blade 16 (2023, PID 0x029F) adapter is supported. The live HID transport accepts the built-in fan mode and preset command and the bounded fan target command. No charge-limit or lighting commands are available. Old write permissions do not transfer.
 - The project excludes overclocking, undervolting, firmware changes, BIOS writes, direct register or voltage access, hardware power limit changes and kernel driver installation. Manufacturer thermal protection remains outside the app.
 - Windows thermal counters and read-only per-process counters (`PROCESS_QUERY_LIMITED_INFORMATION`, paused when hidden) are used when available. GPU monitoring uses read-only Windows data and optional NVML telemetry when the device is eligible. Missing readings stay unavailable.
-- Update checks use GitHub. Review diagnostics before sharing them. A structured export removes local executable paths but may still identify hardware or software.
+- Update checks use GitHub. Starting with `v1.6.3`, in-app updates require a valid detached ECDSA P-256 signature (`SHA256SUMS.txt.sig`) verified against the pinned public key in `ReleaseUpdateService.cs` **before** downloading or running any package, plus SHA-256 checksum verification; unsigned or tampered releases always fail closed. Review diagnostics before sharing them. A structured export removes local executable paths but may still identify hardware or software.
 
 ## Recovery and upgrades
 

@@ -202,10 +202,10 @@ internal static partial class Program
         Run("[Audit] RecoveryJournal lock order (OS mutex -> _lock) prevents AB-BA deadlock under contention", TestPreInstallJournalLockOrderNoDeadlock);
         Run("[Audit] FanControlCoordinator.ResumeAfterCancelledShutdown keeps RecoveryPending safe & restores OEM presets", TestPreInstallCancelShutdownAllowsPresetsAgain);
         Run("[Audit] Sidebar icon badges meet WCAG >=4.5:1 in dark/light mode & external EC Manual badges stay honest", TestPreInstallDarkSidebarBadgeContrastAndExternalManual);
-        Run("[Audit] Version 1.6.2 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestReleaseVersionSynced);
+        Run("[Audit] Version 1.6.3 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestReleaseVersionSynced);
         Run("[Audit] Shutdown re-entry guard, journal status sync & flyout Escape button label reset", TestPreInstallShutdownAndEscapeGuards);
         Run("[Audit] Dashboard RecoveryPending fan button gating & Flyout external EC Manual Auto chip fix", TestFinalAuditFanButtonAndAutoChipStates);
-        Run("[Audit] CHANGELOG & README document v1.6.2 release notes accurately", TestFinalAuditReleaseNotesSynced);
+        Run("[Audit] CHANGELOG & README document v1.6.3 release notes accurately", TestFinalAuditReleaseNotesSynced);
 
         // 22. Version Badge & Allowlisted SHA-256 GitHub Releases Updater
         Run("[Updater] TryParseSemVer & URL allowlists enforce strict HTTPS repo/redirect rules", TestUpdaterSemVerAndAllowlists);
@@ -3658,13 +3658,13 @@ internal static partial class Program
     private static void TestReleaseVersionSynced()
     {
         string root = FindRepoRoot();
-        Assert(AppVersionInfo.Current == "1.6.2", $"Expected AppVersionInfo.Current == '1.6.2', got '{AppVersionInfo.Current}'.");
-        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.6.2</Version>", StringComparison.Ordinal),
-            "Directory.Build.props must declare <Version>1.6.2</Version>.");
-        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.6.2\"", StringComparison.Ordinal),
-            "PowerTray.iss must define AppVersion 1.6.2.");
-        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.6.2\"", StringComparison.Ordinal),
-            "Install-PowerTray.ps1 fallback version must be 1.6.2.");
+        Assert(AppVersionInfo.Current == "1.6.3", $"Expected AppVersionInfo.Current == '1.6.3', got '{AppVersionInfo.Current}'.");
+        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.6.3</Version>", StringComparison.Ordinal),
+            "Directory.Build.props must declare <Version>1.6.3</Version>.");
+        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.6.3\"", StringComparison.Ordinal),
+            "PowerTray.iss must define AppVersion 1.6.3.");
+        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.6.3\"", StringComparison.Ordinal),
+            "Install-PowerTray.ps1 fallback version must be 1.6.3.");
     }
 
     private static void TestPreInstallShutdownAndEscapeGuards()
@@ -3712,10 +3712,10 @@ internal static partial class Program
     private static void TestFinalAuditReleaseNotesSynced()
     {
         string root = FindRepoRoot();
-        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.6.2]", StringComparison.Ordinal),
-            "CHANGELOG.md must contain [1.6.2] release notes.");
+        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.6.3]", StringComparison.Ordinal),
+            "CHANGELOG.md must contain [1.6.3] release notes.");
         string readme = File.ReadAllText(Path.Combine(root, "README.md"));
-        Assert(readme.Contains("Key Features Built (v1.6.2)", StringComparison.Ordinal) &&
+        Assert(readme.Contains("Key Features Built (v1.6.3)", StringComparison.Ordinal) &&
                readme.Contains("Razer cooling", StringComparison.Ordinal) && readme.Contains("Save & start curves", StringComparison.Ordinal),
             "README.md must document cooling and the current release.");
     }
@@ -4025,24 +4025,31 @@ internal static partial class Program
         Assert(!ReleaseUpdateService.VerifyDetachedSignature(payload, "not-base64!!!", pubPem), "Malformed Base64 signature must return false.");
         Assert(!ReleaseUpdateService.VerifyDetachedSignature(Array.Empty<byte>(), sigB64, pubPem), "Empty payload must return false.");
 
-        // Default build ships with no pinned key -> DownloadAndStageUpdateAsync MUST fail closed.
-        Assert(!ReleaseUpdateService.IsCryptographicAuthenticityConfigured, "Pinned key must remain null until offline signing is provisioned.");
+        // Pinned ECDSA P-256 public key must be configured and valid, while unsigned releases MUST still fail closed.
+        Assert(ReleaseUpdateService.IsCryptographicAuthenticityConfigured &&
+               !string.IsNullOrWhiteSpace(ReleaseUpdateService.PinnedReleaseSigningPublicKeyPem),
+            "Pinned release signing public key must be configured.");
+        using (var pinnedCheck = System.Security.Cryptography.ECDsa.Create())
+        {
+            pinnedCheck.ImportFromPem(ReleaseUpdateService.PinnedReleaseSigningPublicKeyPem!.AsSpan());
+            Assert(pinnedCheck.KeySize == 256, $"Pinned ECDSA key must be NIST P-256 (256-bit), got {pinnedCheck.KeySize}.");
+        }
         string dir = NewTempDir();
         try
         {
             File.WriteAllText(Path.Combine(dir, "PowerTray.exe"), "stub");
             using var svc = new ReleaseUpdateService();
             var unsignedCheck = new UpdateCheckResult(
-                UpdateCheckStatus.UpdateAvailable, "1.2.4", "1.3.0", "notes", ReleaseUpdateService.ReleasesPageUrl,
-                new ReleaseAssetInfo("PowerTray-Portable-1.3.0-win-x64.zip", "https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.3.0/PowerTray-Portable-1.3.0-win-x64.zip", 100),
-                new ReleaseAssetInfo("SHA256SUMS.txt", "https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.3.0/SHA256SUMS.txt", 100),
+                UpdateCheckStatus.UpdateAvailable, "1.6.2", "1.6.3", "notes", ReleaseUpdateService.ReleasesPageUrl,
+                new ReleaseAssetInfo("PowerTray-Portable-1.6.3-win-x64.zip", "https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.6.3/PowerTray-Portable-1.6.3-win-x64.zip", 100),
+                new ReleaseAssetInfo("SHA256SUMS.txt", "https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.6.3/SHA256SUMS.txt", 100),
                 "Update available", DateTimeOffset.UtcNow);
             var blocked = svc.DownloadAndStageUpdateAsync(unsignedCheck, dir).GetAwaiter().GetResult();
             Assert(!blocked.Succeeded && blocked.Message.Contains("not yet cryptographically signed", StringComparison.OrdinalIgnoreCase),
-                $"Unsigned update must fail closed: {blocked.Message}");
+                $"Unsigned update missing SHA256SUMS.txt.sig must fail closed: {blocked.Message}");
 
             var missingSig = svc.DownloadAndStageUpdateAsync(unsignedCheck, dir, pinnedPublicKeyPemOverride: pubPem).GetAwaiter().GetResult();
-            Assert(!missingSig.Succeeded, "Release missing SHA256SUMS.txt.sig must fail closed even when key is pinned.");
+            Assert(!missingSig.Succeeded, "Release missing SHA256SUMS.txt.sig must fail closed even with override key.");
         }
         finally { Directory.Delete(dir, true); }
     }

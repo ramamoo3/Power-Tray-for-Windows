@@ -59,11 +59,15 @@ public sealed class ReleaseUpdateService : IDisposable
     public const string SignatureFileName = "SHA256SUMS.txt.sig";
 
     /// <summary>
-    /// Pinned offline ECDSA P-256 SPKI PEM public key used to verify SHA256SUMS.txt.sig.
-    /// Intentionally null until a dedicated offline release-signing key is provisioned; while null,
-    /// automatic in-app installation fails closed (check-only + open GitHub Releases).
+    /// Pinned ECDSA P-256 SPKI PEM public key used to verify SHA256SUMS.txt.sig on GitHub Releases.
+    /// Releases without a valid detached signature fail closed (check-only + open GitHub Releases).
     /// </summary>
-    public const string? PinnedReleaseSigningPublicKeyPem = null;
+    public const string? PinnedReleaseSigningPublicKeyPem = """
+        -----BEGIN PUBLIC KEY-----
+        MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEpp/yQyS6WBL3WwmHYnnVI/9qViqs
+        7hiG8C0d+9LQvycdcaeRzMBxx8LaGPuQiAvWpZw49QSf96G/seCTHQBOAw==
+        -----END PUBLIC KEY-----
+        """;
 
     public static bool IsCryptographicAuthenticityConfigured => !string.IsNullOrWhiteSpace(PinnedReleaseSigningPublicKeyPem);
 
@@ -311,8 +315,11 @@ public sealed class ReleaseUpdateService : IDisposable
 
             if (!IsCryptographicAuthenticityConfigured || sigAsset is null)
             {
+                string reason = !IsCryptographicAuthenticityConfigured
+                    ? "Automatic in-app install is disabled in this build (no pinned signing key)."
+                    : $"This release does not include a detached signature ({SignatureFileName}).";
                 return new UpdateCheckResult(UpdateCheckStatus.UpdateAvailable, currentVersion, latestStr, body, safePageUrl, zipAsset, sumsAsset,
-                    $"Update available: v{latestStr} (installed v{currentVersion}). Automatic in-app install is disabled until releases are cryptographically signed — download from GitHub Releases.", ts,
+                    $"Update available: v{latestStr} (installed v{currentVersion}). {reason} Download manually from GitHub Releases.", ts,
                     SetupExeAsset: setupAsset, SignatureAsset: sigAsset);
             }
 
@@ -862,6 +869,17 @@ try {{
     $tmpManifest = ""$manifestPath.$PID.tmp""
     [System.IO.File]::WriteAllText($tmpManifest, ($manifest | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
     Move-Item -LiteralPath $tmpManifest -Destination $manifestPath -Force
+
+    # Keep Windows Settings -> Installed Apps DisplayVersion in sync for PowerShell installs.
+    try {{
+        $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PowerTray'
+        if (Test-Path -LiteralPath $uninstallKey) {{
+            $regLoc = (Get-ItemProperty -LiteralPath $uninstallKey -Name 'InstallLocation' -ErrorAction SilentlyContinue).InstallLocation
+            if ($regLoc -and $regLoc.TrimEnd('\').Equals($installDir.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {{
+                Set-ItemProperty -LiteralPath $uninstallKey -Name 'DisplayVersion' -Value $targetVersion -ErrorAction SilentlyContinue
+            }}
+        }}
+    }} catch {{ }}
 
     $proc = Start-Process -FilePath $exePath -WorkingDirectory $installDir -PassThru
     Start-Sleep -Seconds 2

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 1.6.2)'
+        description: 'Release version (e.g. 1.6.3)'
         required: true
-        default: '1.6.2'
+        default: '1.6.3'
       prerelease:
         description: 'Mark GitHub release as prerelease'
         type: boolean
@@ -22,6 +22,7 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
+    environment: release
     permissions:
       contents: write
       id-token: write
@@ -47,7 +48,7 @@ jobs:
             $v = $tag.TrimStart('v')
           }
           if ($v -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
-            Write-Error "Invalid release version format: '$v'. Expected SemVer (e.g. 1.6.2 or 1.6.2-beta.1)."
+            Write-Error "Invalid release version format: '$v'. Expected SemVer (e.g. 1.6.3 or 1.6.3-beta.1)."
             exit 1
           }
           $isPre = if (($v -match '-') -or ($env:INPUT_PRERELEASE -eq 'true')) { 'true' } else { 'false' }
@@ -163,6 +164,25 @@ jobs:
           $hashes | Out-File -FilePath "dist/release/SHA256SUMS.txt" -Encoding ascii
           Get-Content "dist/release/SHA256SUMS.txt"
 
+      - name: Sign SHA256SUMS.txt (Detached ECDSA P-256)
+        id: sign
+        shell: pwsh
+        env:
+          RELEASE_SIGNING_KEY_PEM: ${{ secrets.RELEASE_SIGNING_KEY_PEM }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:RELEASE_SIGNING_KEY_PEM)) {
+            Write-Warning "RELEASE_SIGNING_KEY_PEM secret is not configured. Release will publish without SHA256SUMS.txt.sig until signed offline with scripts/Sign-ReleaseChecksums.ps1."
+            "signed=false" >> $env:GITHUB_OUTPUT
+          } else {
+            & pwsh -NoProfile -File scripts/Sign-ReleaseChecksums.ps1 `
+              -ChecksumsPath "dist/release/SHA256SUMS.txt" `
+              -SignatureOutPath "dist/release/SHA256SUMS.txt.sig" `
+              -PrivateKeyEnvVar "RELEASE_SIGNING_KEY_PEM" `
+              -VerifySourcePath "src/PowerTray.Core/ReleaseUpdateService.cs"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "signed=true" >> $env:GITHUB_OUTPUT
+          }
+
       - name: Attest Build Provenance
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
         with:
@@ -184,11 +204,9 @@ jobs:
 
             ### What's new
 
-            - **Live Processes Tab (`Dashboard → Processes`):** Standard-user, read-only per-process CPU, memory, I/O, thread/handle, and live D0-only **dGPU VRAM holder** telemetry with 60-sample sparklines, debounced filtering, resizable columns, and a Compact (9-column) / All (22-column) toggle. Pauses automatically when hidden.
-            - **USB-C PD Low-Input Latch Diagnostics & Forensics:** Detects when a 100 W USB-C connection sustains `≥ 20 W` battery drain while CPU + GPU compute draw stays `≤ 30 W` at minimum boost, explains the probable PD/EC latch with actionable recovery steps, logs rate-limited redacted `[SUPPLY_WARN]` entries, and widens the battery capacity trend window to 90 s.
-            - **Seamless Upgrade Migration (`v1.1`–`v1.3.1` → `v1.6.2`):** Automatically retires legacy Battery Care / backlight / lid-logo journal records on startup (and during Restore) with an explicit reminder of your original baseline values to verify in Razer Synapse — preventing upgrades or uninstalls from trapping `CrashGuard`.
-            - **Broader Hardware Compatibility & Safety Hardening:** Supports non-hybrid CPUs without `PERFEPP1`, replaces unbounded HID read locks with bounded 400 ms acquisition, serializes manual fan failure rollbacks under `_fanDispatchLock`, fixes `UsbPdLimited` 30 s governor dwell tracking, and fixes a PowerShell 5.1 default-path bug in `Install-PowerTray.ps1`.
-            - **Tray Flyout Polish & Accessibility:** Removed legacy read-only footer placeholders, replaced external motifs with original High-Contrast-aware Power Tray branding, hid scrollbar chrome, added `HotInk` contrast tokens and gold keyboard focus rings on sliders and dropdowns, preserved circular icon buttons in `G3Border`, and verified **210 automated tests** + **11 installer fixture tests** on `.NET 10.0.405` with zero warnings.
+            - **Cryptographically Signed One-Click In-App Updates (ECDSA P-256):** Pinned Power Tray's release signing public key in `ReleaseUpdateService`, added zero-dependency signing scripts (`scripts/New-ReleaseSigningKey.ps1` & `scripts/Sign-ReleaseChecksums.ps1`), and wired automated detached `SHA256SUMS.txt.sig` signing + verification into the `release` GitHub Environment. After installing `v1.6.3` once, future releases verify ECDSA P-256 + SHA-256 directly inside the app and update in one click (keeping fail-closed rejection for unsigned or tampered releases).
+            - **Installed Apps Version Sync:** Portable/PowerShell in-app updates now also update `DisplayVersion` in `HKCU\...\Uninstall\PowerTray` when the install directory matches.
+            - Includes all `v1.6.2` upgrades: live **Processes** tab with D0-only dGPU VRAM holders, USB-C PD low-input latch diagnostics, automatic one-time `v1.1–v1.3.1` legacy record migration, non-hybrid CPU `PERFEPP1` support, bounded HID locks, original High-Contrast-aware tray branding, and **212 automated tests** + **11 installer fixtures**.
 
             [View screenshots](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/README.md#screenshots--visual-tour)
 
@@ -205,7 +223,7 @@ jobs:
             ### Downloads (Self-Contained Windows 11 x64 — No .NET Runtime Required)
             - **Installer (Recommended):** `PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe` — Standard-user Windows installer (Start Menu shortcut, Windows Installed Apps entry, restore-first uninstaller with timeout & interactive override).
             - **Portable ZIP:** `PowerTray-Portable-${{ steps.ver.outputs.version }}-win-x64.zip` — Extract anywhere and run `PowerTray.exe`.
-            - **Verification:** `SHA256SUMS.txt` — SHA-256 checksums for every release binary.
+            - **Verification:** `SHA256SUMS.txt` + detached ECDSA P-256 signature `SHA256SUMS.txt.sig` for cryptographic verification and one-click in-app updates.
 
             ### Verify Download Integrity & Provenance
             ```powershell
@@ -213,10 +231,10 @@ jobs:
             gh attestation verify .\PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe --repo ramamoo3/Power-Tray-for-Windows
             ```
 
-            > **Note on signing & SmartScreen:** Because releases are not yet Authenticode-signed or detached-ECDSA-signed, Windows SmartScreen may show a one-time *"Windows protected your PC"* notice, and automatic in-app self-update remains intentionally disabled (button opens GitHub Releases). Verify the checksum and build provenance before running the installer.
+            > **Note on Windows SmartScreen & In-App Updates:** Starting with `v1.6.3`, in-app updates verify a pinned ECDSA P-256 detached signature (`SHA256SUMS.txt.sig`) before downloading or installing packages (releases missing a valid signature still fail closed). Windows SmartScreen on a first-time browser download of `PowerTray-Setup.exe` is controlled separately by Microsoft Authenticode and may show a one-time *"Windows protected your PC"* notice until Authenticode signing is added.
 
             See [`CHANGELOG.md`](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/CHANGELOG.md) for full details.
           files: |
             dist/release/PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe
             dist/release/PowerTray-Portable-${{ steps.ver.outputs.version }}-win-x64.zip
-            dist/release/SHA256SUMS.txt
+            dist/release/SHA256SUMS.txt*

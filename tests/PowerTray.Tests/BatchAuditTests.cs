@@ -25,6 +25,8 @@ internal static partial class Program
     private static void RegisterBatch3Tests()
     {
         Run("[Audit Batch 3] Flyout a11y, High Contrast Performance, original branding, G3Border circles, frozen resources & toolchain hygiene", TestBatch3FlyoutCdoAndToolchainInvariants);
+        Run("[v1.6.3] Signed in-app updater end-to-end staging, tamper rejection & Installed Apps DisplayVersion sync", TestSignedUpdaterEndToEndAndTamperRejection);
+        Run("[v1.6.3] PowerShell ECDSA P-256 signing scripts cross-verify cleanly with .NET 10 ReleaseUpdateService", TestSigningScriptsCrossVerifyWithDotNet10);
     }
 
     private static void TestBatch3FlyoutCdoAndToolchainInvariants()
@@ -80,6 +82,150 @@ internal static partial class Program
                ciYml.Contains("--roll-forward disable --force", StringComparison.Ordinal) &&
                relYml.Contains("--roll-forward disable --force", StringComparison.Ordinal),
             "Toolchain must pin global.json, drop EOL net6.0 fallback, enable AnalysisLevel=latest, and pass --force in CI/Release workflows.");
+    }
+
+    private static void TestSignedUpdaterEndToEndAndTamperRejection()
+    {
+        string dir = NewTempDir();
+        string? stagedWorkRoot = null;
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "PowerTray.exe"), "old-binary");
+
+            // Create an in-memory valid portable update ZIP.
+            byte[] zipBytes;
+            using (var ms = new MemoryStream())
+            {
+                using (var archive = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    var exeEntry = archive.CreateEntry("PowerTray.exe");
+                    using (var sw = new StreamWriter(exeEntry.Open())) sw.Write("new-binary-9.9.9");
+                    var cliEntry = archive.CreateEntry("PowerTray.Cli.exe");
+                    using (var sw = new StreamWriter(cliEntry.Open())) sw.Write("new-cli-9.9.9");
+                }
+                zipBytes = ms.ToArray();
+            }
+
+            string zipSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(zipBytes)).ToLowerInvariant();
+            byte[] sumsBytes = System.Text.Encoding.UTF8.GetBytes($"{zipSha}  PowerTray-Portable-9.9.9-win-x64.zip\n");
+
+            using var ecdsa = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+            string pubPem = new string(System.Security.Cryptography.PemEncoding.Write("PUBLIC KEY", ecdsa.ExportSubjectPublicKeyInfo()));
+            string validSig = Convert.ToBase64String(ecdsa.SignData(sumsBytes, System.Security.Cryptography.HashAlgorithmName.SHA256));
+            string badSig = Convert.ToBase64String(ecdsa.SignData(System.Text.Encoding.UTF8.GetBytes("tampered"), System.Security.Cryptography.HashAlgorithmName.SHA256));
+
+            string baseUrl = "https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v9.9.9/";
+            var check = new UpdateCheckResult(
+                UpdateCheckStatus.UpdateAvailable, "1.6.3", "9.9.9", "notes", ReleaseUpdateService.ReleasesPageUrl,
+                new ReleaseAssetInfo("PowerTray-Portable-9.9.9-win-x64.zip", baseUrl + "PowerTray-Portable-9.9.9-win-x64.zip", zipBytes.Length),
+                new ReleaseAssetInfo("SHA256SUMS.txt", baseUrl + "SHA256SUMS.txt", sumsBytes.Length),
+                "Update available", DateTimeOffset.UtcNow,
+                SignatureAsset: new ReleaseAssetInfo("SHA256SUMS.txt.sig", baseUrl + "SHA256SUMS.txt.sig", validSig.Length));
+
+            // 1. Tampered signature must fail BEFORE downloading the ZIP!
+            bool downloadedZipOnBadSig = false;
+            using (var badHttp = new System.Net.Http.HttpClient(new StubHttpMessageHandler(req =>
+            {
+                string url = req.RequestUri!.AbsoluteUri;
+                if (url.EndsWith("SHA256SUMS.txt", StringComparison.Ordinal))
+                    return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.ByteArrayContent(sumsBytes) };
+                if (url.EndsWith("SHA256SUMS.txt.sig", StringComparison.Ordinal))
+                    return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.StringContent(badSig) };
+                downloadedZipOnBadSig = true;
+                return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.ByteArrayContent(zipBytes) };
+            })))
+            using (var svc = new ReleaseUpdateService(badHttp))
+            {
+                var rejected = svc.DownloadAndStageUpdateAsync(check, dir, pinnedPublicKeyPemOverride: pubPem).GetAwaiter().GetResult();
+                Assert(!rejected.Succeeded && rejected.Message.Contains("signature verification FAILED", StringComparison.OrdinalIgnoreCase),
+                    $"Tampered signature must fail closed: {rejected.Message}");
+                Assert(!downloadedZipOnBadSig, "Updater must NOT download executable/ZIP when signature fails.");
+            }
+
+            // 2. Valid signed release must verify ECDSA + SHA-256, stage files, and generate DisplayVersion-aware Apply-Update.ps1!
+            using (var goodHttp = new System.Net.Http.HttpClient(new StubHttpMessageHandler(req =>
+            {
+                string url = req.RequestUri!.AbsoluteUri;
+                if (url.EndsWith("SHA256SUMS.txt", StringComparison.Ordinal))
+                    return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.ByteArrayContent(sumsBytes) };
+                if (url.EndsWith("SHA256SUMS.txt.sig", StringComparison.Ordinal))
+                    return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.StringContent(validSig) };
+                return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.ByteArrayContent(zipBytes) };
+            })))
+            using (var svc = new ReleaseUpdateService(goodHttp))
+            {
+                var ok = svc.DownloadAndStageUpdateAsync(check, dir, pinnedPublicKeyPemOverride: pubPem).GetAwaiter().GetResult();
+                Assert(ok.Succeeded && !string.IsNullOrWhiteSpace(ok.ScriptPath) && File.Exists(ok.ScriptPath),
+                    $"Valid signed update staging failed: {ok.Message}");
+                stagedWorkRoot = Path.GetDirectoryName(ok.ScriptPath);
+                string psScript = File.ReadAllText(ok.ScriptPath!);
+                Assert(psScript.Contains("DisplayVersion", StringComparison.Ordinal) &&
+                       psScript.Contains("powertray-install-manifest.json", StringComparison.Ordinal),
+                    "Apply-Update.ps1 must update both manifest and Installed Apps DisplayVersion.");
+            }
+        }
+        finally
+        {
+            if (!string.IsNullOrEmpty(stagedWorkRoot) && Directory.Exists(stagedWorkRoot)) Directory.Delete(stagedWorkRoot, true);
+            Directory.Delete(dir, true);
+        }
+    }
+
+    private static void TestSigningScriptsCrossVerifyWithDotNet10()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string root = FindRepoRoot();
+        string keygenScript = Path.Combine(root, "scripts", "New-ReleaseSigningKey.ps1");
+        string signScript = Path.Combine(root, "scripts", "Sign-ReleaseChecksums.ps1");
+        Assert(File.Exists(keygenScript) && File.Exists(signScript), "Release signing scripts must exist.");
+
+        string dir = NewTempDir();
+        try
+        {
+            string psExe = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+            void RunPs(string scriptPath, params string[] extraArgs)
+            {
+                var psi = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = psExe,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true,
+                };
+                psi.ArgumentList.Add("-NoProfile");
+                psi.ArgumentList.Add("-ExecutionPolicy");
+                psi.ArgumentList.Add("Bypass");
+                psi.ArgumentList.Add("-File");
+                psi.ArgumentList.Add(scriptPath);
+                foreach (string a in extraArgs) psi.ArgumentList.Add(a);
+                using var p = System.Diagnostics.Process.Start(psi)!;
+                string stdout = p.StandardOutput.ReadToEnd();
+                string stderr = p.StandardError.ReadToEnd();
+                p.WaitForExit(15000);
+                Assert(p.ExitCode == 0, $"{Path.GetFileName(scriptPath)} failed (exit {p.ExitCode}): {stdout} {stderr}");
+            }
+
+            RunPs(keygenScript, "-OutputDir", dir);
+            string privPath = Path.Combine(dir, "release-signing-private.pem");
+            string pubPath = Path.Combine(dir, "release-signing-public.pem");
+            string sumsPath = Path.Combine(dir, "SHA256SUMS.txt");
+            string sigPath = Path.Combine(dir, "SHA256SUMS.txt.sig");
+
+            byte[] payload = System.Text.Encoding.UTF8.GetBytes("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  PowerTray-Setup-1.6.3-x64.exe\r\n");
+            File.WriteAllBytes(sumsPath, payload);
+
+            RunPs(signScript, "-ChecksumsPath", sumsPath, "-SignatureOutPath", sigPath, "-PrivateKeyPath", privPath, "-VerifyPublicKeyPath", pubPath);
+
+            string pubPem = File.ReadAllText(pubPath);
+            string sigB64 = File.ReadAllText(sigPath);
+            Assert(ReleaseUpdateService.VerifyDetachedSignature(payload, sigB64, pubPem),
+                "Signature produced by Sign-ReleaseChecksums.ps1 must verify in .NET 10 ReleaseUpdateService.VerifyDetachedSignature.");
+            byte[] tampered = System.Text.Encoding.UTF8.GetBytes("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdee  PowerTray-Setup-1.6.3-x64.exe\r\n");
+            Assert(!ReleaseUpdateService.VerifyDetachedSignature(tampered, sigB64, pubPem),
+                "Tampered SHA256SUMS.txt must fail .NET 10 verification.");
+        }
+        finally { Directory.Delete(dir, true); }
     }
 
     private static void TestBatch2ProcessAnalyticsInvariants()

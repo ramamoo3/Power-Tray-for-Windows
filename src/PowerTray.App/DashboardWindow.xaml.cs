@@ -735,7 +735,7 @@ public partial class DashboardWindow : Window
             BtnApplyUpdate.Visibility = Visibility.Visible;
             BtnApplyUpdate.IsEnabled = !checking && !applying;
             BtnApplyUpdate.Content = $"Download v{upd!.LatestVersion} on GitHub…";
-            BtnApplyUpdate.ToolTip = "Automatic in-app install is disabled until releases are cryptographically signed. Download from GitHub Releases and verify SHA256SUMS.txt.";
+            BtnApplyUpdate.ToolTip = "This release does not include a verified detached signature (SHA256SUMS.txt.sig). Download manually from GitHub Releases and verify SHA256SUMS.txt.";
         }
         else
         {
