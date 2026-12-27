@@ -11,8 +11,31 @@ internal static partial class Program
     private static int _passed;
     private static int _failed;
 
-    private static int Main()
+    // Run after signing, outside the step that has access to the private key.
+    private static int VerifyRelease(string directory)
     {
+        string manifest = Path.Combine(directory, ReleaseUpdateService.ChecksumsFileName);
+        byte[] bytes = File.ReadAllBytes(manifest);
+        string signature = File.ReadAllText(Path.Combine(directory, ReleaseUpdateService.SignatureFileName));
+        if (!ReleaseUpdateService.VerifyDetachedSignature(bytes, signature, ReleaseUpdateService.PinnedReleaseSigningPublicKeyPem ?? string.Empty))
+            throw new InvalidDataException("Updater rejected the release signature.");
+
+        string sums = System.Text.Encoding.UTF8.GetString(bytes);
+        string version = AppVersionInfo.Current;
+        foreach (string name in new[] { $"PowerTray-Setup-{version}-x64.exe", $"PowerTray-Portable-{version}-win-x64.zip" })
+        {
+            if (!ReleaseUpdateService.ParseSha256Sums(sums, name, out string hash) ||
+                !ReleaseUpdateService.VerifyFileSha256(Path.Combine(directory, name), hash))
+                throw new InvalidDataException($"Updater rejected {name}.");
+            Console.WriteLine($"Updater verified {name}");
+        }
+        return 0;
+    }
+
+    private static int Main(string[] args)
+    {
+        if (args is ["--verify-release", var directory]) return VerifyRelease(directory);
+        if (args.Length != 0) throw new ArgumentException("Unknown test runner arguments.");
         Console.WriteLine("Power Tray Automated Test Suite (Zero External Dependencies)");
         Console.WriteLine(new string('=', 64));
 

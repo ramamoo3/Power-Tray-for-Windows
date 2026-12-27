@@ -10,6 +10,10 @@ on:
         description: 'Release version (e.g. 1.6.5)'
         required: true
         default: '1.6.5'
+      verify_only:
+        description: 'Build, sign and verify without publishing'
+        type: boolean
+        default: true
       prerelease:
         description: 'Mark GitHub release as prerelease'
         type: boolean
@@ -171,19 +175,23 @@ jobs:
           RELEASE_SIGNING_KEY_PEM: ${{ secrets.RELEASE_SIGNING_KEY_PEM }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:RELEASE_SIGNING_KEY_PEM)) {
-            Write-Warning "RELEASE_SIGNING_KEY_PEM secret is not configured. Release will publish without SHA256SUMS.txt.sig until signed offline with scripts/Sign-ReleaseChecksums.ps1."
-            "signed=false" >> $env:GITHUB_OUTPUT
-          } else {
-            & pwsh -NoProfile -File scripts/Sign-ReleaseChecksums.ps1 `
-              -ChecksumsPath "dist/release/SHA256SUMS.txt" `
-              -SignatureOutPath "dist/release/SHA256SUMS.txt.sig" `
-              -PrivateKeyEnvVar "RELEASE_SIGNING_KEY_PEM" `
-              -VerifySourcePath "src/PowerTray.Core/ReleaseUpdateService.cs"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            "signed=true" >> $env:GITHUB_OUTPUT
+            throw "Missing release signing secret. Refusing to publish unsigned packages."
           }
+          & pwsh -NoProfile -File scripts/Sign-ReleaseChecksums.ps1 `
+            -ChecksumsPath "dist/release/SHA256SUMS.txt" `
+            -SignatureOutPath "dist/release/SHA256SUMS.txt.sig" `
+            -PrivateKeyEnvVar "RELEASE_SIGNING_KEY_PEM" `
+            -VerifySourcePath "src/PowerTray.Core/ReleaseUpdateService.cs"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify signed downloads with the in-app updater
+        shell: pwsh
+        run: |
+          dotnet exec tests/PowerTray.Tests/bin/Release/net10.0/PowerTray.Tests.dll --verify-release dist/release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Attest Build Provenance
+        if: github.event_name == 'push' || inputs.verify_only == false
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
         with:
           subject-path: |
@@ -191,6 +199,7 @@ jobs:
             dist/release/PowerTray-Portable-${{ steps.ver.outputs.version }}-win-x64.zip
 
       - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.verify_only == false
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
@@ -223,7 +232,7 @@ jobs:
             ### Downloads (Self-Contained Windows 11 x64 — No .NET Runtime Required)
             - **Installer (Recommended):** `PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe` — Standard-user Windows installer (Start Menu shortcut, Windows Installed Apps entry, restore-first uninstaller with timeout & interactive override).
             - **Portable ZIP:** `PowerTray-Portable-${{ steps.ver.outputs.version }}-win-x64.zip` — Extract anywhere and run `PowerTray.exe`.
-            - **Verification:** `SHA256SUMS.txt` lists both downloads. In-app updates also require `SHA256SUMS.txt.sig`. If it is absent, follow the manual verification steps below.
+            - **Verification:** `SHA256SUMS.txt` lists both downloads. In-app updates also require `SHA256SUMS.txt.sig`. Power Tray verifies this signature before downloading either package.
 
             ### Verify Download Integrity & Provenance
             ```powershell
@@ -238,4 +247,5 @@ jobs:
           files: |
             dist/release/PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe
             dist/release/PowerTray-Portable-${{ steps.ver.outputs.version }}-win-x64.zip
-            dist/release/SHA256SUMS.txt*
+            dist/release/SHA256SUMS.txt
+            dist/release/SHA256SUMS.txt.sig
