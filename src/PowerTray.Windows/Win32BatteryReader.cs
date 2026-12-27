@@ -229,6 +229,25 @@ public sealed class Win32BatteryReader : IBatteryReader
         out uint lpBytesReturned,
         IntPtr lpOverlapped);
 
+    /// <summary>
+    /// Fast, lock-free kernel memory check of AC line status (zero IOCTL, zero HID).
+    /// Used on PowerModes.StatusChange to detect Battery -> AC plug-in settle windows
+    /// without blocking the Windows SystemEvents thread.
+    /// </summary>
+    public bool? ReadQuickAcOnline()
+    {
+        if (!GetSystemPowerStatus(out SystemPowerStatus sps))
+        {
+            return null;
+        }
+        return sps.ACLineStatus switch
+        {
+            0 => false,
+            1 => true,
+            _ => null,
+        };
+    }
+
     public BatterySnapshot ReadBattery()
     {
         Measurement<bool> isAc = Measurement<bool>.Unavailable("GetSystemPowerStatus");

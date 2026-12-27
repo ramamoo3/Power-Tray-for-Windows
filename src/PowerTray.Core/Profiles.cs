@@ -40,7 +40,7 @@ public static class ProfileCatalog
                 BoostPolicyPercent: new WindowsPercent(0),
                 MinProcessorPercent: new WindowsPercent(5),
                 MaxProcessorPercent: new WindowsPercent(100),
-                PcieAspm: PcieAspmMode.MaximumPowerSavings,
+                PcieAspm: PcieAspmMode.Off,
                 OverlayMode: WindowsPowerModeOverlay.BestPowerEfficiency,
                 PreferredRefreshHz: 60,
                 PreferIntegratedGpu: true,
@@ -57,7 +57,7 @@ public static class ProfileCatalog
                 BoostPolicyPercent: new WindowsPercent(35),
                 MinProcessorPercent: new WindowsPercent(5),
                 MaxProcessorPercent: new WindowsPercent(100),
-                PcieAspm: PcieAspmMode.MaximumPowerSavings,
+                PcieAspm: PcieAspmMode.Off,
                 OverlayMode: WindowsPowerModeOverlay.BestPowerEfficiency,
                 PreferredRefreshHz: 60,
                 PreferIntegratedGpu: true,
@@ -74,7 +74,7 @@ public static class ProfileCatalog
                 BoostPolicyPercent: new WindowsPercent(60),
                 MinProcessorPercent: new WindowsPercent(5),
                 MaxProcessorPercent: new WindowsPercent(100),
-                PcieAspm: PcieAspmMode.ModeratePowerSavings,
+                PcieAspm: PcieAspmMode.Off,
                 OverlayMode: WindowsPowerModeOverlay.Balanced,
                 PreferredRefreshHz: null,
                 PreferIntegratedGpu: false,
@@ -164,7 +164,7 @@ public static class ProfileCatalog
         int newBoostPol = basePolicy.BoostMode == CpuBoostMode.Disabled
             ? 0 : Math.Min(policy, basePolicy.BoostPolicyPercent.Value);
         CpuBoostMode boost = newBoostPol == 0 ? CpuBoostMode.Disabled : CpuBoostMode.EfficientEnabled;
-        PcieAspmMode aspm = PcieAspmMode.MaximumPowerSavings;
+        PcieAspmMode aspm = basePolicy.PcieAspm;
         WindowsPowerModeOverlay overlay = WindowsPowerModeOverlay.BestPowerEfficiency;
 
         return basePolicy with

@@ -81,6 +81,9 @@ public sealed class WindowsPlatformHost : IDisposable
     public void HandleSuspend()
     {
         Interlocked.Increment(ref _connectionGeneration);
+        Interlocked.Exchange(ref _lastAc, -1);
+        Interlocked.Exchange(ref _lastQuickAc, -1);
+        Interlocked.Exchange(ref _lastAcPlugInUtcTicks, 0);
         MismatchTracker.Reset();
         ThermalFans.Suspend();
         Battery.InvalidateCache(clearCapacityHistory: true);
@@ -90,10 +93,62 @@ public sealed class WindowsPlatformHost : IDisposable
     // StatusChange also fires for charge-level notifications. Only measured AC
     // transitions start a new session. Suspend already invalidates the session.
     private int _lastAc = -1;
-    public void HandlePowerSourceChanged()
+    private int _lastQuickAc = -1;
+    private long _lastAcPlugInUtcTicks;
+
+    private DateTimeOffset? ReadLastAcPlugInUtc()
     {
-        ThermalFans.InvalidateChargerCache();
+        long ticks = Interlocked.Read(ref _lastAcPlugInUtcTicks);
+        return ticks > 0 ? new DateTimeOffset(ticks, TimeSpan.Zero) : null;
+    }
+
+    public bool IsInAcPlugInSettleWindow(DateTimeOffset nowUtc, bool isOnAcPower) =>
+        PlugInSettlePolicy.IsWithinAcPlugInSettleWindow(ReadLastAcPlugInUtc(), nowUtc, isOnAcPower);
+
+    public int RemainingAcPlugInSettleMs(DateTimeOffset nowUtc, bool isOnAcPower) =>
+        PlugInSettlePolicy.RemainingAcPlugInSettleMs(ReadLastAcPlugInUtc(), nowUtc, isOnAcPower);
+
+    public int HandlePowerSourceChanged()
+    {
+        DateTimeOffset now = Clock.UtcNow;
+        bool? quickAc = Battery.ReadQuickAcOnline();
+        int prevAcRaw = Volatile.Read(ref _lastAc);
+        int prevQuickRaw = quickAc.HasValue
+            ? Interlocked.Exchange(ref _lastQuickAc, quickAc.Value ? 1 : 0)
+            : Volatile.Read(ref _lastQuickAc);
+        bool? prevAc = (prevAcRaw == 0 || prevQuickRaw == 0)
+            ? false
+            : (prevAcRaw == 1 || prevQuickRaw == 1) ? true : null;
+        DateTimeOffset? activePlugIn = ReadLastAcPlugInUtc();
+
+        if (quickAc == false)
+        {
+            Interlocked.Exchange(ref _lastAcPlugInUtcTicks, 0);
+            ThermalFans.InvalidateChargerCache();
+            Battery.InvalidateCache(clearCapacityHistory: false);
+            return PlugInSettlePolicy.DefaultStatusDebounceMs;
+        }
+
+        if (prevAc == false && quickAc == true)
+        {
+            if (!PlugInSettlePolicy.IsWithinAcPlugInSettleWindow(activePlugIn, now, isOnAcPower: true))
+            {
+                Interlocked.Exchange(ref _lastAcPlugInUtcTicks, now.UtcTicks);
+                activePlugIn = null;
+            }
+            int plugDebounceMs = PlugInSettlePolicy.ComputeStatusChangeDebounceMs(prevAc, quickAc, activePlugIn, now);
+            ThermalFans.InvalidateChargerCache();
+            Battery.InvalidateCache(clearCapacityHistory: false);
+            return plugDebounceMs;
+        }
+
+        int debounceMs = PlugInSettlePolicy.ComputeStatusChangeDebounceMs(prevAc, quickAc, activePlugIn, now);
+        if (!PlugInSettlePolicy.IsWithinAcPlugInSettleWindow(activePlugIn, now, quickAc == true))
+        {
+            ThermalFans.InvalidateChargerCache();
+        }
         Battery.InvalidateCache(clearCapacityHistory: false);
+        return debounceMs;
     }
 
     public void HandleDisplaySettingsChanged() => Gpu.InvalidateCache();
@@ -106,26 +161,40 @@ public sealed class WindowsPlatformHost : IDisposable
         TelemetryPollScope scope = TelemetryPollScope.FullUiVisible,
         bool curveActive = false, bool sampleChargePower = false)
     {
+        DateTimeOffset sampleNow = Clock.UtcNow;
         BatterySnapshot bat = Battery.ReadBattery();
         if (bat.IsOnAcPower.IsAvailable)
         {
             int ac = bat.IsOnAcPower.Value ? 1 : 0;
             int prior = Interlocked.Exchange(ref _lastAc, ac);
+            Interlocked.Exchange(ref _lastQuickAc, ac);
+            if (ac == 0)
+            {
+                Interlocked.Exchange(ref _lastAcPlugInUtcTicks, 0);
+            }
             if (prior >= 0 && prior != ac)
             {
+                if (prior == 0 && ac == 1)
+                {
+                    // Stamp only if HandlePowerSourceChanged has not already started the settle window.
+                    Interlocked.CompareExchange(ref _lastAcPlugInUtcTicks, sampleNow.UtcTicks, 0);
+                }
                 Interlocked.Increment(ref _connectionGeneration);
                 MismatchTracker.Reset();
                 ThermalFans.InvalidateChargerCache();
             }
         }
 
+        bool inAcPlugInSettle = bat.IsOnAcPower.IsAvailable &&
+            IsInAcPlugInSettleWindow(sampleNow, bat.IsOnAcPower.Value);
+
         if (scope == TelemetryPollScope.BackgroundMinimal)
         {
             ThermalFanSnapshot bgThermal = curveActive
-                ? ThermalFans.ReadThermalAndFans(config.EnableReadOnlyEcSensors, requireFresh: true)
+                ? ThermalFans.ReadThermalAndFans(config.EnableReadOnlyEcSensors, requireFresh: true, skipChargerQuery: inAcPlugInSettle)
                 : ThermalWatchdog.IsSupervisionActive
                     ? ThermalFans.ReadWatchdogTemperaturesOnly(config.EnableReadOnlyEcSensors)
-                    : ThermalFans.ReadChargerOnlyCached(config.EnableReadOnlyEcSensors);
+                    : ThermalFans.ReadChargerOnlyCached(config.EnableReadOnlyEcSensors, skipChargerQuery: inAcPlugInSettle);
             IReadOnlyList<GpuAdapterInfo> bgGpus;
             if (config.AdaptiveEnabled)
             {
@@ -165,7 +234,7 @@ public sealed class WindowsPlatformHost : IDisposable
         CpuFrequencySnapshot cpuFreq = CpuFrequency.ReadFrequency();
         CpuPowerSnapshot cpuPower = CpuPower.ReadCpuPower(cpuPowerPrimeMs);
         MemorySnapshot mem = Memory.ReadMemory();
-        ThermalFanSnapshot thermal = ThermalFans.ReadThermalAndFans(config.EnableReadOnlyEcSensors, requireFresh: curveActive);
+        ThermalFanSnapshot thermal = ThermalFans.ReadThermalAndFans(config.EnableReadOnlyEcSensors, requireFresh: curveActive, skipChargerQuery: inAcPlugInSettle);
         IReadOnlyList<GpuAdapterInfo> gpus = Gpu.ReadAdaptersWakeSafe(includeLiveActivityWhenAwake: true, primeDelayMs: cpuPowerPrimeMs);
         DisplayModeInfo? primaryDisplay = Display.GetPrimaryCurrentMode();
         var (fg, hints, aiActive, heavyActive) = Workloads.ReadSignals(gpus, scanBackgroundProcesses: config.AdaptiveEnabled);

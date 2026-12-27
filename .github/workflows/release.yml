@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 1.6.5)'
+        description: 'Release version (e.g. 1.6.6)'
         required: true
-        default: '1.6.5'
+        default: '1.6.6'
       verify_only:
         description: 'Build, sign and verify without publishing'
         type: boolean
@@ -213,9 +213,9 @@ jobs:
 
             ### What's new
 
-            - **Charge-cap & EC-blink hardening (`ChargeDiagnostics`):** Filters 15 mWh fuel-gauge relaxation jitter at charge ceilings (like 80% Battery Care) so the Battery timeline never spams false loss/recovery loops, preserves the 60 s diagnostic window across transient EC class misses (`100 W → unknown → 100 W`), adapts drop freshness to 15 s idle polling, and limits background D0 power sampling strictly to active 100 W loss investigations (zero extra polling on healthy reconnects).
-            - **Expanded Latch Guidance & Non-dGPU Support:** Restores latch corroboration on iGPU-only laptops (`discreteGpu == null`), adds **sleep ~60 s and wake** and **15 s charger power-cycle** alongside trying the other USB-C port, and replays `[CHARGE]` history across rotated `powertray.log.1` archives.
-            - **Battery Diagnostics UI Polish:** Styled the **Connection and recovery history** expander with native dark/light `PbExpander` chrome, hid its scrollbar to match the rest of the app, added empty-state copy, tokenized header typography, and added `AutomationProperties.Name` metadata. **217 automated tests** + **11 installer fixtures** passed.
+            - **Thunderbolt-Safe PCIe ASPM (`Off`):** Aligned `Eco`, `Portable`, `Balanced`, `Performance`, and `ApplyDrainConstraint` steps `1–4` to keep `PCIe Link State Power Management (ASPM)` at **`Off` (`0x0`)**, matching stock Windows `Balanced` and avoiding unnecessary Intel Thunderbolt (`nhi`) RTD3 link cycling on profile switches. Older Power Tray managed schemes with `MaximumPowerSavings` heal automatically to `Off` on the next apply.
+            - **5-Second AC Plug-In Settle Window (`PlugInSettlePolicy`):** Waits 5 seconds on fresh `Battery -> AC` plug-ins (including rapid `< 750 ms` unplug/replug swaps) for USB-C PD negotiation to settle before issuing `0x078c` Razer EC charger-class queries or calling `PowerSetActiveScheme`. Unplugs (`AC -> Battery`, `750 ms`), mandatory safety downgrades (`Performance -> Portable`), manual profile selections/pins, and thermal watchdog reads are never delayed.
+            - **Verified Signed Release Pipeline:** **219 automated tests** + **11 installer fixtures** passed, with detached ECDSA P-256 `SHA256SUMS.txt.sig` verified against the in-app updater before publishing.
 
             [View screenshots](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/README.md#screenshots--visual-tour)
 

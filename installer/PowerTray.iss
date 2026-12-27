@@ -5,7 +5,7 @@
 ; Cancels uninstall cleanly (leaving files, registry, and recovery journal intact) if restore fails.
 
 #ifndef AppVersion
-  #define AppVersion "1.6.5"
+  #define AppVersion "1.6.6"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\dist\publish-x64"

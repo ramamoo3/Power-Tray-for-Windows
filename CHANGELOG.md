@@ -3,6 +3,15 @@
 All notable changes to **Power Tray for Windows** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.6.6] — 2026-12-27
+
+### Fixed & Polished (Thunderbolt ASPM & AC Plug-In Settle Hygiene)
+- **Aligned PCIe ASPM with Stock Windows (`PcieAspmMode.Off`):** Changed `Eco`, `Portable`, `Balanced`, `Performance`, and `ApplyDrainConstraint` steps `1–4` to keep `PCIe Link State Power Management (ASPM)` at **`Off` (`0x0`)** instead of overriding it to `Maximum power savings` (`0x2`). Prevents unnecessary Intel Thunderbolt (`nhi`) RTD3 link wake/sleep cycling on profile switches while preserving full EPP/Boost/Overlay efficiency, and automatically heals older Power Tray managed schemes back to `Off` on the next apply.
+- **5-Second AC Plug-In Settle Window (`PlugInSettlePolicy`):** Added a deterministic 5-second settle window on fresh `Battery -> AC` plug-ins (including rapid `< 750 ms` unplug/replug swaps via lock-free `GetSystemPowerStatus` tracking) so Power Tray waits for USB-C PD negotiation to settle before issuing `0x078c` Razer EC charger-class queries or activating a Windows power scheme. Unplug transitions (`AC -> Battery`, `750 ms`), mandatory safety downgrades (`Performance -> Portable`), manual user pins/clicks, and thermal fan watchdog reads are never delayed.
+- **Regression Coverage:** Expanded the automated test suite to **219 passing tests** covering `PCIe ASPM = Off` invariants, legacy managed-scheme healing, and plug-in settle debounce/deferral boundaries.
+
+[Install or upgrade](README.md#installation-guide) · [Screenshots](README.md#screenshots--visual-tour)
+
 ## [1.6.5] — 2026-12-27
 
 ### Fixed & Polished (Post-v1.6.4 Live Audit)

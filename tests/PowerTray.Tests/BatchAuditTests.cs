@@ -30,6 +30,8 @@ internal static partial class Program
         Run("[v1.6.5] ChargeDiagnostics ignores 80% charge-cap 15 mWh relaxation jitter and healthy-reconnect background polling", TestV165ChargeCapJitterAndHealthyReconnect);
         Run("[v1.6.5] ChargeDiagnostics survives transient EC class blinks (100W->null->100W) and 15 s idle polling cadence", TestV165EcBlinkContinuityAndIdleCadence);
         Run("[v1.6.5] iGPU-only latch warning, Sleep/unplug recovery copy, rotated log replay & PbExpander Battery UI invariants", TestV165IgpuLatchRecoveryCopyAndUiInvariants);
+        Run("[v1.6.6] All profiles & drain constraints keep PCIe ASPM Off and heal legacy MaximumPowerSavings schemes", TestV166PcieAspmOffAndLegacyHeal);
+        Run("[v1.6.6] PlugInSettlePolicy debounces Battery->AC for 5s without delaying unplugs, pins, or mandatory downgrades", TestV166PlugInSettlePolicyAndWiring);
     }
 
     private static void TestBatch3FlyoutCdoAndToolchainInvariants()
@@ -384,6 +386,144 @@ internal static partial class Program
             "DashboardWindow.xaml.cs must display friendly empty state when ChargeEvents is empty.");
         Assert(ctrlCs.Contains("_logger.LogPath + \".1\"", StringComparison.Ordinal),
             "AppController.RecordChargeEvent must read rotated .1 log archive on startup.");
+    }
+
+    private static void TestV166PcieAspmOffAndLegacyHeal()
+    {
+        // 1. Every default profile keeps PCIe ASPM Off (matching stock Balanced on Thunderbolt 4 laptops).
+        foreach (ProfilePolicy policy in ProfileCatalog.DefaultPolicies.Values)
+        {
+            Assert(policy.PcieAspm == PcieAspmMode.Off,
+                $"Profile {policy.DisplayName} must keep PcieAspmMode.Off to avoid Thunderbolt RTD3 churn (got {policy.PcieAspm}).");
+        }
+
+        // 2. Drain constraints step 1..4 must preserve basePolicy.PcieAspm (Off) instead of re-enabling MaximumPowerSavings.
+        foreach (ProfileId id in new[] { ProfileId.Eco, ProfileId.Portable, ProfileId.Balanced })
+        {
+            ProfilePolicy basePolicy = ProfileCatalog.Get(id);
+            for (int step = 1; step <= 4; step++)
+            {
+                ProfilePolicy constrained = ProfileCatalog.ApplyDrainConstraint(basePolicy, step);
+                Assert(constrained.PcieAspm == PcieAspmMode.Off,
+                    $"ApplyDrainConstraint({id}, step={step}) must preserve PcieAspmMode.Off (got {constrained.PcieAspm}).");
+            }
+        }
+
+        // 3. Upgrading from an older Power Tray managed scheme that had MaximumPowerSavings heals it to Off on next apply.
+        string dir = NewTempDir();
+        try
+        {
+            var power = new MockPowerBackend();
+            var display = new MockDisplayBackend();
+            var gpuPrefs = new MockGpuPreferenceStore();
+            var journal = new RecoveryJournal(Path.Combine(dir, "journal.json"));
+            var sys = new MockSystemInfoReader();
+            var executor = new SafeExecutor(new SafeCore(), journal, power, display, gpuPrefs, sys);
+
+            SafeCoreContext ctx = ValidLevel1Ctx() with
+            {
+                IsExplicitUserAction = true,
+                PowerSource = PowerSourceKind.UsbPdLimited,
+            };
+
+            // Seed a legacy v1.6.5-style managed scheme that still had MaximumPowerSavings written on AC & DC.
+            Assert(power.TryGetOrCreateManagedScheme(WindowsPowerGuids.BalancedScheme, out Guid legacyGuid, out _), "Seed managed scheme.");
+            ProfilePolicy legacyPortable = ProfileCatalog.Get(ProfileId.Portable) with { PcieAspm = PcieAspmMode.MaximumPowerSavings };
+            Assert(power.TryApplyPolicyToScheme(legacyGuid, legacyPortable, out _, legacyPortable), "Seed legacy ASPM=2.");
+            PowerPlanSettingsSnapshot? before = power.ReadSchemeSettings(legacyGuid);
+            Assert(before is { AcPcieAspm: PcieAspmMode.MaximumPowerSavings, DcPcieAspm: PcieAspmMode.MaximumPowerSavings },
+                "Precondition: legacy managed scheme has MaximumPowerSavings.");
+
+            OperationResult applyRes = executor.ApplyProfile(
+                ProfileCatalog.Get(ProfileId.Portable),
+                PowerControlStrategy.DuplicatedScheme,
+                ctx,
+                alsoApplyPreferredRefreshRate: false,
+                knownManagedSchemeGuid: legacyGuid);
+            Assert(applyRes.Succeeded && applyRes.WasVerifiedByReadBack, $"Healed Portable apply must succeed: {applyRes.Message}");
+
+            PowerPlanSettingsSnapshot? after = power.ReadSchemeSettings(legacyGuid);
+            Assert(after is { AcPcieAspm: PcieAspmMode.Off, DcPcieAspm: PcieAspmMode.Off },
+                $"Upgrading and re-applying Portable must heal ASPM to Off on AC & DC (got AC={after?.AcPcieAspm}, DC={after?.DcPcieAspm}).");
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    private static void TestV166PlugInSettlePolicyAndWiring()
+    {
+        DateTimeOffset t0 = new(2026, 12, 27, 18, 0, 0, TimeSpan.Zero);
+
+        // 1. Fresh Battery -> AC plug-in triggers 5 s (+ jitter margin) debounce; AC -> Battery unplug stays fast (750 ms).
+        int plugInMs = PlugInSettlePolicy.ComputeStatusChangeDebounceMs(
+            previousAcOnline: false, currentAcOnline: true, activePlugInUtc: null, nowUtc: t0);
+        Assert(plugInMs == PlugInSettlePolicy.AcPlugInSettleMs + PlugInSettlePolicy.TimerJitterMarginMs,
+            $"Battery->AC plug-in must debounce {PlugInSettlePolicy.AcPlugInSettleMs + PlugInSettlePolicy.TimerJitterMarginMs} ms (got {plugInMs}).");
+
+        int unplugMs = PlugInSettlePolicy.ComputeStatusChangeDebounceMs(
+            previousAcOnline: true, currentAcOnline: false, activePlugInUtc: t0, nowUtc: t0.AddSeconds(1));
+        Assert(unplugMs == PlugInSettlePolicy.DefaultStatusDebounceMs,
+            $"AC->Battery unplug must stay fast at 750 ms (got {unplugMs}).");
+
+        // 2. Repeated USB-C PD bursts during 0..5 s count down cleanly without firing early or starving.
+        int burstAt1s = PlugInSettlePolicy.ComputeStatusChangeDebounceMs(
+            previousAcOnline: false, currentAcOnline: true, activePlugInUtc: t0, nowUtc: t0.AddSeconds(1));
+        Assert(burstAt1s == 4000 + PlugInSettlePolicy.TimerJitterMarginMs,
+            $"PD burst at t+1s must count down to remaining 4150 ms (got {burstAt1s}).");
+
+        int burstAt4800ms = PlugInSettlePolicy.ComputeStatusChangeDebounceMs(
+            previousAcOnline: true, currentAcOnline: true, activePlugInUtc: t0, nowUtc: t0.AddMilliseconds(4800));
+        Assert(burstAt4800ms == PlugInSettlePolicy.DefaultStatusDebounceMs,
+            $"PD burst near end of window must clamp to >= 750 ms (got {burstAt4800ms}).");
+
+        // 3. Window boundary & clock-skew checks.
+        Assert(PlugInSettlePolicy.IsWithinAcPlugInSettleWindow(t0, t0.AddMilliseconds(4999), isOnAcPower: true),
+            "4999 ms must still be inside 5 s settle window.");
+        Assert(!PlugInSettlePolicy.IsWithinAcPlugInSettleWindow(t0, t0.AddMilliseconds(5000), isOnAcPower: true),
+            "5000 ms must exit 5 s settle window.");
+        Assert(!PlugInSettlePolicy.IsWithinAcPlugInSettleWindow(t0, t0.AddSeconds(-1), isOnAcPower: true),
+            "Negative clock skew must fail open (not stuck in settle).");
+        Assert(!PlugInSettlePolicy.IsWithinAcPlugInSettleWindow(t0, t0.AddSeconds(1), isOnAcPower: false),
+            "Unplugged battery state must never be inside AC settle window.");
+
+        // 4. Adaptive apply deferral rules: defer Battery->AC upgrade only; never delay safety downgrades, pins, or unplugs.
+        Assert(PlugInSettlePolicy.ShouldDeferAdaptiveApplyDuringPlugInSettle(
+            inPlugInSettleWindow: true, currentVerifiedProfile: ProfileId.Eco, targetSource: PowerSourceKind.UsbPdLimited, isManualPin: false),
+            "Eco -> UsbPdLimited upgrade during 5 s settle window must defer.");
+        Assert(PlugInSettlePolicy.ShouldDeferAdaptiveApplyDuringPlugInSettle(
+            inPlugInSettleWindow: true, currentVerifiedProfile: null, targetSource: PowerSourceKind.ExternalPowerUnknown, isManualPin: false),
+            "First AC plug-in while settling must defer.");
+        Assert(!PlugInSettlePolicy.ShouldDeferAdaptiveApplyDuringPlugInSettle(
+            inPlugInSettleWindow: true, currentVerifiedProfile: ProfileId.Performance, targetSource: PowerSourceKind.UsbPdLimited, isManualPin: false),
+            "Mandatory safety downgrade (Performance on limited AC) must NEVER defer.");
+        Assert(!PlugInSettlePolicy.ShouldDeferAdaptiveApplyDuringPlugInSettle(
+            inPlugInSettleWindow: true, currentVerifiedProfile: ProfileId.Eco, targetSource: PowerSourceKind.UsbPdLimited, isManualPin: true),
+            "Manual pinned profile must NEVER defer.");
+        Assert(!PlugInSettlePolicy.ShouldDeferAdaptiveApplyDuringPlugInSettle(
+            inPlugInSettleWindow: true, currentVerifiedProfile: ProfileId.Portable, targetSource: PowerSourceKind.Battery, isManualPin: false),
+            "Battery transition must NEVER defer.");
+        Assert(!PlugInSettlePolicy.ShouldDeferAdaptiveApplyDuringPlugInSettle(
+            inPlugInSettleWindow: false, currentVerifiedProfile: ProfileId.Eco, targetSource: PowerSourceKind.UsbPdLimited, isManualPin: false),
+            "Once 5 s settle window elapses, Adaptive apply must proceed immediately.");
+
+        // 5. Production wiring invariants across Windows host, EC reader, and AppController.
+        string root = FindRepoRoot();
+        string readerCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Windows", "Win32ThermalFanReader.cs"));
+        string hostCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.Windows", "WindowsPlatformHost.cs"));
+        string ctrlCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.App", "AppController.cs"));
+
+        Assert(readerCs.Contains("bool skipChargerQuery = false", StringComparison.Ordinal) &&
+               readerCs.Contains("if (!skipChargerQuery)", StringComparison.Ordinal),
+            "Win32ThermalFanReader must skip 0x078c charger query when skipChargerQuery is set.");
+        Assert(hostCs.Contains("PlugInSettlePolicy.ComputeStatusChangeDebounceMs", StringComparison.Ordinal) &&
+               hostCs.Contains("_lastQuickAc", StringComparison.Ordinal) &&
+               hostCs.Contains("skipChargerQuery: inAcPlugInSettle", StringComparison.Ordinal),
+            "WindowsPlatformHost must coordinate settle debounce (including fast unplug/replug) and skip 0x078c during AC plug-in settle.");
+        Assert(ctrlCs.Contains("PlugInSettlePolicy.ShouldDeferAdaptiveApplyDuringPlugInSettle", StringComparison.Ordinal) &&
+               ctrlCs.Contains("int debounceMs = _host.HandlePowerSourceChanged()", StringComparison.Ordinal),
+            "AppController must wire dynamic plug-in settle debounce and apply deferral.");
     }
 
     private static void TestBatch2ProcessAnalyticsInvariants()

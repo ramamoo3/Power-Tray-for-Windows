@@ -631,11 +631,11 @@ internal sealed class AppController : IDisposable
 
         if (mode == PowerModes.StatusChange && !_isSuspended)
         {
-            _host.HandlePowerSourceChanged();
-            // Debounce 750ms to coalesce rapid USB-C PD negotiation bursts.
+            int debounceMs = _host.HandlePowerSourceChanged();
+            // Coalesce rapid USB-C PD negotiation bursts (5 s settle window on Battery -> AC; 750 ms otherwise).
             try
             {
-                _statusChangeDebounceTimer.Change(750, Timeout.Infinite);
+                _statusChangeDebounceTimer.Change(debounceMs, Timeout.Infinite);
             }
             catch
             {
@@ -784,7 +784,23 @@ internal sealed class AppController : IDisposable
         }
 
         var request = (Decision.TargetProfile, Decision.DrainConstraintStep, Config.PowerStrategy, Decision.ClassifiedSource);
-        if (evaluateAndApply &&
+        bool acOnlineNow = Snapshot.Battery.IsOnAcPower.IsAvailable && Snapshot.Battery.IsOnAcPower.Value;
+        bool inPlugInSettle = _host.IsInAcPlugInSettleWindow(Snapshot.CapturedAtUtc, acOnlineNow);
+        bool deferPlugInSettle = PlugInSettlePolicy.ShouldDeferAdaptiveApplyDuringPlugInSettle(
+            inPlugInSettle,
+            Decision.VerifiedProfile,
+            Decision.ClassifiedSource,
+            Config.ManualPinnedProfile.HasValue);
+
+        if (deferPlugInSettle &&
+            evaluateAndApply &&
+            Config.AccessLevel == AccessLevel.Level1WindowsSafe &&
+            Decision.ShouldApply)
+        {
+            int wakeDelayMs = Math.Max(250, _host.RemainingAcPlugInSettleMs(Snapshot.CapturedAtUtc, acOnlineNow) + 150);
+            try { _statusChangeDebounceTimer.Change(wakeDelayMs, Timeout.Infinite); } catch { }
+        }
+        else if (evaluateAndApply &&
             (_unverifiedProfile != request || _monoClock.ElapsedSeconds >= _retryProfileAfter) &&
             Config.AccessLevel == AccessLevel.Level1WindowsSafe &&
             Decision.ShouldApply)

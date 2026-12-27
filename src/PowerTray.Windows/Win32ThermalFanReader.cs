@@ -322,9 +322,10 @@ public sealed partial class Win32ThermalFanReader : IThermalFanReader, IRazerOem
     /// <summary>
     /// Ultra-low-overhead background reader used when Power Tray is minimized to the tray.
     /// Returns cached charger rating with ZERO USB HID traffic; only sends a single 0x078c GET
-    /// when charger state has not yet been read or after a power-source change event.
+    /// when charger state has not yet been read or after a power-source change event, and skips
+    /// 0x078c completely while USB-C PD negotiation is settling.
     /// </summary>
-    public ThermalFanSnapshot ReadChargerOnlyCached(bool allowEcHid)
+    public ThermalFanSnapshot ReadChargerOnlyCached(bool allowEcHid, bool skipChargerQuery = false)
     {
         if (!Monitor.TryEnter(_lock, TimeSpan.FromMilliseconds(400)))
         {
@@ -335,6 +336,11 @@ public sealed partial class Win32ThermalFanReader : IThermalFanReader, IRazerOem
             if (_disposed || !allowEcHid)
             {
                 return ThermalFanSnapshot.Empty(allowEcHid ? "Thermal reader closed." : "Read-only EC sensors disabled.");
+            }
+
+            if (skipChargerQuery)
+            {
+                return ThermalFanSnapshot.Empty("AC plug-in settling — waiting before querying EC charger class.");
             }
 
             // Refresh 0x078c periodically (every 15s) even without a Windows AC plug event to catch cable swaps.
@@ -374,9 +380,9 @@ public sealed partial class Win32ThermalFanReader : IThermalFanReader, IRazerOem
     }
 
     public ThermalFanSnapshot ReadThermalAndFans(bool allowEcHid) =>
-        ReadThermalAndFans(allowEcHid, requireFresh: false);
+        ReadThermalAndFans(allowEcHid, requireFresh: false, skipChargerQuery: false);
 
-    internal ThermalFanSnapshot ReadThermalAndFans(bool allowEcHid, bool requireFresh)
+    internal ThermalFanSnapshot ReadThermalAndFans(bool allowEcHid, bool requireFresh, bool skipChargerQuery = false)
     {
         if (!Monitor.TryEnter(_lock, TimeSpan.FromMilliseconds(400)))
         {
@@ -392,33 +398,39 @@ public sealed partial class Win32ThermalFanReader : IThermalFanReader, IRazerOem
             DateTimeOffset now = DateTimeOffset.UtcNow;
 
             // Gentle 1.5s rate limit so rapid UI show/hide events never hammer the HID EC bus.
-            if (!requireFresh && allowEcHid && _lastCachedSnapshot is not null && now >= _lastSampleUtc && (now - _lastSampleUtc) < TimeSpan.FromMilliseconds(1500))
+            if (!requireFresh && !skipChargerQuery && allowEcHid && _lastCachedSnapshot is not null && now >= _lastSampleUtc && (now - _lastSampleUtc) < TimeSpan.FromMilliseconds(1500))
             {
                 return _lastCachedSnapshot;
             }
 
             if (allowEcHid && now >= _backoffUntilUtc)
             {
-                ThermalFanSnapshot? ec = TryReadRazerEcReadOnly(now);
+                ThermalFanSnapshot? ec = TryReadRazerEcReadOnly(now, skipChargerQuery);
                 if (ec is not null)
                 {
                     _consecutiveFailures = 0;
-                    _lastCachedSnapshot = ec;
-                    _lastSampleUtc = now;
+                    if (!skipChargerQuery)
+                    {
+                        _lastCachedSnapshot = ec;
+                        _lastSampleUtc = now;
+                    }
                     return ec;
                 }
             }
 
             // Fallback: read-only Windows ACPI Thermal Zone (never writes anything, zero HID traffic).
             ThermalFanSnapshot fallback = ReadAcpiThermalFallback(allowEcHid);
-            _lastCachedSnapshot = fallback;
-            _lastSampleUtc = now;
+            if (!skipChargerQuery)
+            {
+                _lastCachedSnapshot = fallback;
+                _lastSampleUtc = now;
+            }
             return fallback;
         }
         finally { Monitor.Exit(_lock); }
     }
 
-    private ThermalFanSnapshot? TryReadRazerEcReadOnly(DateTimeOffset now)
+    private ThermalFanSnapshot? TryReadRazerEcReadOnly(DateTimeOffset now, bool skipChargerQuery)
     {
         if (!EnsureHidControlHandle())
         {
@@ -469,20 +481,25 @@ public sealed partial class Win32ThermalFanReader : IThermalFanReader, IRazerOem
         }
 
         // 4. Read EC Charger / Power Source rating (0x078c) — strictly informational firmware class.
+        // Skipped during the brief AC plug-in settle window so Power Tray does not query 0x078c
+        // mid-USB-C-PD handshake before the charger class settles.
         string? chargerKind = null;
         int? chargerWatts = null;
         byte? chargerRawCode = null;
-        if (TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPowerSource, new byte[] { 0, 0 }, out byte[] pwrArgs, out bool pwrBusy))
+        if (!skipChargerQuery)
         {
-            (chargerKind, chargerWatts, chargerRawCode) = RazerEcProtocol.ParsePowerSourceDetailed(pwrArgs);
-            _cachedChargerKind = chargerKind;
-            _cachedChargerWatts = chargerWatts;
-            _cachedChargerRawCode = chargerRawCode;
-            _cachedChargerReadUtc = now;
-            _chargerCacheValid = true;
-            anySuccess = true;
+            if (TrySendReadOnlyQuery(RazerReadOnlyCommand.GetPowerSource, new byte[] { 0, 0 }, out byte[] pwrArgs, out bool pwrBusy))
+            {
+                (chargerKind, chargerWatts, chargerRawCode) = RazerEcProtocol.ParsePowerSourceDetailed(pwrArgs);
+                _cachedChargerKind = chargerKind;
+                _cachedChargerWatts = chargerWatts;
+                _cachedChargerRawCode = chargerRawCode;
+                _cachedChargerReadUtc = now;
+                _chargerCacheValid = true;
+                anySuccess = true;
+            }
+            anyBusBusy |= pwrBusy;
         }
-        anyBusBusy |= pwrBusy;
 
         // 5. Read Zone 2 manual fan setpoint (0x0d81) whenever EC reports Manual mode.
         int? fanSetpoint = null;
