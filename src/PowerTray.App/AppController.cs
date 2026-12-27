@@ -84,15 +84,20 @@ internal sealed class AppController : IDisposable
             _historyLoaded = true;
             try
             {
-                using var stream = File.Open(_logger.LogPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var reader = new StreamReader(stream);
                 var recent = new Queue<string>();
-                while (reader.ReadLine() is string line)
+                // Read rotated archive first, then active log so recent [CHARGE] history survives 2 MB rotation.
+                foreach (string path in new[] { _logger.LogPath + ".1", _logger.LogPath })
                 {
-                    int i = line.IndexOf("] [CHARGE] ", StringComparison.Ordinal);
-                    if (i <= 1 || !DateTimeOffset.TryParse(line[1..i], out var time)) continue;
-                    recent.Enqueue($"{time.LocalDateTime:MMM dd HH:mm:ss}  {line[(i + 11)..]}");
-                    if (recent.Count > 40) recent.Dequeue();
+                    if (!File.Exists(path)) continue;
+                    using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    using var reader = new StreamReader(stream);
+                    while (reader.ReadLine() is string line)
+                    {
+                        int i = line.IndexOf("] [CHARGE] ", StringComparison.Ordinal);
+                        if (i <= 1 || !DateTimeOffset.TryParse(line[1..i], out var time)) continue;
+                        recent.Enqueue($"{time.LocalDateTime:MMM dd HH:mm:ss}  {line[(i + 11)..]}");
+                        if (recent.Count > 40) recent.Dequeue();
+                    }
                 }
                 _chargeEvents = _chargeEvents.Concat(recent.Reverse()).Take(40).ToArray();
             }

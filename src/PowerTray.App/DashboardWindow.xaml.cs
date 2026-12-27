@@ -640,7 +640,9 @@ public partial class DashboardWindow : Window
         ChargeEvidence.Text = report.Evidence;
         ChargeWarning.Text = _controller.Decision?.SupplyWarning ?? "";
         ChargeWarning.Visibility = ChargeWarning.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        ChargeHistory.Text = string.Join(Environment.NewLine, _controller.ChargeEvents);
+        ChargeHistory.Text = _controller.ChargeEvents.Count > 0
+            ? string.Join(Environment.NewLine, _controller.ChargeEvents)
+            : "No charging transitions recorded yet.";
         Brush green = (Brush)FindResource("PbSuccessBrush");
         Brush red = (Brush)FindResource("PbErrorBrush");
         Brush amber = (Brush)FindResource("PbWarningBrush");

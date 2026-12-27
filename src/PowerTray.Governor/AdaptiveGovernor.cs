@@ -166,7 +166,8 @@ public sealed class AdaptiveGovernor
 {
     private readonly object _lock = new();
     private readonly ChargeDiagnostics _charge = new();
-    public ChargeReport Charging { get; private set; } = ChargeReport.Empty;
+    private volatile ChargeReport _charging = ChargeReport.Empty;
+    public ChargeReport Charging => _charging;
     private readonly DrainMonitor _drainMonitor = new();
 
     private DateTimeOffset _lastAppliedUtc = DateTimeOffset.MinValue;
@@ -188,7 +189,7 @@ public sealed class AdaptiveGovernor
         lock (_lock)
         {
             _charge.Reset();
-            Charging = ChargeReport.Empty;
+            _charging = ChargeReport.Empty;
             _drainMonitor.Reset();
             _lastAppliedUtc = DateTimeOffset.MinValue;
             _connection = null;
@@ -319,7 +320,7 @@ public sealed class AdaptiveGovernor
     {
         lock (_lock)
         {
-            Charging = _charge.Observe(snapshot, config);
+            _charging = _charge.Observe(snapshot, config);
             var reasons = new List<string>();
             var warnings = new List<string>();
 
@@ -571,7 +572,7 @@ public sealed class AdaptiveGovernor
                     discreteGpu.PowerState != GpuPowerState.Unknown;
                 double? dgpuW = discreteGpu switch
                 {
-                    null => null,
+                    null => 0.0,
                     { PowerState: GpuPowerState.SleepingD3 } => 0.0,
                     { PowerWatts: double pw } => pw,
                     _ => null,
@@ -588,7 +589,7 @@ public sealed class AdaptiveGovernor
                 {
                     string awakeNote = dgpuAwake ? " (dGPU awake)" : string.Empty;
                     supplyWarning =
-                        $"Possible USB-C PD low-input latch: losing {measured:F1} W. CPU + dGPU sample {cw + gw:F1} W{awakeNote}. Try the other USB-C port. Input power is unmeasured.";
+                        $"Possible USB-C PD low-input latch: losing {measured:F1} W. CPU + dGPU sample {cw + gw:F1} W{awakeNote}. Try the other USB-C port, sleep ~60 s and wake, or unplug the wall charger for 15 s. Input power is unmeasured.";
                 }
                 else
                 {

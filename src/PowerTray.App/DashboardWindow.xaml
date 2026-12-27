@@ -46,7 +46,7 @@
                 <StackPanel DockPanel.Dock="Bottom" Margin="2,12,2,0">
                     <Button x:Name="SidebarVersionButton"
                             Style="{StaticResource PbChipButton}"
-                            Content="v1.6.4"
+                            Content="v1.6.5"
                             HorizontalAlignment="Stretch"
                             Margin="0,0,0,6"
                             AutomationProperties.Name="Installed version — open Settings to check for updates"
@@ -348,7 +348,7 @@
                                     <TextBlock Text="Temperatures" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
                                     <TextBlock x:Name="OvThermalSub" Text="Hardware sensors" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
-                                <TextBlock Grid.Column="1" x:Name="OvThermalVal" Text="-- °C" FontFamily="{StaticResource PbDisplayFont}" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource PbThermalBrush}" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="1" x:Name="OvThermalVal" Text="-- °C" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontLg}" FontWeight="SemiBold" Foreground="{DynamicResource PbThermalBrush}" VerticalAlignment="Center"/>
                             </Grid>
                         </Border>
 
@@ -362,7 +362,7 @@
                                     <TextBlock Text="Cooling Fans" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold"/>
                                     <TextBlock x:Name="OvFanSub" Text="OEM automatic control" FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap"/>
                                 </StackPanel>
-                                <TextBlock Grid.Column="1" x:Name="OvFanVal" Text="-- RPM" FontFamily="{StaticResource PbDisplayFont}" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource PbFanBrush}" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="1" x:Name="OvFanVal" Text="-- RPM" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontLg}" FontWeight="SemiBold" Foreground="{DynamicResource PbFanBrush}" VerticalAlignment="Center"/>
                             </Grid>
                         </Border>
                     </Grid>
@@ -760,13 +760,13 @@
                     <TextBlock Text="Battery" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontTitle}" FontWeight="Bold" Margin="0,0,0,16"/>
                     <Border Style="{StaticResource PbCard}" Margin="0,0,0,12">
                         <StackPanel>
-                            <TextBlock Text="CHARGING DIAGNOSTICS" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold"/>
-                            <TextBlock x:Name="ChargeStatus" FontWeight="Bold" TextWrapping="Wrap" Margin="0,8,0,4"/>
-                            <TextBlock x:Name="ChargeEvidence" TextWrapping="Wrap"/>
-                            <TextBlock x:Name="ChargeWarning" TextWrapping="Wrap" Foreground="{DynamicResource PbWarningBrush}"/>
-                            <Expander Header="Connection and recovery history" Margin="0,10,0,0" Foreground="{Binding Foreground, ElementName=ChargeStatus}">
-                                <ScrollViewer MaxHeight="180" VerticalScrollBarVisibility="Auto">
-                                    <TextBlock x:Name="ChargeHistory" FontSize="{StaticResource PbFontSm}" TextWrapping="Wrap" LineHeight="21" Margin="0,6,10,0"/>
+                            <TextBlock Text="CHARGING DIAGNOSTICS" FontSize="{StaticResource PbFontXs}" FontWeight="SemiBold" Foreground="{DynamicResource PbTextMuted}"/>
+                            <TextBlock x:Name="ChargeStatus" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,6,0,2" AutomationProperties.Name="Charging diagnostic status"/>
+                            <TextBlock x:Name="ChargeEvidence" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" AutomationProperties.Name="Charging diagnostic evidence"/>
+                            <TextBlock x:Name="ChargeWarning" FontSize="{StaticResource PbFontSm}" TextWrapping="Wrap" Foreground="{DynamicResource PbWarningBrush}" Margin="0,6,0,0" AutomationProperties.Name="Charging diagnostic warning"/>
+                            <Expander x:Name="ChargeHistoryExpander" Style="{StaticResource PbExpander}" Header="Connection and recovery history" Margin="0,8,0,0" AutomationProperties.Name="Connection and recovery history">
+                                <ScrollViewer MaxHeight="180" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
+                                    <TextBlock x:Name="ChargeHistory" FontSize="{StaticResource PbFontSm}" Foreground="{DynamicResource PbTextSecondary}" TextWrapping="Wrap" LineHeight="21" Margin="4,4,8,4"/>
                                 </ScrollViewer>
                             </Expander>
                         </StackPanel>
@@ -790,7 +790,7 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="Battery level" TextWrapping="Wrap" Margin="0,0,8,0" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                    <TextBlock Grid.Column="1" x:Name="BatPagePctHeader" Text="--%" FontFamily="{StaticResource PbDisplayFont}" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource PbSuccessBrush}" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="1" x:Name="BatPagePctHeader" Text="--%" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontLg}" FontWeight="SemiBold" Foreground="{DynamicResource PbSuccessBrush}" VerticalAlignment="Center"/>
                                 </Grid>
                                 <Border Grid.Row="1" CornerRadius="4" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="96">
                                     <local:SparklineChart x:Name="BatPctChart" MinValue="0" MaxValue="100" ShowGrid="True"/>
@@ -810,7 +810,7 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <TextBlock Grid.Column="0" Text="Net battery flow" TextWrapping="Wrap" Margin="0,0,8,0" FontSize="{StaticResource PbFontBase}" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                    <TextBlock Grid.Column="1" x:Name="BatPageFlowHeader" Text="-- W" FontFamily="{StaticResource PbDisplayFont}" FontSize="18" MaxWidth="116" TextWrapping="Wrap" TextAlignment="Right" FontWeight="SemiBold" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="1" x:Name="BatPageFlowHeader" Text="-- W" FontFamily="{StaticResource PbDisplayFont}" FontSize="{StaticResource PbFontLg}" MaxWidth="116" TextWrapping="Wrap" TextAlignment="Right" FontWeight="SemiBold" Foreground="{DynamicResource PbTextSecondary}" VerticalAlignment="Center"/>
                                 </Grid>
                                 <Border Grid.Row="1" CornerRadius="4" BorderBrush="{DynamicResource PbDividerBrush}" BorderThickness="1" Background="{DynamicResource PbChartBg}" Height="96">
                                     <local:SparklineChart x:Name="BatPowerChart" IsSignedPower="True" ShowGrid="True"/>
@@ -1016,7 +1016,7 @@
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                                    <TextBlock x:Name="SetVersionBadgeText" Text="Installed: v1.6.4" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="SetVersionBadgeText" Text="Installed: v1.6.5" FontSize="{StaticResource PbFontSm}" FontWeight="SemiBold"/>
                                     <TextBlock Text="Check GitHub for updates when opening panel or Settings (off by default, max once every 6 hours)."
                                                FontSize="{StaticResource PbFontXs}" Foreground="{DynamicResource PbTextMuted}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                 </StackPanel>

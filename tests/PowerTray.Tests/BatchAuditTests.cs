@@ -27,6 +27,9 @@ internal static partial class Program
         Run("[Audit Batch 3] Flyout a11y, High Contrast Performance, original branding, G3Border circles, frozen resources & toolchain hygiene", TestBatch3FlyoutCdoAndToolchainInvariants);
         Run("[v1.6.3] Signed in-app updater end-to-end staging, tamper rejection & Installed Apps DisplayVersion sync", TestSignedUpdaterEndToEndAndTamperRejection);
         Run("[v1.6.3] PowerShell ECDSA P-256 signing scripts cross-verify cleanly with .NET 10 ReleaseUpdateService", TestSigningScriptsCrossVerifyWithDotNet10);
+        Run("[v1.6.5] ChargeDiagnostics ignores 80% charge-cap 15 mWh relaxation jitter and healthy-reconnect background polling", TestV165ChargeCapJitterAndHealthyReconnect);
+        Run("[v1.6.5] ChargeDiagnostics survives transient EC class blinks (100W->null->100W) and 15 s idle polling cadence", TestV165EcBlinkContinuityAndIdleCadence);
+        Run("[v1.6.5] iGPU-only latch warning, Sleep/unplug recovery copy, rotated log replay & PbExpander Battery UI invariants", TestV165IgpuLatchRecoveryCopyAndUiInvariants);
     }
 
     private static void TestBatch3FlyoutCdoAndToolchainInvariants()
@@ -226,6 +229,161 @@ internal static partial class Program
                 "Tampered SHA256SUMS.txt must fail .NET 10 verification.");
         }
         finally { Directory.Delete(dir, true); }
+    }
+
+    private static void TestV165ChargeCapJitterAndHealthyReconnect()
+    {
+        var cfg = new AppConfig { AdaptiveEnabled = true, AccessLevel = AccessLevel.Level1WindowsSafe };
+        var diag = new ChargeDiagnostics();
+
+        // 1. Healthy charging reconnect (+35 W) must NEVER enable hidden background SampleLoad polling.
+        for (int t = 0; t <= 90; t += 5)
+        {
+            var s = Supply(t, 100, 35000);
+            s = s with
+            {
+                Battery = s.Battery with
+                {
+                    CurrentCapacityMwh = Measurement<uint>.Ok((uint)(60000 + t * 10), "pack", MeasurementQuality.Measured, "mWh", s.CapturedAtUtc),
+                },
+            };
+            ChargeReport r = diag.Observe(s, cfg);
+            Assert(!r.SampleLoad && r.LossWatts is null, $"Healthy charging at t={t}s must not trigger SampleLoad or LossWatts.");
+        }
+
+        // 2. Replay live Blade 16 80% Battery Care cap relaxation trace (16:52-16:55 UTC: 63910 -> 63833 mWh, SignedRateMw = 0).
+        (int Sec, uint Cap)[] capJitter =
+        {
+            (100, 63910), (110, 63895), (121, 63895), (126, 63895), (142, 63895),
+            (152, 63879), (168, 63879), (178, 63864), (193, 63864), (208, 63848),
+            (223, 63848), (244, 63848), (259, 63833), (281, 63833), (296, 63833),
+        };
+        int sustainedLossEvents = 0;
+        foreach (var (sec, cap) in capJitter)
+        {
+            var s = Supply(sec, 100, 0);
+            s = s with
+            {
+                Battery = s.Battery with
+                {
+                    CurrentCapacityMwh = Measurement<uint>.Ok(cap, "pack", MeasurementQuality.Measured, "mWh", s.CapturedAtUtc),
+                },
+            };
+            ChargeReport r = diag.Observe(s, cfg);
+            if (r.LossWatts is not null) sustainedLossEvents++;
+            Assert(!r.SampleLoad, $"80% cap relaxation tick at t={sec}s ({cap} mWh) must not re-arm hidden NVML/RAPL SampleLoad.");
+        }
+        Assert(sustainedLossEvents == 0, $"80% charge-cap 15 mWh jitter must not emit Sustained loss (got {sustainedLossEvents}).");
+    }
+
+    private static void TestV165EcBlinkContinuityAndIdleCadence()
+    {
+        var cfg = new AppConfig { AdaptiveEnabled = true, AccessLevel = AccessLevel.Level1WindowsSafe, IdlePollIntervalSeconds = 15 };
+
+        // 1. Live 04:49 UTC scenario: transient EC class blink (100 W -> null -> 100 W) during active -35 W latch
+        // must NOT wipe the 60 s diagnostic window or zero the baseline!
+        var diagBlink = new ChargeDiagnostics();
+        ChargeReport lastBlink = ChargeReport.Empty;
+        for (int t = 0; t <= 75; t += 5)
+        {
+            int ecClass = (t is 15 or 40) ? -1 : 100; // -1 => EcChargerWatts unavailable
+            var s = Supply(t, ecClass > 0 ? ecClass : 100, -35000);
+            if (ecClass < 0)
+            {
+                s = s with { ThermalOverride = s.Thermal with { EcChargerWatts = Measurement<int>.Unavailable("EC", "W") } };
+            }
+            s = s with
+            {
+                Battery = s.Battery with
+                {
+                    CurrentCapacityMwh = Measurement<uint>.Ok((uint)(50000 - t * 10), "pack", MeasurementQuality.Measured, "mWh", s.CapturedAtUtc),
+                },
+            };
+            lastBlink = diagBlink.Observe(s, cfg);
+        }
+        Assert(lastBlink.LossWatts is >= 30.0,
+            $"Transient EC class blink must preserve 60 s window and corroborate LossWatts (got {lastBlink.LossWatts}).");
+        Assert(lastBlink.SampleLoad, "Active corroborated 100 W latch loss must enable bounded SampleLoad.");
+
+        // 2. Idle 15 s polling cadence with one flat fuel-gauge tick mid-drain must still corroborate sustained loss.
+        var diagIdle = new ChargeDiagnostics();
+        uint[] idleCaps = { 50000, 49850, 49700, 49550, 49400, 49400 }; // t=0,15,30,45,60,75 s (steady at t=75 -> 15 s since last drop)
+        ChargeReport lastIdle = ChargeReport.Empty;
+        for (int i = 0; i < idleCaps.Length; i++)
+        {
+            int t = i * 15;
+            var s = Supply(t, 100, -34000);
+            s = s with
+            {
+                Battery = s.Battery with
+                {
+                    CurrentCapacityMwh = Measurement<uint>.Ok(idleCaps[i], "pack", MeasurementQuality.Measured, "mWh", s.CapturedAtUtc),
+                },
+            };
+            lastIdle = diagIdle.Observe(s, cfg);
+        }
+        Assert(lastIdle.LossWatts is >= 20.0,
+            $"15 s idle polling cadence with one flat tick must still preserve LossWatts (got {lastIdle.LossWatts}).");
+    }
+
+    private static void TestV165IgpuLatchRecoveryCopyAndUiInvariants()
+    {
+        var cfg = new AppConfig
+        {
+            AccessLevel = AccessLevel.Level1WindowsSafe,
+            AdaptiveEnabled = true,
+            PowerStrategy = PowerControlStrategy.DuplicatedScheme,
+            DrainAverageWindowSeconds = 30,
+        };
+
+        // 1. iGPU-only laptop (no discrete GPU in snapshot.Gpus) must still corroborate a 100 W USB-C latch!
+        var gov = new AdaptiveGovernor();
+        GovernorDecision dec = null!;
+        for (int i = 0; i <= 18; i++)
+        {
+            TelemetrySnapshot baseSnap = Supply(i * 5, 100, -34000);
+            TelemetrySnapshot snap = baseSnap with
+            {
+                Battery = baseSnap.Battery with
+                {
+                    CurrentCapacityMwh = Measurement<uint>.Ok((uint)(60000 - i * 5 * 34000 / 3600), "pack", MeasurementQuality.Measured, "mWh", baseSnap.CapturedAtUtc),
+                },
+                Gpus = Array.Empty<GpuAdapterInfo>(),
+                CpuPowerOverride = new CpuPowerSnapshot(
+                    Measurement<double>.Ok(16.0, "RAPL", MeasurementQuality.Measured, "W", baseSnap.CapturedAtUtc),
+                    Measurement<double>.Unavailable("RAPL", "W"),
+                    Measurement<double>.Unavailable("RAPL", "W")),
+            };
+            dec = gov.Evaluate(snap, cfg, fingerprintValid: true, hasConflict: false);
+            if (dec.ShouldApply) gov.MarkApplied(dec.TargetProfile, dec.DrainConstraintStep, dec.TimestampUtc, cfg.PowerStrategy);
+        }
+        Assert(dec.SupplyWarning is not null &&
+               dec.SupplyWarning.Contains("USB-C PD low-input latch", StringComparison.OrdinalIgnoreCase) &&
+               dec.SupplyWarning.Contains("sleep ~60 s and wake", StringComparison.OrdinalIgnoreCase) &&
+               dec.SupplyWarning.Contains("unplug the wall charger for 15 s", StringComparison.OrdinalIgnoreCase),
+            $"iGPU-only latch must fire with Sleep + wall-cycle guidance, got: {dec.SupplyWarning}");
+
+        // 2. UI / Log-rotation invariants.
+        string root = FindRepoRoot();
+        string appXaml = File.ReadAllText(Path.Combine(root, "src", "PowerTray.App", "App.xaml"));
+        string dashXaml = File.ReadAllText(Path.Combine(root, "src", "PowerTray.App", "DashboardWindow.xaml"));
+        string dashCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.App", "DashboardWindow.xaml.cs"));
+        string ctrlCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.App", "AppController.cs"));
+
+        Assert(appXaml.Contains("x:Key=\"PbExpander\"", StringComparison.Ordinal) &&
+               appXaml.Contains("x:Name=\"HeaderSite\"", StringComparison.Ordinal) &&
+               appXaml.Contains("Foreground=\"{TemplateBinding Foreground}\"", StringComparison.Ordinal),
+            "App.xaml must define Fluent dark/light PbExpander style with inherited Foreground on HeaderSite.");
+        Assert(dashXaml.Contains("Style=\"{StaticResource PbExpander}\"", StringComparison.Ordinal) &&
+               dashXaml.Contains("x:Name=\"ChargeHistoryExpander\"", StringComparison.Ordinal) &&
+               !dashXaml.Contains("VerticalScrollBarVisibility=\"Auto\">\r\n                                    <TextBlock x:Name=\"ChargeHistory\"", StringComparison.Ordinal) &&
+               !dashXaml.Contains("VerticalScrollBarVisibility=\"Auto\">\n                                    <TextBlock x:Name=\"ChargeHistory\"", StringComparison.Ordinal) &&
+               !dashXaml.Contains("FontSize=\"18\"", StringComparison.Ordinal),
+            "DashboardWindow.xaml must style ChargeHistoryExpander with PbExpander, hide its scrollbar, and use PbFont* tokens.");
+        Assert(dashCs.Contains("No charging transitions recorded yet.", StringComparison.Ordinal),
+            "DashboardWindow.xaml.cs must display friendly empty state when ChargeEvents is empty.");
+        Assert(ctrlCs.Contains("_logger.LogPath + \".1\"", StringComparison.Ordinal),
+            "AppController.RecordChargeEvent must read rotated .1 log archive on startup.");
     }
 
     private static void TestBatch2ProcessAnalyticsInvariants()

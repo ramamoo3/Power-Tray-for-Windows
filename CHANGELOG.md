@@ -3,6 +3,17 @@
 All notable changes to **Power Tray for Windows** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.6.5] — 2026-12-27
+
+### Fixed & Polished (Post-v1.6.4 Live Audit)
+- **Eliminated Charge-Cap Jitter Loop (`ChargeDiagnostics`):** Required real pack loss (`≥ 2.0 W` and `≥ 80 mWh` drop over `≥ 60 s`) and suppressed `15 mWh` LSB fuel-gauge relaxation noise while parked neutrally at a charge ceiling (e.g. 80% Battery Care), while keeping stuck-0-mW high-drain detection (`≥ 3.0 W`) intact.
+- **Preserved Window Across Transient EC Class Blinks:** Keyed `ChargeDiagnostics` continuity on `(ConnectionGeneration, IsOnAcPower)` instead of raw transient EC class (`100 W ↔ null`), preventing single HID read misses from wiping the 60 s diagnostic window and resetting the baseline.
+- **Idle-Cadence Adaptation & Loss-Only Background Sampling:** Scaled `ChargeDiagnostics` drop freshness (`15 s` active / cadence-adaptive on `15 s` idle polling) and gap cutoffs to `IdlePollIntervalSeconds`, and restricted background D0 `SampleLoad` polling strictly to active 100 W loss investigations (immediately stopping on recovery or healthy charging).
+- **Non-dGPU Latch Support, Dual-Port Recovery Guidance & Log Rotation Replay:** Restored `discreteGpu == null => 0.0 W` so iGPU-only Windows 11 laptops can corroborate low-input latches, expanded latch guidance to include **sleep ~60 s and wake** and **unplug wall charger for 15 s** alongside trying the other USB-C port, marked `AdaptiveGovernor._charging` `volatile`, and included rotated `powertray.log.1` when restoring `[CHARGE]` timeline history on startup.
+- **Battery Page UI & Accessibility (`PbExpander`):** Added a dark/light Fluent `PbExpander` style replacing WPF's stock light-chrome chevron on **Connection and recovery history**, hid its scrollbar to match the rest of the app, added `"No charging transitions recorded yet."` empty state, added warning spacing and `AutomationProperties.Name` labels, tokenized Battery chart header sizes to `PbFontLg`, and expanded the suite to **217 automated tests**.
+
+[Install or upgrade](README.md#installation-guide) · [Screenshots](README.md#screenshots--visual-tour)
+
 ## [1.6.4] — 2026-12-26
 
 - Added a Battery page timeline of adapter classes, capacity changes and recovery. Diagnostic logging retains the latest events across restarts when enabled.

@@ -629,5 +629,64 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <!-- Fluent Dark/Light Expander (no jarring stock WPF light-chrome chevron) -->
+        <Style x:Key="PbExpander" TargetType="Expander">
+            <Setter Property="Foreground" Value="{DynamicResource PbTextPrimary}"/>
+            <Setter Property="FontFamily" Value="{StaticResource PbFont}"/>
+            <Setter Property="FontSize" Value="{StaticResource PbFontSm}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Expander">
+                        <StackPanel>
+                            <ToggleButton x:Name="HeaderSite"
+                                          IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                          Foreground="{TemplateBinding Foreground}"
+                                          FontFamily="{TemplateBinding FontFamily}"
+                                          FontSize="{TemplateBinding FontSize}"
+                                          FontWeight="SemiBold"
+                                          Background="Transparent"
+                                          BorderThickness="0"
+                                          Padding="4,6"
+                                          Cursor="Hand"
+                                          HorizontalContentAlignment="Left"
+                                          FocusVisualStyle="{StaticResource PbFocusVisual}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <local:G3Border x:Name="HdrBg" Background="Transparent" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <TextBlock x:Name="Chevron"
+                                                           FontFamily="{StaticResource PbIconFont}"
+                                                           Text="&#xE70D;"
+                                                           FontSize="10"
+                                                           Foreground="{DynamicResource PbTextSecondary}"
+                                                           VerticalAlignment="Center"
+                                                           Margin="0,1,8,0"/>
+                                                <ContentPresenter VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </local:G3Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="HdrBg" Property="Background" Value="{DynamicResource PbControlHoverBg}"/>
+                                            </Trigger>
+                                            <Trigger Property="IsChecked" Value="True">
+                                                <Setter TargetName="Chevron" Property="Text" Value="&#xE70E;"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                                <ContentPresenter ContentSource="Header" RecognizesAccessKey="True"/>
+                            </ToggleButton>
+                            <ContentPresenter x:Name="ExpandSite" Visibility="Collapsed" Margin="4,4,0,0"/>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsExpanded" Value="True">
+                                <Setter TargetName="ExpandSite" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Application.Resources>
 </Application>

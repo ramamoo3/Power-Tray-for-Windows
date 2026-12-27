@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 1.6.3)'
+        description: 'Release version (e.g. 1.6.5)'
         required: true
-        default: '1.6.4'
+        default: '1.6.5'
       prerelease:
         description: 'Mark GitHub release as prerelease'
         type: boolean
@@ -48,7 +48,7 @@ jobs:
             $v = $tag.TrimStart('v')
           }
           if ($v -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
-            Write-Error "Invalid release version format: '$v'. Expected SemVer (e.g. 1.6.3 or 1.6.3-beta.1)."
+            Write-Error "Invalid release version format: '$v'. Expected SemVer (e.g. 1.6.5 or 1.6.5-beta.1)."
             exit 1
           }
           $isPre = if (($v -match '-') -or ($env:INPUT_PRERELEASE -eq 'true')) { 'true' } else { 'false' }
@@ -204,10 +204,9 @@ jobs:
 
             ### What's new
 
-            - **Charging diagnostics.** Open **Dashboard → Battery** to compare the reported adapter class, recent battery flow and change in stored energy.
-            - **Recovery history.** Expand **Connection and recovery history** to see the last 40 events, including when a dip stabilized or charging resumed.
-            - **Fewer late warnings.** A possible USB-C latch now requires recent, sustained capacity loss alongside low sampled load. Power Tray cannot measure USB-C input watts or reset the charging path.
-            - **Portable and cooling.** Portable still starts at 35% boost. Adaptive protection, fan curves, the thermal watchdog and OEM Auto are unchanged. 214 automated tests passed.
+            - **Charge-cap & EC-blink hardening (`ChargeDiagnostics`):** Filters 15 mWh fuel-gauge relaxation jitter at charge ceilings (like 80% Battery Care) so the Battery timeline never spams false loss/recovery loops, preserves the 60 s diagnostic window across transient EC class misses (`100 W → unknown → 100 W`), adapts drop freshness to 15 s idle polling, and limits background D0 power sampling strictly to active 100 W loss investigations (zero extra polling on healthy reconnects).
+            - **Expanded Latch Guidance & Non-dGPU Support:** Restores latch corroboration on iGPU-only laptops (`discreteGpu == null`), adds **sleep ~60 s and wake** and **15 s charger power-cycle** alongside trying the other USB-C port, and replays `[CHARGE]` history across rotated `powertray.log.1` archives.
+            - **Battery Diagnostics UI Polish:** Styled the **Connection and recovery history** expander with native dark/light `PbExpander` chrome, hid its scrollbar to match the rest of the app, added empty-state copy, tokenized header typography, and added `AutomationProperties.Name` metadata. **217 automated tests** + **11 installer fixtures** passed.
 
             [View screenshots](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/README.md#screenshots--visual-tour)
 

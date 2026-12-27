@@ -12,7 +12,8 @@ public sealed record ChargeReport(string Status, string Evidence, string? Event 
 public sealed class ChargeDiagnostics
 {
     private readonly Queue<(DateTimeOffset At, uint Energy)> _points = new();
-    private (long Generation, bool Online, int? Class)? _connection;
+    private (long Generation, bool Online)? _connection;
+    private int? _lastKnownClass;
     private DateTimeOffset _lastDrop, _lastRise, _sampleUntil;
     private uint _initial, _previous;
     private string _state = "";
@@ -21,6 +22,7 @@ public sealed class ChargeDiagnostics
     {
         _points.Clear();
         _connection = null;
+        _lastKnownClass = null;
         _state = "";
         _losing = false;
         _lastRise = _lastDrop = default;
@@ -41,29 +43,53 @@ public sealed class ChargeDiagnostics
         var ec = s.Thermal.EcChargerWatts;
         int? watts = ac && ec.IsFresh(now, TimeSpan.FromSeconds(Math.Max(45, config.TelemetryStaleSeconds)))
             ? ec.Value : null;
-        string source = !ac ? "On battery" : watts is int w ? $"AC · {w} W class" : "AC · class unknown";
-        var key = (s.ConnectionGeneration, ac, watts);
+        // Preserve continuity across transient EC HID misses (e.g. 100 W -> null -> 100 W);
+        // only reset on a real disconnect/reconnect or a contradictory non-null charger class change.
+        bool contradictoryClass = ac && watts.HasValue && _lastKnownClass.HasValue && watts.Value != _lastKnownClass.Value;
+        int? effectiveClass = ac ? (watts ?? _lastKnownClass) : null;
+        string source = !ac ? "On battery" : effectiveClass is int w ? $"AC · {w} W class" : "AC · class unknown";
+        var key = (s.ConnectionGeneration, ac);
         uint cap = b.CurrentCapacityMwh.Value;
-        bool restart = _connection != key || now < _points.Last().At ||
-            (now - _points.Last().At).TotalSeconds > 45;
+        double maxGapSeconds = Math.Max(45.0, config.IdlePollIntervalSeconds * 3.0);
+        DateTimeOffset lastPointAt = _points.Count > 0 ? _points.Last().At : default;
+        bool restart = _connection != key || contradictoryClass || _points.Count == 0 ||
+            now < lastPointAt || (now - lastPointAt).TotalSeconds > maxGapSeconds;
         if (restart)
         {
             Reset();
             _connection = key;
-            _sampleUntil = now.AddSeconds(120);
+            _lastKnownClass = ac ? watts : null;
+            _sampleUntil = default;
             _initial = _previous = cap;
+            lastPointAt = now;
         }
+        else if (ac && watts.HasValue)
+        {
+            _lastKnownClass = watts.Value;
+        }
+
+        double lastStepSec = _points.Count > 0 ? Math.Max(0, (now - lastPointAt).TotalSeconds) : 0;
         if (cap < _previous) _lastDrop = now;
         if (cap > _previous) _lastRise = now;
         _previous = cap;
-        if (_points.Count == 0 || now > _points.Last().At) _points.Enqueue((now, cap));
-        while (_points.Count > 128 || (now - _points.Peek().At).TotalSeconds > 75) _points.Dequeue();
+        if (_points.Count == 0 || now > lastPointAt) _points.Enqueue((now, cap));
+        double windowMaxSec = Math.Max(75.0, config.IdlePollIntervalSeconds * 5.0);
+        while (_points.Count > 128 || (now - _points.Peek().At).TotalSeconds > windowMaxSec) _points.Dequeue();
         var first = _points.Peek();
         double span = (now - first.At).TotalSeconds;
-        double loss = span > 0 ? (first.Energy - (double)cap) * 3.6 / span : 0;
+        double dropMwh = first.Energy - (double)cap;
+        double loss = span > 0 ? dropMwh * 3.6 / span : 0;
         var mid = _points.Last(p => (now - p.At).TotalSeconds >= span / 2);
-        bool falling = _lastDrop > _lastRise && (now - _lastDrop).TotalSeconds < 15;
-        bool deficit = span >= 60 && falling && first.Energy > mid.Energy && mid.Energy > cap && loss >= 1;
+
+        // Adapt drop freshness to observed poll cadence (15 s on active 3-5 s polls; ~20 s on 15 s idle polls).
+        double dropWindowSec = lastStepSec >= 12.0 ? Math.Max(15.0, lastStepSec + 5.0) : 15.0;
+        bool falling = _lastDrop > _lastRise && (now - _lastDrop).TotalSeconds < dropWindowSec;
+
+        // Ignore 15 mWh LSB relaxation ticks while parked neutrally at a charge cap (e.g. 80% Battery Care),
+        // while still catching stuck-at-0-mW fuel gauges on real drain (>= 3 W).
+        bool neutralAtCap = b.SignedRateMw.IsAvailable && !b.IsDischarging && b.SignedRateMw.Value >= -500;
+        bool realDrainRate = loss >= 2.0 && dropMwh >= 80.0 && (!neutralAtCap || loss >= 3.0);
+        bool deficit = span >= 60 && falling && first.Energy > mid.Energy && mid.Energy > cap && realDrainRate;
         bool stable = span >= 30 && (now - _lastDrop).TotalSeconds >= 30;
         string state = "Checking flow";
         if (!ac) state = "Disconnected";
@@ -78,12 +104,26 @@ public sealed class ChargeDiagnostics
             state = (now - _lastRise).TotalSeconds < 30 ? "Gaining charge" : "Capacity flat";
             if (_losing) state = "Recovery · " + state;
             _losing = false;
+            _sampleUntil = default;
         }
         else if (_losing && !falling) state = "Checking recovery";
         else if (falling)
         {
-            state = "Capacity falling";
-            if (_initial - (double)cap >= 100) _losing = true;
+            // Avoid logging noisy "Capacity falling" transitions for a single 15 mWh LSB tick when resting at cap.
+            bool meaningfulFall = !neutralAtCap || dropMwh >= 45.0 || (_initial - (double)cap) >= 45.0;
+            if (meaningfulFall)
+            {
+                state = "Capacity falling";
+                if (_initial - (double)cap >= 100 && (!neutralAtCap || loss >= 3.0))
+                {
+                    if (!_losing) _sampleUntil = now.AddSeconds(90);
+                    _losing = true;
+                }
+            }
+            else
+            {
+                state = string.IsNullOrEmpty(_state) ? "Checking flow" : _state;
+            }
         }
         // Keep the recovery annotation in history, without logging a duplicate on the next poll.
         string plain = state.Replace("Recovery · ", "");
@@ -92,8 +132,11 @@ public sealed class ChargeDiagnostics
             ? $"{source} · {state} · {cap / 1000.0:F3} Wh ({delta})" : null;
         _state = plain;
         string trend = span < 15 ? "Sampling" : $"{-loss:+0.0;-0.0;0.0} W over {span:F0} s";
+        // Only enable bounded background D0 load sampling while actively investigating a 100 W AC loss,
+        // never for 2 minutes on healthy charging reconnects or at-cap trickle ticks.
+        bool shouldSampleLoad = ac && effectiveClass == 100 && (deficit || (_losing && now < _sampleUntil));
         return new($"{source} · {state}",
             $"Battery {trend} · {delta} since baseline · Input watts unmeasured",
-            entry, deficit ? loss : null, watts == 100 && now < _sampleUntil, stable);
+            entry, deficit ? loss : null, shouldSampleLoad, stable);
     }
 }
