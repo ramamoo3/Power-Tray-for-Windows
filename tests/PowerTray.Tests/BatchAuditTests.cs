@@ -32,6 +32,9 @@ internal static partial class Program
         Run("[v1.6.5] iGPU-only latch warning, Sleep/unplug recovery copy, rotated log replay & PbExpander Battery UI invariants", TestV165IgpuLatchRecoveryCopyAndUiInvariants);
         Run("[v1.6.6] All profiles & drain constraints keep PCIe ASPM Off and heal legacy MaximumPowerSavings schemes", TestV166PcieAspmOffAndLegacyHeal);
         Run("[v1.6.6] PlugInSettlePolicy debounces Battery->AC for 5s without delaying unplugs, pins, or mandatory downgrades", TestV166PlugInSettlePolicyAndWiring);
+        Run("[v1.6.7] Portable updater preserves unrelated files/folders, refuses missing manifest, rolls back without de/de nesting & keeps backup on error", TestV167PortableUpdaterSafetyAndRollback);
+        Run("[v1.6.7] Inno updater preserves spaces in /DIR= path under Windows PowerShell 5.1", TestV167InnoUpdaterSpacedDirQuoting);
+        Run("[v1.6.7] System32 DllImport search paths, crash/sleep fan Auto release & isolated CI release signing job", TestV167SecurityAndCiIsolationInvariants);
     }
 
     private static void TestBatch3FlyoutCdoAndToolchainInvariants()
@@ -96,6 +99,8 @@ internal static partial class Program
         try
         {
             File.WriteAllText(Path.Combine(dir, "PowerTray.exe"), "old-binary");
+            File.WriteAllText(Path.Combine(dir, ReleaseUpdateService.ManifestFileName),
+                "{\"schemaVersion\":1,\"appId\":\"PowerTray\",\"version\":\"1.6.6\",\"installDir\":\"\",\"files\":[\"PowerTray.exe\"]}");
 
             // Create an in-memory valid portable update ZIP.
             byte[] zipBytes;
@@ -111,8 +116,9 @@ internal static partial class Program
                 zipBytes = ms.ToArray();
             }
 
+            string zipName = ReleaseUpdateService.GetPortableZipFileName("9.9.9");
             string zipSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(zipBytes)).ToLowerInvariant();
-            byte[] sumsBytes = System.Text.Encoding.UTF8.GetBytes($"{zipSha}  PowerTray-Portable-9.9.9-win-x64.zip\n");
+            byte[] sumsBytes = System.Text.Encoding.UTF8.GetBytes($"{zipSha}  {zipName}\n");
 
             using var ecdsa = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
             string pubPem = new string(System.Security.Cryptography.PemEncoding.Write("PUBLIC KEY", ecdsa.ExportSubjectPublicKeyInfo()));
@@ -121,8 +127,8 @@ internal static partial class Program
 
             string baseUrl = "https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v9.9.9/";
             var check = new UpdateCheckResult(
-                UpdateCheckStatus.UpdateAvailable, "1.6.3", "9.9.9", "notes", ReleaseUpdateService.ReleasesPageUrl,
-                new ReleaseAssetInfo("PowerTray-Portable-9.9.9-win-x64.zip", baseUrl + "PowerTray-Portable-9.9.9-win-x64.zip", zipBytes.Length),
+                UpdateCheckStatus.UpdateAvailable, "1.6.7", "9.9.9", "notes", ReleaseUpdateService.ReleasesPageUrl,
+                new ReleaseAssetInfo(zipName, baseUrl + zipName, zipBytes.Length),
                 new ReleaseAssetInfo("SHA256SUMS.txt", baseUrl + "SHA256SUMS.txt", sumsBytes.Length),
                 "Update available", DateTimeOffset.UtcNow,
                 SignatureAsset: new ReleaseAssetInfo("SHA256SUMS.txt.sig", baseUrl + "SHA256SUMS.txt.sig", validSig.Length));
@@ -524,6 +530,278 @@ internal static partial class Program
         Assert(ctrlCs.Contains("PlugInSettlePolicy.ShouldDeferAdaptiveApplyDuringPlugInSettle", StringComparison.Ordinal) &&
                ctrlCs.Contains("int debounceMs = _host.HandlePowerSourceChanged()", StringComparison.Ordinal),
             "AppController must wire dynamic plug-in settle debounce and apply deferral.");
+    }
+
+    private static void TestV167PortableUpdaterSafetyAndRollback()
+    {
+        // 1. Manifest validator must fail closed when manifest is missing, corrupt, has wrong appId, traversal, or wrong installDir.
+        string noManifestDir = NewTempDir();
+        try
+        {
+            File.WriteAllText(Path.Combine(noManifestDir, "PowerTray.exe"), "old-exe");
+            File.WriteAllText(Path.Combine(noManifestDir, "thesis.docx"), "precious thesis");
+            Assert(!ReleaseUpdateService.TryReadOwnedPortableManifest(noManifestDir, out _, out string missErr) &&
+                   missErr.Contains(ReleaseUpdateService.ManifestFileName, StringComparison.Ordinal),
+                $"Missing manifest must fail closed: {missErr}");
+
+            // DownloadAndStageUpdateAsync must refuse BEFORE making any HTTP request when manifest is absent.
+            bool httpCalled = false;
+            using (var http = new System.Net.Http.HttpClient(new StubHttpMessageHandler(_ =>
+            {
+                httpCalled = true;
+                return new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK);
+            })))
+            using (var svc = new ReleaseUpdateService(http))
+            {
+                string zipName = ReleaseUpdateService.GetPortableZipFileName("9.9.9");
+                string baseUrl = "https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v9.9.9/";
+                var check = new UpdateCheckResult(
+                    UpdateCheckStatus.UpdateAvailable, "1.6.7", "9.9.9", "notes", ReleaseUpdateService.ReleasesPageUrl,
+                    new ReleaseAssetInfo(zipName, baseUrl + zipName, 100),
+                    new ReleaseAssetInfo("SHA256SUMS.txt", baseUrl + "SHA256SUMS.txt", 100),
+                    "Update", DateTimeOffset.UtcNow,
+                    SignatureAsset: new ReleaseAssetInfo("SHA256SUMS.txt.sig", baseUrl + "SHA256SUMS.txt.sig", 100));
+                var res = svc.DownloadAndStageUpdateAsync(check, noManifestDir).GetAwaiter().GetResult();
+                Assert(!res.Succeeded && !httpCalled, "Missing manifest must abort portable update before any download.");
+            }
+
+            File.WriteAllText(Path.Combine(noManifestDir, ReleaseUpdateService.ManifestFileName),
+                "{\"schemaVersion\":1,\"appId\":\"PowerTray\",\"files\":[\"PowerTray.exe\",\"..\\\\escape.txt\"]}");
+            Assert(!ReleaseUpdateService.TryReadOwnedPortableManifest(noManifestDir, out _, out _), "Traversal entry in manifest must fail.");
+
+            File.WriteAllText(Path.Combine(noManifestDir, ReleaseUpdateService.ManifestFileName),
+                "{\"schemaVersion\":1,\"appId\":\"OtherApp\",\"files\":[\"PowerTray.exe\"]}");
+            Assert(!ReleaseUpdateService.TryReadOwnedPortableManifest(noManifestDir, out _, out _), "Wrong appId in manifest must fail.");
+
+            File.WriteAllText(Path.Combine(noManifestDir, ReleaseUpdateService.ManifestFileName),
+                "{\"schemaVersion\":1,\"appId\":\"PowerTray\",\"installDir\":\"C:\\\\SomewhereElse\\\\PowerTray\",\"files\":[\"PowerTray.exe\"]}");
+            Assert(!ReleaseUpdateService.TryReadOwnedPortableManifest(noManifestDir, out _, out _), "Mismatched recorded installDir must fail.");
+        }
+        finally { Directory.Delete(noManifestDir, true); }
+
+        if (!OperatingSystem.IsWindows()) return;
+        string psExe = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+
+        (int ExitCode, string Stdout, string Stderr) RunPs(string scriptPath)
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = psExe,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-ExecutionPolicy");
+            psi.ArgumentList.Add("Bypass");
+            psi.ArgumentList.Add("-File");
+            psi.ArgumentList.Add(scriptPath);
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            string stdout = p.StandardOutput.ReadToEnd();
+            string stderr = p.StandardError.ReadToEnd();
+            Assert(p.WaitForExit(20000), "Updater PowerShell test script timed out.");
+            return (p.ExitCode, stdout, stderr);
+        }
+
+        // 2. Live PowerShell 5.1 SUCCESSFUL portable update inside a shared "Downloads" folder:
+        //    thesis.docx & tax-records\2026.pdf MUST remain 100% untouched while Power Tray files update cleanly!
+        string outerSuccess = NewTempDir();
+        try
+        {
+            string downloadsDir = Path.Combine(outerSuccess, "Downloads");
+            string workRoot = Path.Combine(outerSuccess, "work");
+            string stagingDir = Path.Combine(workRoot, "staged");
+            Directory.CreateDirectory(Path.Combine(downloadsDir, "de"));
+            Directory.CreateDirectory(Path.Combine(downloadsDir, "tax-records"));
+            Directory.CreateDirectory(Path.Combine(stagingDir, "de"));
+
+            File.WriteAllText(Path.Combine(downloadsDir, "PowerTray.exe"), "old-exe");
+            File.WriteAllText(Path.Combine(downloadsDir, "obsolete.dll"), "old-obsolete");
+            File.WriteAllText(Path.Combine(downloadsDir, "de", "PowerTray.resources.dll"), "old-de");
+            File.WriteAllText(Path.Combine(downloadsDir, "thesis.docx"), "DO NOT DELETE THESIS");
+            File.WriteAllText(Path.Combine(downloadsDir, "tax-records", "2026.pdf"), "DO NOT DELETE TAXES");
+            File.WriteAllText(Path.Combine(downloadsDir, ReleaseUpdateService.ManifestFileName),
+                "{\"schemaVersion\":1,\"appId\":\"PowerTray\",\"version\":\"1.6.6\",\"installDir\":\"\",\"files\":[\"PowerTray.exe\",\"obsolete.dll\",\"de\\\\PowerTray.resources.dll\"]}");
+
+            File.WriteAllText(Path.Combine(stagingDir, "PowerTray.exe"), "new-exe-9.9.9");
+            File.WriteAllText(Path.Combine(stagingDir, "de", "PowerTray.resources.dll"), "new-de-9.9.9");
+
+            string script = ReleaseUpdateService.BuildUpdaterScript(downloadsDir, stagingDir, workRoot, "9.9.9", "testuser_none");
+            // Replace only the final GUI launch line with a short-lived hidden PowerShell sleep so we test the real success path end-to-end.
+            script = script.Replace(
+                "$proc = Start-Process -FilePath $exePath -WorkingDirectory $rootFull -PassThru",
+                "$proc = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 4' -WindowStyle Hidden -PassThru",
+                StringComparison.Ordinal);
+            string scriptPath = Path.Combine(workRoot, "Apply-Update.ps1");
+            File.WriteAllText(scriptPath, script, new System.Text.UTF8Encoding(false));
+
+            var (rc, _, err) = RunPs(scriptPath);
+            Assert(rc == 0, $"Successful portable update exited {rc}: {err}");
+            Assert(File.ReadAllText(Path.Combine(downloadsDir, "PowerTray.exe")) == "new-exe-9.9.9", "PowerTray.exe must update.");
+            Assert(File.ReadAllText(Path.Combine(downloadsDir, "de", "PowerTray.resources.dll")) == "new-de-9.9.9", "Localized DLL must update.");
+            Assert(!File.Exists(Path.Combine(downloadsDir, "obsolete.dll")), "Obsolete manifest-owned file must be removed.");
+            Assert(File.ReadAllText(Path.Combine(downloadsDir, "thesis.docx")) == "DO NOT DELETE THESIS", "Unrelated thesis.docx MUST survive portable update!");
+            Assert(File.ReadAllText(Path.Combine(downloadsDir, "tax-records", "2026.pdf")) == "DO NOT DELETE TAXES", "Unrelated tax-records/ MUST survive portable update!");
+            Assert(ReleaseUpdateService.TryReadOwnedPortableManifest(downloadsDir, out var updatedOwned, out _) &&
+                   updatedOwned.Count == 2, "Updated manifest must remain valid and list only Power Tray's new files.");
+        }
+        finally { Directory.Delete(outerSuccess, true); }
+
+        // 3. Live PowerShell 5.1 ROLLBACK test: failed launch must restore de\PowerTray.resources.dll WITHOUT de\de nesting,
+        //    keep thesis.docx untouched, and restore the original manifest.
+        string outerRollback = NewTempDir();
+        try
+        {
+            string downloadsDir = Path.Combine(outerRollback, "Downloads");
+            string workRoot = Path.Combine(outerRollback, "work");
+            string stagingDir = Path.Combine(workRoot, "staged");
+            Directory.CreateDirectory(Path.Combine(downloadsDir, "de"));
+            Directory.CreateDirectory(Path.Combine(downloadsDir, "tax-records"));
+            Directory.CreateDirectory(Path.Combine(stagingDir, "de"));
+
+            File.WriteAllText(Path.Combine(downloadsDir, "PowerTray.exe"), "old-exe");
+            File.WriteAllText(Path.Combine(downloadsDir, "de", "PowerTray.resources.dll"), "old-de");
+            File.WriteAllText(Path.Combine(downloadsDir, "thesis.docx"), "SAFE THESIS");
+            File.WriteAllText(Path.Combine(downloadsDir, "tax-records", "2026.pdf"), "SAFE TAXES");
+            string origManifestJson = "{\"schemaVersion\":1,\"appId\":\"PowerTray\",\"version\":\"1.6.6\",\"installDir\":\"\",\"files\":[\"PowerTray.exe\",\"de\\\\PowerTray.resources.dll\"]}";
+            File.WriteAllText(Path.Combine(downloadsDir, ReleaseUpdateService.ManifestFileName), origManifestJson);
+
+            // Text stub PowerTray.exe fails Start-Process, exercising the unmodified catch rollback path.
+            File.WriteAllText(Path.Combine(stagingDir, "PowerTray.exe"), "corrupt-not-pe");
+            File.WriteAllText(Path.Combine(stagingDir, "de", "PowerTray.resources.dll"), "new-de");
+
+            string scriptPath = Path.Combine(workRoot, "Apply-Update.ps1");
+            File.WriteAllText(scriptPath, ReleaseUpdateService.BuildUpdaterScript(downloadsDir, stagingDir, workRoot, "9.9.9", "testuser_none"), new System.Text.UTF8Encoding(false));
+
+            var (rc, _, _) = RunPs(scriptPath);
+            Assert(rc == 1, $"Failed launch rollback must exit 1 (got {rc}).");
+            Assert(File.ReadAllText(Path.Combine(downloadsDir, "PowerTray.exe")) == "old-exe", "Rollback must restore old PowerTray.exe.");
+            Assert(File.ReadAllText(Path.Combine(downloadsDir, "de", "PowerTray.resources.dll")) == "old-de", "Rollback must restore de\\PowerTray.resources.dll.");
+            Assert(!Directory.Exists(Path.Combine(downloadsDir, "de", "de")), "Rollback must NEVER nest de\\de subfolders!");
+            Assert(File.ReadAllText(Path.Combine(downloadsDir, "thesis.docx")) == "SAFE THESIS", "Rollback must leave thesis.docx untouched.");
+            Assert(File.ReadAllText(Path.Combine(downloadsDir, "tax-records", "2026.pdf")) == "SAFE TAXES", "Rollback must leave tax-records/ untouched.");
+            Assert(File.ReadAllText(Path.Combine(downloadsDir, ReleaseUpdateService.ManifestFileName)).Contains("\"1.6.6\"", StringComparison.Ordinal),
+                "Rollback must restore the original manifest.");
+            Assert(Directory.GetDirectories(outerRollback, "PowerTray-backup-*").Length == 0,
+                "Backup dir may be removed once all files are verified restored.");
+        }
+        finally { Directory.Delete(outerRollback, true); }
+
+        // 4. Partial rollback failure MUST preserve $backupDir instead of deleting user's backup!
+        string outerFailKeep = NewTempDir();
+        try
+        {
+            string appDir = Path.Combine(outerFailKeep, "App");
+            string workRoot = Path.Combine(outerFailKeep, "work");
+            string stagingDir = Path.Combine(workRoot, "staged");
+            Directory.CreateDirectory(appDir);
+            Directory.CreateDirectory(stagingDir);
+
+            File.WriteAllText(Path.Combine(appDir, "PowerTray.exe"), "old-exe");
+            File.WriteAllText(Path.Combine(appDir, "PowerTray.Core.dll"), "old-core-must-survive");
+            File.WriteAllText(Path.Combine(appDir, ReleaseUpdateService.ManifestFileName),
+                "{\"schemaVersion\":1,\"appId\":\"PowerTray\",\"version\":\"1.6.6\",\"installDir\":\"\",\"files\":[\"PowerTray.exe\",\"PowerTray.Core.dll\"]}");
+            File.WriteAllText(Path.Combine(stagingDir, "PowerTray.exe"), "corrupt-not-pe");
+            File.WriteAllText(Path.Combine(stagingDir, "PowerTray.Core.dll"), "new-core");
+
+            // Simulate a locked/unrestorable file during rollback by injecting a failing throw right before Move-Item in catch.
+            string script = ReleaseUpdateService.BuildUpdaterScript(appDir, stagingDir, workRoot, "9.9.9", "testuser_none");
+            script = script.Replace(
+                "Move-Item -LiteralPath $m.Backup -Destination $m.From -Force",
+                "if ($m.Rel -eq 'PowerTray.Core.dll') { throw 'Simulated restore lock' }; Move-Item -LiteralPath $m.Backup -Destination $m.From -Force",
+                StringComparison.Ordinal);
+            string scriptPath = Path.Combine(workRoot, "Apply-Update.ps1");
+            File.WriteAllText(scriptPath, script, new System.Text.UTF8Encoding(false));
+
+            var (rc, _, _) = RunPs(scriptPath);
+            Assert(rc == 1, $"Partial rollback failure must exit 1 (got {rc}).");
+            string[] backups = Directory.GetDirectories(outerFailKeep, "PowerTray-backup-*");
+            Assert(backups.Length == 1 && File.ReadAllText(Path.Combine(backups[0], "PowerTray.Core.dll")) == "old-core-must-survive",
+                "Failed rollback MUST preserve PowerTray-backup-* directory on disk!");
+        }
+        finally { Directory.Delete(outerFailKeep, true); }
+    }
+
+    private static void TestV167InnoUpdaterSpacedDirQuoting()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        string outer = NewTempDir();
+        try
+        {
+            string spacedInstallDir = Path.Combine(outer, "John Smith", "Power Tray");
+            string workRoot = Path.Combine(outer, "work");
+            Directory.CreateDirectory(spacedInstallDir);
+            Directory.CreateDirectory(workRoot);
+
+            string argsLog = Path.Combine(outer, "captured-args.txt");
+            string fakeSetup = Path.Combine(workRoot, "FakeSetup.cmd");
+            File.WriteAllText(fakeSetup,
+                $"@echo off\r\necho %*>\"{argsLog}\"\r\nexit /b 0\r\n",
+                System.Text.Encoding.ASCII);
+
+            string script = ReleaseUpdateService.BuildInnoUpdaterScript(spacedInstallDir, fakeSetup, workRoot, "1.6.7", "testuser_none");
+            string scriptPath = Path.Combine(workRoot, "Apply-InnoUpdate.ps1");
+            File.WriteAllText(scriptPath, script, new System.Text.UTF8Encoding(false));
+
+            string psExe = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = psExe,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-ExecutionPolicy");
+            psi.ArgumentList.Add("Bypass");
+            psi.ArgumentList.Add("-File");
+            psi.ArgumentList.Add(scriptPath);
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            string stderr = p.StandardError.ReadToEnd();
+            Assert(p.WaitForExit(15000) && p.ExitCode == 0, $"Inno updater script failed (rc={p.ExitCode}): {stderr}");
+
+            string rawCmdLine = File.ReadAllText(argsLog).Trim();
+            string expectedRaw = $"/SILENT /CLOSEAPPLICATIONS /DIR=\"{spacedInstallDir}\"";
+            Assert(rawCmdLine == expectedRaw,
+                $"Inno Setup command line must quote spaced /DIR= as '{expectedRaw}', got '{rawCmdLine}'.");
+        }
+        finally { Directory.Delete(outer, true); }
+    }
+
+    private static void TestV167SecurityAndCiIsolationInvariants()
+    {
+        string root = FindRepoRoot();
+
+        // 1. DefaultDllImportSearchPaths(System32) enforced across Windows, App, and Cli assemblies.
+        foreach (string proj in new[] { "PowerTray.Windows", "PowerTray.App", "PowerTray.Cli" })
+        {
+            string secFile = Path.Combine(root, "src", proj, "AssemblySecurity.cs");
+            Assert(File.Exists(secFile) &&
+                   File.ReadAllText(secFile).Contains("DefaultDllImportSearchPaths(DllImportSearchPath.System32)", StringComparison.Ordinal),
+                $"{proj} must lock P/Invoke resolution with DefaultDllImportSearchPaths(DllImportSearchPath.System32).");
+        }
+
+        // 2. Unhandled UI/domain exceptions and Modern Standby suspend attempt bounded fan Auto release.
+        string appCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.App", "App.xaml.cs"));
+        string ctrlCs = File.ReadAllText(Path.Combine(root, "src", "PowerTray.App", "AppController.cs"));
+        Assert(appCs.Contains("AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;", StringComparison.Ordinal) &&
+               appCs.Contains("TryEmergencyReleaseFansBestEffort", StringComparison.Ordinal) &&
+               ctrlCs.Contains("suspendTask.Wait(TimeSpan.FromMilliseconds(1500))", StringComparison.Ordinal),
+            "App & AppController must wire bounded fan Auto release on unhandled exceptions and pre-sleep suspend.");
+
+        // 3. Release workflow isolates build (read-only, no secrets) from sign-and-publish (environment: release) and ships manifest in renamed ZIP.
+        string relYml = File.ReadAllText(Path.Combine(root, ".github", "workflows", "release.yml"));
+        int buildIdx = relYml.IndexOf("  build:", StringComparison.Ordinal);
+        int signJobIdx = relYml.IndexOf("  sign-and-publish:", StringComparison.Ordinal);
+        int secretIdx = relYml.IndexOf("secrets.RELEASE_SIGNING_KEY_PEM", StringComparison.Ordinal);
+        Assert(buildIdx >= 0 && signJobIdx > buildIdx && secretIdx > signJobIdx,
+            "release.yml must isolate build (zero signing secrets) from sign-and-publish job.");
+        Assert(relYml.Contains("PowerTray-$v-portable-win-x64.zip", StringComparison.Ordinal) &&
+               relYml.Contains("powertray-install-manifest.json", StringComparison.Ordinal) &&
+               relYml.Contains("needs: build", StringComparison.Ordinal),
+            "release.yml must package renamed portable ZIP containing powertray-install-manifest.json in isolated 2-job workflow.");
     }
 
     private static void TestBatch2ProcessAnalyticsInvariants()

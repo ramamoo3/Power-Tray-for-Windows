@@ -3,6 +3,17 @@
 All notable changes to **Power Tray for Windows** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.6.7] — 2026-12-28
+
+### Security & Updater Fixes (External Audit Response)
+- **Critical Fix — Manifest-Scoped Portable In-App Updater (`ReleaseUpdateService`):** Replaced directory-wide backup/delete in `BuildUpdaterScript` with strict file-level ownership verified against `powertray-install-manifest.json` (now shipped inside every portable ZIP). Portable in-app updates fail closed before downloading if the manifest is missing or invalid, refuse to overwrite unowned files, and never move or delete unrelated user files or folders sitting beside Power Tray.
+- **Protection for Existing `v1.6.3–v1.6.6` Portable Installs:** Renamed the portable release asset to `PowerTray-<version>-portable-win-x64.zip` so pre-`v1.6.7` portable installations fail closed safely instead of executing their legacy updater script. Inno Setup installs (`PowerTray-Setup-<version>-x64.exe`) continue one-click updates seamlessly.
+- **High Fix — Inno Setup Updater Spaced Paths:** Properly embedded quotes around `/DIR="$installDir"` in `BuildInnoUpdaterScript` so Windows usernames and custom install folders containing spaces update cleanly in Windows PowerShell 5.1.
+- **Safe File-Level Rollback:** Portable rollbacks now restore individual backed-up files directly (preventing `de/de/...` subfolder nesting) and preserve the `PowerTray-backup-*` directory on disk if any file restore fails.
+- **Native DLL, Crash/Sleep Fan Safety & Isolated Release Signing:** Added `[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]` to `PowerTray.Windows`, `PowerTray.App`, and `PowerTray.Cli`; added bounded best-effort fan Auto release on unhandled UI/domain exceptions and before Modern Standby sleep (`1.5 s` cap); split `.github/workflows/release.yml` into isolated `build` (read-only, zero secrets) → `sign-and-publish` (`environment: release`) jobs; and expanded the automated test suite to **222 passing tests** (including live Windows PowerShell 5.1 portable & spaced-path Inno updater tests).
+
+[Install or upgrade](README.md#installation-guide) · [Screenshots](README.md#screenshots--visual-tour)
+
 ## [1.6.6] — 2026-12-27
 
 ### Fixed & Polished (Thunderbolt ASPM & AC Plug-In Settle Hygiene)

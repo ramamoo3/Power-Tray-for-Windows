@@ -22,7 +22,7 @@ internal static partial class Program
 
         string sums = System.Text.Encoding.UTF8.GetString(bytes);
         string version = AppVersionInfo.Current;
-        foreach (string name in new[] { $"PowerTray-Setup-{version}-x64.exe", $"PowerTray-Portable-{version}-win-x64.zip" })
+        foreach (string name in new[] { ReleaseUpdateService.GetSetupExeFileName(version), ReleaseUpdateService.GetPortableZipFileName(version) })
         {
             if (!ReleaseUpdateService.ParseSha256Sums(sums, name, out string hash) ||
                 !ReleaseUpdateService.VerifyFileSha256(Path.Combine(directory, name), hash))
@@ -225,10 +225,10 @@ internal static partial class Program
         Run("[Audit] RecoveryJournal lock order (OS mutex -> _lock) prevents AB-BA deadlock under contention", TestPreInstallJournalLockOrderNoDeadlock);
         Run("[Audit] FanControlCoordinator.ResumeAfterCancelledShutdown keeps RecoveryPending safe & restores OEM presets", TestPreInstallCancelShutdownAllowsPresetsAgain);
         Run("[Audit] Sidebar icon badges meet WCAG >=4.5:1 in dark/light mode & external EC Manual badges stay honest", TestPreInstallDarkSidebarBadgeContrastAndExternalManual);
-        Run("[Audit] Version 1.6.6 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestReleaseVersionSynced);
+        Run("[Audit] Version 1.6.7 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestReleaseVersionSynced);
         Run("[Audit] Shutdown re-entry guard, journal status sync & flyout Escape button label reset", TestPreInstallShutdownAndEscapeGuards);
         Run("[Audit] Dashboard RecoveryPending fan button gating & Flyout external EC Manual Auto chip fix", TestFinalAuditFanButtonAndAutoChipStates);
-        Run("[Audit] CHANGELOG & README document v1.6.6 release notes accurately", TestFinalAuditReleaseNotesSynced);
+        Run("[Audit] CHANGELOG & README document v1.6.7 release notes accurately", TestFinalAuditReleaseNotesSynced);
 
         // 22. Version Badge & Allowlisted SHA-256 GitHub Releases Updater
         Run("[Updater] TryParseSemVer & URL allowlists enforce strict HTTPS repo/redirect rules", TestUpdaterSemVerAndAllowlists);
@@ -3681,13 +3681,13 @@ internal static partial class Program
     private static void TestReleaseVersionSynced()
     {
         string root = FindRepoRoot();
-        Assert(AppVersionInfo.Current == "1.6.6", $"Expected AppVersionInfo.Current == '1.6.6', got '{AppVersionInfo.Current}'.");
-        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.6.6</Version>", StringComparison.Ordinal),
-            "Directory.Build.props must declare <Version>1.6.6</Version>.");
-        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.6.6\"", StringComparison.Ordinal),
-            "PowerTray.iss must define AppVersion 1.6.6.");
-        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.6.6\"", StringComparison.Ordinal),
-            "Install-PowerTray.ps1 fallback version must be 1.6.6.");
+        Assert(AppVersionInfo.Current == "1.6.7", $"Expected AppVersionInfo.Current == '1.6.7', got '{AppVersionInfo.Current}'.");
+        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.6.7</Version>", StringComparison.Ordinal),
+            "Directory.Build.props must declare <Version>1.6.7</Version>.");
+        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.6.7\"", StringComparison.Ordinal),
+            "PowerTray.iss must define AppVersion 1.6.7.");
+        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.6.7\"", StringComparison.Ordinal),
+            "Install-PowerTray.ps1 fallback version must be 1.6.7.");
     }
 
     private static void TestPreInstallShutdownAndEscapeGuards()
@@ -3735,10 +3735,10 @@ internal static partial class Program
     private static void TestFinalAuditReleaseNotesSynced()
     {
         string root = FindRepoRoot();
-        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.6.6]", StringComparison.Ordinal),
-            "CHANGELOG.md must contain [1.6.6] release notes.");
+        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.6.7]", StringComparison.Ordinal),
+            "CHANGELOG.md must contain [1.6.7] release notes.");
         string readme = File.ReadAllText(Path.Combine(root, "README.md"));
-        Assert(readme.Contains("Key Features Built (v1.6.6)", StringComparison.Ordinal) &&
+        Assert(readme.Contains("Key Features Built (v1.6.7)", StringComparison.Ordinal) &&
                readme.Contains("Razer cooling", StringComparison.Ordinal) && readme.Contains("Save & start curves", StringComparison.Ordinal),
             "README.md must document cooling and the current release.");
     }
@@ -3782,20 +3782,26 @@ internal static partial class Program
         var same = ReleaseUpdateService.ParseReleaseJson("{\"tag_name\":\"v1.2.0\",\"html_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/tag/v1.2.0\"}", "1.2.0", now);
         Assert(same.Status == UpdateCheckStatus.UpToDate, "Equal version must report UpToDate.");
 
-        string validJson = "{\"tag_name\":\"v1.3.0\",\"body\":\"Bug fixes\",\"html_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/tag/v1.3.0\",\"assets\":[" +
-            "{\"name\":\"PowerTray-Portable-1.3.0-win-x64.zip\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.3.0/PowerTray-Portable-1.3.0-win-x64.zip\",\"size\":1024}," +
-            "{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.3.0/SHA256SUMS.txt\",\"size\":200}]}";
-        var ok = ReleaseUpdateService.ParseReleaseJson(validJson, "1.2.0", now);
-        Assert(ok.Status == UpdateCheckStatus.UpdateAvailable && ok.LatestVersion == "1.3.0" && ok.PortableZipAsset is not null && ok.ChecksumsAsset is not null,
-            "Valid v1.3.0 release with ZIP and SHA256SUMS must be installable.");
+        string validJson = "{\"tag_name\":\"v1.6.7\",\"body\":\"Bug fixes\",\"html_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/tag/v1.6.7\",\"assets\":[" +
+            "{\"name\":\"PowerTray-1.6.7-portable-win-x64.zip\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.6.7/PowerTray-1.6.7-portable-win-x64.zip\",\"size\":1024}," +
+            "{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.6.7/SHA256SUMS.txt\",\"size\":200}]}";
+        var ok = ReleaseUpdateService.ParseReleaseJson(validJson, "1.6.6", now);
+        Assert(ok.Status == UpdateCheckStatus.UpdateAvailable && ok.LatestVersion == "1.6.7" && ok.PortableZipAsset is not null && ok.ChecksumsAsset is not null,
+            "Valid v1.6.7 release with renamed portable ZIP and SHA256SUMS must be recognized.");
 
-        string noSumsJson = "{\"tag_name\":\"v1.3.0\",\"assets\":[{\"name\":\"PowerTray-Portable-1.3.0-win-x64.zip\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.3.0/PowerTray-Portable-1.3.0-win-x64.zip\",\"size\":1024}]}";
-        var noSums = ReleaseUpdateService.ParseReleaseJson(noSumsJson, "1.2.0", now);
+        // Pre-v1.6.7 portable filename must not match v1.6.7+ asset lookup (and vice versa protects older builds).
+        string legacyZipJson = "{\"tag_name\":\"v1.6.7\",\"assets\":[{\"name\":\"PowerTray-Portable-1.6.7-win-x64.zip\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.6.7/PowerTray-Portable-1.6.7-win-x64.zip\",\"size\":1024}," +
+            "{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.6.7/SHA256SUMS.txt\",\"size\":200}]}";
+        var legacy = ReleaseUpdateService.ParseReleaseJson(legacyZipJson, "1.6.6", now);
+        Assert(legacy.PortableZipAsset is null, "Legacy PowerTray-Portable-* asset name must not match v1.6.7+ portable ZIP lookup.");
+
+        string noSumsJson = "{\"tag_name\":\"v1.6.7\",\"assets\":[{\"name\":\"PowerTray-1.6.7-portable-win-x64.zip\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.6.7/PowerTray-1.6.7-portable-win-x64.zip\",\"size\":1024}]}";
+        var noSums = ReleaseUpdateService.ParseReleaseJson(noSumsJson, "1.6.6", now);
         Assert(noSums.Status == UpdateCheckStatus.UpdateAvailable && noSums.ChecksumsAsset is null, "Missing SHA256SUMS must leave ChecksumsAsset null.");
 
-        string evilUrlJson = "{\"tag_name\":\"v1.3.0\",\"assets\":[{\"name\":\"PowerTray-Portable-1.3.0-win-x64.zip\",\"browser_download_url\":\"https://evil.example.com/PowerTray-Portable-1.3.0-win-x64.zip\",\"size\":1024}," +
-            "{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.3.0/SHA256SUMS.txt\",\"size\":200}]}";
-        var evil = ReleaseUpdateService.ParseReleaseJson(evilUrlJson, "1.2.0", now);
+        string evilUrlJson = "{\"tag_name\":\"v1.6.7\",\"assets\":[{\"name\":\"PowerTray-1.6.7-portable-win-x64.zip\",\"browser_download_url\":\"https://evil.example.com/PowerTray-1.6.7-portable-win-x64.zip\",\"size\":1024}," +
+            "{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v1.6.7/SHA256SUMS.txt\",\"size\":200}]}";
+        var evil = ReleaseUpdateService.ParseReleaseJson(evilUrlJson, "1.6.6", now);
         Assert(evil.PortableZipAsset is null, "Untrusted asset download URL must be rejected.");
     }
 
@@ -4081,7 +4087,7 @@ internal static partial class Program
     {
         string validJson = "{\"tag_name\":\"v9.9.9\",\"html_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/tag/v9.9.9\",\"assets\":[" +
             "{\"name\":\"PowerTray-Setup-9.9.9-x64.exe\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v9.9.9/PowerTray-Setup-9.9.9-x64.exe\",\"size\":2048}," +
-            "{\"name\":\"PowerTray-Portable-9.9.9-win-x64.zip\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v9.9.9/PowerTray-Portable-9.9.9-win-x64.zip\",\"size\":1024}," +
+            "{\"name\":\"PowerTray-9.9.9-portable-win-x64.zip\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v9.9.9/PowerTray-9.9.9-portable-win-x64.zip\",\"size\":1024}," +
             "{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v9.9.9/SHA256SUMS.txt\",\"size\":200}," +
             "{\"name\":\"SHA256SUMS.txt.sig\",\"browser_download_url\":\"https://github.com/ramamoo3/Power-Tray-for-Windows/releases/download/v9.9.9/SHA256SUMS.txt.sig\",\"size\":120}]}";
         var parsed = ReleaseUpdateService.ParseReleaseJson(validJson, "1.3.0");
@@ -4332,10 +4338,10 @@ internal static partial class Program
             @"C:\Temp\work",
             "1.3.1",
             "TestUser");
-        Assert(script.Contains("/DIR=$installDir", StringComparison.Ordinal) &&
+        Assert(script.Contains("\"/DIR=`\"$installDir`\"\"", StringComparison.Ordinal) &&
                script.Contains("Remove-Item -LiteralPath $workRoot", StringComparison.Ordinal) &&
                !script.Contains("Stop-Process", StringComparison.OrdinalIgnoreCase),
-            "BuildInnoUpdaterScript must preserve /DIR, clean workRoot on exit/error, and never force-kill.");
+            "BuildInnoUpdaterScript must pass quoted /DIR, clean workRoot on exit/error, and never force-kill.");
 
         int relaunchMatches = System.Text.RegularExpressions.Regex.Matches(script, @"Start-Process -FilePath \$exePath").Count;
         Assert(relaunchMatches >= 3, $"BuildInnoUpdaterScript must relaunch PowerTray on success, non-zero exit, and catch (found {relaunchMatches}).");

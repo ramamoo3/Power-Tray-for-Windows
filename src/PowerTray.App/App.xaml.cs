@@ -86,6 +86,7 @@ public partial class App : System.Windows.Application
         StartSingleInstanceListener(activateName, requestExitName);
 
         DispatcherUnhandledException += OnDispatcherUnhandledException;
+        AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
 
         // Parse --minimized BEFORE creating AppController so silent logon never triggers FullUiVisible GPU/EC polling (F09).
         bool startMinimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
@@ -616,12 +617,32 @@ public partial class App : System.Windows.Application
             // Never throw inside crash logger.
         }
 
+        _controller?.TryEmergencyReleaseFansBestEffort("Unhandled UI exception — returning fans to Auto.");
+
         e.Handled = true;
         System.Windows.MessageBox.Show(
             $"Power Tray encountered an unexpected UI error and logged redacted details to crash.log:\n{e.Exception.Message}\n\nCheck your active profile or click 'Restore changes…' if anything looks unexpected.",
             "Power Tray — Safety Notice",
             MessageBoxButton.OK,
             MessageBoxImage.Warning);
+    }
+
+    private void OnDomainUnhandledException(object sender, UnhandledExceptionEventArgs e)
+    {
+        try
+        {
+            PowerTrayPaths.EnsureDataDirectory();
+            string logPath = System.IO.Path.Combine(PowerTrayPaths.LogsDirectory, "crash.log");
+            string detail = e.ExceptionObject is Exception ex ? ex.ToString() : e.ExceptionObject?.ToString() ?? "Unknown unhandled error";
+            string entry = $"[{DateTimeOffset.UtcNow:O}] Unhandled domain exception (terminating={e.IsTerminating}): {DiagnosticsRedactor.RedactText(detail, Environment.UserName, Environment.MachineName)}\n\n";
+            DiagnosticLogger.AppendCappedLine(logPath, entry, maxBytes: 2 * 1024 * 1024, syncRoot: CrashLogLock);
+        }
+        catch
+        {
+            // Never throw inside crash logger.
+        }
+
+        _controller?.TryEmergencyReleaseFansBestEffort("Unhandled application exception — returning fans to Auto.");
     }
 
     private void OnSessionEnding(object sender, SessionEndingCancelEventArgs e)
@@ -784,6 +805,7 @@ public partial class App : System.Windows.Application
             }
 
             DispatcherUnhandledException -= OnDispatcherUnhandledException;
+            AppDomain.CurrentDomain.UnhandledException -= OnDomainUnhandledException;
             SessionEnding -= OnSessionEnding;
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
@@ -834,6 +856,7 @@ public partial class App : System.Windows.Application
             try
             {
                 DispatcherUnhandledException -= OnDispatcherUnhandledException;
+            AppDomain.CurrentDomain.UnhandledException -= OnDomainUnhandledException;
                 SessionEnding -= OnSessionEnding;
                 SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
                 SystemEvents.PowerModeChanged -= OnPowerModeChanged;

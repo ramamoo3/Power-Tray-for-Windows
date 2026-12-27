@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 1.6.6)'
+        description: 'Release version (e.g. 1.6.7)'
         required: true
-        default: '1.6.6'
+        default: '1.6.7'
       verify_only:
         description: 'Build, sign and verify without publishing'
         type: boolean
@@ -24,13 +24,15 @@ permissions:
   contents: read
 
 jobs:
-  release:
+  # Job 1: Build, audit, test, and package with read-only permissions and ZERO access to signing secrets.
+  build:
     runs-on: windows-latest
-    environment: release
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      contents: read
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      is_prerelease: ${{ steps.ver.outputs.is_prerelease }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -52,7 +54,7 @@ jobs:
             $v = $tag.TrimStart('v')
           }
           if ($v -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
-            Write-Error "Invalid release version format: '$v'. Expected SemVer (e.g. 1.6.5 or 1.6.5-beta.1)."
+            Write-Error "Invalid release version format: '$v'. Expected SemVer (e.g. 1.6.7 or 1.6.7-beta.1)."
             exit 1
           }
           $isPre = if (($v -match '-') -or ($env:INPUT_PRERELEASE -eq 'true')) { 'true' } else { 'false' }
@@ -152,13 +154,31 @@ jobs:
           & $iscc "/DAppVersion=$env:RELEASE_VERSION" "/DPublishDir=..\dist\publish-x64" "/DOutputDir=..\dist\release" "installer\PowerTray.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Package Portable Windows x64 ZIP & SHA-256 Checksums
+      - name: Package Portable Windows x64 ZIP (with Ownership Manifest) & SHA-256 Checksums
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ steps.ver.outputs.version }}
         run: |
           $v = $env:RELEASE_VERSION
-          $zipPath = "dist/release/PowerTray-Portable-$v-win-x64.zip"
+          $pubRoot = (Resolve-Path "dist/publish-x64").Path
+          $ownedFiles = @(Get-ChildItem -LiteralPath $pubRoot -Recurse -File -Force | ForEach-Object {
+            [IO.Path]::GetRelativePath($pubRoot, $_.FullName).Replace('/', '\')
+          } | Sort-Object -Unique)
+
+          $manifestObj = [ordered]@{
+            schemaVersion  = 1
+            appId          = 'PowerTray'
+            version        = $v
+            installedAtUtc = (Get-Date).ToUniversalTime().ToString('o')
+            installDir     = ''
+            files          = $ownedFiles
+          }
+          $manifestPath = Join-Path $pubRoot "powertray-install-manifest.json"
+          [System.IO.File]::WriteAllText($manifestPath, ($manifestObj | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+
+          # Renamed from PowerTray-Portable-{v}-win-x64.zip starting in v1.6.7 so older v1.6.3-v1.6.6
+          # portable installs refuse to execute their pre-manifest updater script and stop safely.
+          $zipPath = "dist/release/PowerTray-$v-portable-win-x64.zip"
           Compress-Archive -Path "dist/publish-x64/*" -DestinationPath $zipPath -Force
 
           $hashes = Get-ChildItem "dist/release" -File | Sort-Object Name | ForEach-Object {
@@ -167,6 +187,53 @@ jobs:
           }
           $hashes | Out-File -FilePath "dist/release/SHA256SUMS.txt" -Encoding ascii
           Get-Content "dist/release/SHA256SUMS.txt"
+
+      - name: Upload Unsigned Release Packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-packages
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload Compiled Updater Verifier
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-verifier
+          path: tests/PowerTray.Tests/bin/Release/net10.0/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # Job 2: Isolated signing, updater verification, provenance attestation, and publishing.
+  # Never runs MSBuild or unit tests with access to RELEASE_SIGNING_KEY_PEM.
+  sign-and-publish:
+    needs: build
+    runs-on: windows-latest
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository (signing & verification scripts only)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup .NET 10 LTS SDK (for verifier execution)
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          dotnet-version: '10.0.405'
+
+      - name: Download Release Packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-packages
+          path: dist/release
+
+      - name: Download Compiled Updater Verifier
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-verifier
+          path: dist/verifier
 
       - name: Sign SHA256SUMS.txt (Detached ECDSA P-256)
         id: sign
@@ -187,7 +254,7 @@ jobs:
       - name: Verify signed downloads with the in-app updater
         shell: pwsh
         run: |
-          dotnet exec tests/PowerTray.Tests/bin/Release/net10.0/PowerTray.Tests.dll --verify-release dist/release
+          dotnet exec dist/verifier/PowerTray.Tests.dll --verify-release dist/release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Attest Build Provenance
@@ -195,57 +262,60 @@ jobs:
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3.0.0
         with:
           subject-path: |
-            dist/release/PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe
-            dist/release/PowerTray-Portable-${{ steps.ver.outputs.version }}-win-x64.zip
+            dist/release/PowerTray-Setup-${{ needs.build.outputs.version }}-x64.exe
+            dist/release/PowerTray-${{ needs.build.outputs.version }}-portable-win-x64.zip
 
       - name: Publish GitHub Release
         if: github.event_name == 'push' || inputs.verify_only == false
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
-          tag_name: ${{ steps.ver.outputs.tag }}
-          name: Power Tray for Windows ${{ steps.ver.outputs.tag }}
+          tag_name: ${{ needs.build.outputs.tag }}
+          name: Power Tray for Windows ${{ needs.build.outputs.tag }}
           draft: false
-          prerelease: ${{ steps.ver.outputs.is_prerelease == 'true' }}
+          prerelease: ${{ needs.build.outputs.is_prerelease == 'true' }}
           fail_on_unmatched_files: true
           generate_release_notes: true
           body: |
-            ## Power Tray for Windows `${{ steps.ver.outputs.tag }}`
+            ## Power Tray for Windows `${{ needs.build.outputs.tag }}`
 
-            ### What's new
+            ### What's new (Security & Updater Hardening)
 
-            - **Thunderbolt-Safe PCIe ASPM (`Off`):** Aligned `Eco`, `Portable`, `Balanced`, `Performance`, and `ApplyDrainConstraint` steps `1–4` to keep `PCIe Link State Power Management (ASPM)` at **`Off` (`0x0`)**, matching stock Windows `Balanced` and avoiding unnecessary Intel Thunderbolt (`nhi`) RTD3 link cycling on profile switches. Older Power Tray managed schemes with `MaximumPowerSavings` heal automatically to `Off` on the next apply.
-            - **5-Second AC Plug-In Settle Window (`PlugInSettlePolicy`):** Waits 5 seconds on fresh `Battery -> AC` plug-ins (including rapid `< 750 ms` unplug/replug swaps) for USB-C PD negotiation to settle before issuing `0x078c` Razer EC charger-class queries or calling `PowerSetActiveScheme`. Unplugs (`AC -> Battery`, `750 ms`), mandatory safety downgrades (`Performance -> Portable`), manual profile selections/pins, and thermal watchdog reads are never delayed.
-            - **Verified Signed Release Pipeline:** **219 automated tests** + **11 installer fixtures** passed, with detached ECDSA P-256 `SHA256SUMS.txt.sig` verified against the in-app updater before publishing.
+            - **Critical Fix — Manifest-Scoped Portable In-App Updater:** Portable in-app updates now require a verified `powertray-install-manifest.json` (shipped inside every portable ZIP starting in `v1.6.7`), replace files strictly file-by-file, refuse to overwrite unowned files, and never move or delete unrelated user files or folders sitting beside Power Tray.
+            - **Protection for Existing `v1.6.3–v1.6.6` Portable Installs:** The portable ZIP asset is now named `PowerTray-${{ needs.build.outputs.version }}-portable-win-x64.zip` so pre-`v1.6.7` portable builds fail closed instead of running their legacy updater script. Inno Setup installs (`PowerTray-Setup-${{ needs.build.outputs.version }}-x64.exe`) continue one-click in-app updating seamlessly.
+            - **High Fix — Inno Setup Updater Spaced Paths:** Properly quotes `/DIR="$installDir"` in `BuildInnoUpdaterScript` so Windows usernames and custom install folders containing spaces update cleanly.
+            - **Safe File-Level Rollback:** Portable rollbacks restore individual files directly without nesting localization subfolders (e.g. `de/de/...`) and keep the backup folder intact if any file restore fails.
+            - **Native DLL & Crash/Sleep Safety Hardening:** Added `[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]` across `PowerTray.Windows`, `PowerTray.App`, and `PowerTray.Cli`, added bounded best-effort fan Auto release on unhandled UI/domain exceptions and before Modern Standby sleep (`1.5 s` cap), and isolated release signing into its own GitHub Actions job (`build` → `sign-and-publish`).
 
-            [View screenshots](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/README.md#screenshots--visual-tour)
+            [View screenshots](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ needs.build.outputs.tag }}/README.md#screenshots--visual-tour)
 
             ### Installation and upgrade
 
             1. Return both fans to OEM Auto and exit the previous version.
-            2. Install or extract the Windows x64 package below. Enable **Power Control** and select **Adaptive**. The duplicated Windows plan supports boost adjustment.
-            3. Optional cooling on the Razer Blade 16 (2023, PID `0x029F`) requires **Enable Razer cooling** in Settings. Open **Thermals & Fans → Dynamic fan curves → Save & start curves**.
+            2. **Inno Setup installs:** Use **Download & Update** inside Power Tray (or run `PowerTray-Setup-${{ needs.build.outputs.version }}-x64.exe` manually once if your install path contains spaces).
+            3. **Portable ZIP installs (`v1.6.3–v1.6.6`):** Download `PowerTray-${{ needs.build.outputs.version }}-portable-win-x64.zip` manually into its own folder once — starting with `v1.6.7`, the ZIP includes `powertray-install-manifest.json` for safe manifest-scoped in-app updates.
+            4. Optional cooling on the Razer Blade 16 (2023, PID `0x029F`) requires **Enable Razer cooling** in Settings. Open **Thermals & Fans → Dynamic fan curves → Save & start curves**.
 
             **Keep sessions attended.** The watchdog requests Auto on high temperatures, missing curve inputs or a stalled worker. A crash or blocked driver can prevent release. Confirm Auto on both zones before leaving. Saved curves require manual activation after a restart.
 
-            [Installation guide](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/README.md#installation-guide) · [Hardware test results](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/docs/HARDWARE_REPORT.md#adaptive-usb-c-power) · [Safety and recovery](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/SECURITY.md)
+            [Installation guide](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ needs.build.outputs.tag }}/README.md#installation-guide) · [Hardware test results](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ needs.build.outputs.tag }}/docs/HARDWARE_REPORT.md#adaptive-usb-c-power) · [Safety and recovery](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ needs.build.outputs.tag }}/SECURITY.md)
 
             ### Downloads (Self-Contained Windows 11 x64 — No .NET Runtime Required)
-            - **Installer (Recommended):** `PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe` — Standard-user Windows installer (Start Menu shortcut, Windows Installed Apps entry, restore-first uninstaller with timeout & interactive override).
-            - **Portable ZIP:** `PowerTray-Portable-${{ steps.ver.outputs.version }}-win-x64.zip` — Extract anywhere and run `PowerTray.exe`.
+            - **Installer (Recommended):** `PowerTray-Setup-${{ needs.build.outputs.version }}-x64.exe` — Standard-user Windows installer (Start Menu shortcut, Windows Installed Apps entry, restore-first uninstaller with timeout & interactive override).
+            - **Portable ZIP:** `PowerTray-${{ needs.build.outputs.version }}-portable-win-x64.zip` — Extract into its own folder and run `PowerTray.exe` (includes `powertray-install-manifest.json`).
             - **Verification:** `SHA256SUMS.txt` lists both downloads. In-app updates also require `SHA256SUMS.txt.sig`. Power Tray verifies this signature before downloading either package.
 
             ### Verify Download Integrity & Provenance
             ```powershell
-            Get-FileHash .\PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe -Algorithm SHA256
+            Get-FileHash .\PowerTray-Setup-${{ needs.build.outputs.version }}-x64.exe -Algorithm SHA256
             # Compare the hash above with the installer entry in SHA256SUMS.txt.
-            gh attestation verify .\PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe --repo ramamoo3/Power-Tray-for-Windows
+            gh attestation verify .\PowerTray-Setup-${{ needs.build.outputs.version }}-x64.exe --repo ramamoo3/Power-Tray-for-Windows
             ```
 
             > **Note on Windows SmartScreen & In-App Updates:** Starting with `v1.6.3`, in-app updates verify a pinned ECDSA P-256 detached signature (`SHA256SUMS.txt.sig`) before downloading or installing packages (releases missing a valid signature still fail closed). Windows SmartScreen on a first-time browser download of `PowerTray-Setup.exe` is controlled separately by Microsoft Authenticode and may show a one-time *"Windows protected your PC"* notice until Authenticode signing is added.
 
-            See [`CHANGELOG.md`](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ steps.ver.outputs.tag }}/CHANGELOG.md) for full details.
+            See [`CHANGELOG.md`](https://github.com/ramamoo3/Power-Tray-for-Windows/blob/${{ needs.build.outputs.tag }}/CHANGELOG.md) for full details.
           files: |
-            dist/release/PowerTray-Setup-${{ steps.ver.outputs.version }}-x64.exe
-            dist/release/PowerTray-Portable-${{ steps.ver.outputs.version }}-win-x64.zip
+            dist/release/PowerTray-Setup-${{ needs.build.outputs.version }}-x64.exe
+            dist/release/PowerTray-${{ needs.build.outputs.version }}-portable-win-x64.zip
             dist/release/SHA256SUMS.txt
             dist/release/SHA256SUMS.txt.sig

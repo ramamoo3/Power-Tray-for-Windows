@@ -599,7 +599,8 @@ internal sealed class AppController : IDisposable
             _isSuspended = true;
             _statusChangeDebounceTimer.Change(Timeout.Infinite, Timeout.Infinite);
             InvalidateManualRequests();
-            Task.Run(() =>
+            bool waitForFanRelease = _fanCoordinator.IsSupervisionActive;
+            Task suspendTask = Task.Run(() =>
             {
                 if (_disposed) return;
                 try
@@ -609,6 +610,10 @@ internal sealed class AppController : IDisposable
                 }
                 finally { if (_isSuspended && !_disposed) _host.HandleSuspend(); }
             });
+            if (waitForFanRelease)
+            {
+                try { _ = suspendTask.Wait(TimeSpan.FromMilliseconds(1500)); } catch { }
+            }
             return;
         }
 
@@ -649,6 +654,33 @@ internal sealed class AppController : IDisposable
         RefreshInventoryLocked();
         RefreshTickLocked(evaluateAndApply: false);
     });
+
+    /// <summary>
+    /// Best-effort bounded fan Auto release for unhandled exceptions so manual fan targets
+    /// do not outlive an unexpected process crash when the HID transport is still responsive.
+    /// </summary>
+    public void TryEmergencyReleaseFansBestEffort(string reason, int timeoutMs = 1200)
+    {
+        if (_disposed || !_fanCoordinator.IsSupervisionActive)
+        {
+            return;
+        }
+
+        try
+        {
+            Task releaseTask = Task.Run(() =>
+            {
+                if (_disposed) return;
+                var res = _fanCoordinator.RequestAutoRevert(reason);
+                if (res is not null) ReportFanResult(res);
+            });
+            _ = releaseTask.Wait(TimeSpan.FromMilliseconds(Math.Clamp(timeoutMs, 200, 3000)));
+        }
+        catch
+        {
+            // Never throw inside a crash handler; durable recovery journal remains for next startup.
+        }
+    }
 
     private void RefreshInventoryLocked()
     {

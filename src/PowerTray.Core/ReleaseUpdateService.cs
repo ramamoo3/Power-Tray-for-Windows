@@ -57,6 +57,16 @@ public sealed class ReleaseUpdateService : IDisposable
     public const long MaxMetadataBytes = 2L * 1024 * 1024;
     public const string ChecksumsFileName = "SHA256SUMS.txt";
     public const string SignatureFileName = "SHA256SUMS.txt.sig";
+    public const string ManifestFileName = "powertray-install-manifest.json";
+
+    /// <summary>
+    /// Portable ZIP asset name (v1.6.7+). Intentionally renamed from the pre-v1.6.7
+    /// PowerTray-Portable-{v}-win-x64.zip pattern so older v1.6.3-v1.6.6 portable installs
+    /// stop safely instead of executing their pre-manifest directory-wide updater script.
+    /// </summary>
+    public static string GetPortableZipFileName(string version) => $"PowerTray-{version}-portable-win-x64.zip";
+
+    public static string GetSetupExeFileName(string version) => $"PowerTray-Setup-{version}-x64.exe";
 
     /// <summary>
     /// Pinned ECDSA P-256 SPKI PEM public key used to verify SHA256SUMS.txt.sig on GitHub Releases.
@@ -175,6 +185,189 @@ public sealed class ReleaseUpdateService : IDisposable
         !string.IsNullOrWhiteSpace(installDir) &&
         File.Exists(Path.Combine(installDir, "unins000.exe"));
 
+    private static bool IsReparsePoint(string path)
+    {
+        try
+        {
+            FileAttributes attrs = File.GetAttributes(path);
+            return (attrs & FileAttributes.ReparsePoint) != 0;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private static bool TryNormalizeRelativeOwnedPath(string rawPath, string rootFull, string rootPrefix, out string normalizedRel)
+    {
+        normalizedRel = string.Empty;
+        if (string.IsNullOrWhiteSpace(rawPath) ||
+            rawPath.IndexOfAny(new[] { ':', '*', '?', '\0', '\r', '\n' }) >= 0 ||
+            Path.IsPathRooted(rawPath) ||
+            rawPath.EndsWith('/') || rawPath.EndsWith('\\'))
+        {
+            return false;
+        }
+
+        string candidate = rawPath.Replace('/', Path.DirectorySeparatorChar).TrimStart();
+        string[] segments = candidate.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+        {
+            return false;
+        }
+
+        foreach (string seg in segments)
+        {
+            if (seg == "." || seg == "..")
+            {
+                return false;
+            }
+        }
+
+        string rel = string.Join(Path.DirectorySeparatorChar, segments);
+        string full = Path.GetFullPath(Path.Combine(rootFull, rel));
+        if (!full.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        normalizedRel = rel;
+        return true;
+    }
+
+    /// <summary>
+    /// Validates powertray-install-manifest.json in a portable / PowerShell-installed directory.
+    /// In-app portable updates refuse to proceed unless ownership is established by a valid manifest
+    /// so unrelated user files in the same folder can never be moved or deleted.
+    /// </summary>
+    public static bool TryReadOwnedPortableManifest(
+        string installDir,
+        out IReadOnlyList<string> ownedRelativePaths,
+        out string error)
+    {
+        ownedRelativePaths = Array.Empty<string>();
+        error = string.Empty;
+
+        if (string.IsNullOrWhiteSpace(installDir))
+        {
+            error = "Install directory is empty.";
+            return false;
+        }
+
+        string rootFull = Path.GetFullPath(installDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (!Directory.Exists(rootFull) || IsReparsePoint(rootFull))
+        {
+            error = "Install directory does not exist or is a reparse point.";
+            return false;
+        }
+
+        string manifestPath = Path.Combine(rootFull, ManifestFileName);
+        if (!File.Exists(manifestPath) || IsReparsePoint(manifestPath))
+        {
+            error = $"Missing {ManifestFileName}. In-app portable update is disabled unless Power Tray's install manifest is present so unrelated files in this folder can never be touched. Extract the new release into its own folder manually.";
+            return false;
+        }
+
+        try
+        {
+            var info = new FileInfo(manifestPath);
+            if (info.Length <= 0 || info.Length > MaxMetadataBytes)
+            {
+                error = $"{ManifestFileName} size is invalid.";
+                return false;
+            }
+
+            string rawJson = File.ReadAllText(manifestPath, Encoding.UTF8);
+            using JsonDocument doc = JsonDocument.Parse(rawJson);
+            JsonElement root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                error = $"{ManifestFileName} is malformed.";
+                return false;
+            }
+
+            if (!root.TryGetProperty("schemaVersion", out JsonElement schemaEl) ||
+                schemaEl.ValueKind != JsonValueKind.Number ||
+                !schemaEl.TryGetInt32(out int schemaVer) ||
+                schemaVer != 1)
+            {
+                error = $"{ManifestFileName} has an unsupported schemaVersion.";
+                return false;
+            }
+
+            if (!root.TryGetProperty("appId", out JsonElement appEl) ||
+                !string.Equals(appEl.GetString(), "PowerTray", StringComparison.Ordinal))
+            {
+                error = $"{ManifestFileName} appId does not match PowerTray.";
+                return false;
+            }
+
+            if (root.TryGetProperty("installDir", out JsonElement dirEl) && dirEl.ValueKind == JsonValueKind.String)
+            {
+                string? recordedDir = dirEl.GetString();
+                if (!string.IsNullOrWhiteSpace(recordedDir))
+                {
+                    string canonRecorded = Path.GetFullPath(recordedDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    if (!canonRecorded.Equals(rootFull, StringComparison.OrdinalIgnoreCase))
+                    {
+                        error = $"{ManifestFileName} was recorded for a different directory. Reinstall or extract manually into a clean folder.";
+                        return false;
+                    }
+                }
+            }
+
+            if (!root.TryGetProperty("files", out JsonElement filesEl) || filesEl.ValueKind != JsonValueKind.Array)
+            {
+                error = $"{ManifestFileName} is missing a valid files list.";
+                return false;
+            }
+
+            string rootPrefix = rootFull + Path.DirectorySeparatorChar;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var list = new List<string>();
+            bool hasExe = false;
+
+            foreach (JsonElement item in filesEl.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String)
+                {
+                    error = $"{ManifestFileName} contains a non-string file entry.";
+                    return false;
+                }
+
+                string? raw = item.GetString();
+                if (raw is null || !TryNormalizeRelativeOwnedPath(raw, rootFull, rootPrefix, out string rel))
+                {
+                    error = $"{ManifestFileName} contains an unsafe file path entry.";
+                    return false;
+                }
+
+                if (seen.Add(rel))
+                {
+                    list.Add(rel);
+                    if (rel.Equals("PowerTray.exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasExe = true;
+                    }
+                }
+            }
+
+            if (list.Count == 0 || list.Count > 2000 || !hasExe)
+            {
+                error = $"{ManifestFileName} does not establish valid PowerTray.exe ownership.";
+                return false;
+            }
+
+            ownedRelativePaths = list;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = $"Could not read {ManifestFileName}: {ex.Message}";
+            return false;
+        }
+    }
+
     public static bool VerifyDetachedSignature(byte[] payload, string base64Signature, string publicKeyPem)
     {
         if (payload is null || payload.Length == 0 ||
@@ -253,8 +446,8 @@ public sealed class ReleaseUpdateService : IDisposable
                     $"You are up to date (v{currentVersion}).", ts);
             }
 
-            string expectedZip = $"PowerTray-Portable-{latestStr}-win-x64.zip";
-            string expectedSetup = $"PowerTray-Setup-{latestStr}-x64.exe";
+            string expectedZip = GetPortableZipFileName(latestStr);
+            string expectedSetup = GetSetupExeFileName(latestStr);
             ReleaseAssetInfo? zipAsset = null;
             ReleaseAssetInfo? setupAsset = null;
             ReleaseAssetInfo? sumsAsset = null;
@@ -621,7 +814,12 @@ public sealed class ReleaseUpdateService : IDisposable
         ReleaseAssetInfo? targetAsset = useInnoSetup ? check.SetupExeAsset : check.PortableZipAsset;
         if (targetAsset is null)
         {
-            return (false, null, null, "No matching update package asset is available for this installation type.");
+            return (false, null, null, "No matching update package asset is available for this installation type. Download the latest release manually from GitHub Releases.");
+        }
+
+        if (!useInnoSetup && !TryReadOwnedPortableManifest(canonInstall, out _, out string manifestErr))
+        {
+            return (false, null, null, manifestErr);
         }
 
         string assetFileName = Path.GetFileName(targetAsset.FileName);
@@ -762,7 +960,7 @@ if ((Get-MatchingProcs).Count -gt 0) {{
 }}
 
 try {{
-    $proc = Start-Process -FilePath $setupExe -ArgumentList '/SILENT','/CLOSEAPPLICATIONS',""/DIR=$installDir"" -Wait -PassThru
+    $proc = Start-Process -FilePath $setupExe -ArgumentList '/SILENT','/CLOSEAPPLICATIONS',""/DIR=`""$installDir`"""" -Wait -PassThru
     if ($proc.ExitCode -ne 0) {{
         Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue
         if (Test-Path -LiteralPath $exePath -PathType Leaf) {{
@@ -801,12 +999,82 @@ $workRoot = '{EscPs(workRoot)}'
 $targetVersion = '{EscPs(targetVersion)}'
 $exitEventName = 'Local\PowerTray.RequestExit.{EscPs(userName)}'
 $exePath = Join-Path $installDir 'PowerTray.exe'
+$manifestPath = Join-Path $installDir '{ManifestFileName}'
 $backupDir = Join-Path (Split-Path -Parent $installDir) ('PowerTray-backup-' + $PID)
+$manifestBackup = Join-Path $backupDir '{ManifestFileName}'
+
+function Test-IsReparse([string]$path) {{
+    if (-not (Test-Path -LiteralPath $path)) {{ return $false }}
+    $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+    return (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+}}
+
+function Resolve-OwnedRelativePath([string]$raw, [string]$rootFull, [string]$rootPrefix) {{
+    if ([string]::IsNullOrWhiteSpace($raw)) {{ throw 'Manifest contains empty path.' }}
+    if ($raw.IndexOfAny([char[]]@(':', '*', '?', [char]0, [char]10, [char]13)) -ge 0) {{ throw ""Unsafe manifest path: $raw"" }}
+    if ([System.IO.Path]::IsPathRooted($raw) -or $raw.EndsWith('/') -or $raw.EndsWith('\')) {{ throw ""Unsafe manifest path: $raw"" }}
+    $segs = @($raw.Replace('/', '\').Split('\', [System.StringSplitOptions]::RemoveEmptyEntries))
+    if ($segs.Count -eq 0) {{ throw ""Unsafe manifest path: $raw"" }}
+    foreach ($seg in $segs) {{
+        if ($seg -eq '.' -or $seg -eq '..') {{ throw ""Traversal manifest path: $raw"" }}
+    }}
+    $rel = [string]::Join('\', $segs)
+    $full = [System.IO.Path]::GetFullPath((Join-Path $rootFull $rel))
+    if (-not $full.StartsWith($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {{
+        throw ""Escaping manifest path: $raw""
+    }}
+    return $rel
+}}
+
+function Test-NoReparseInsideRoot([string]$rootFull, [string]$rel) {{
+    $cur = $rootFull
+    foreach ($seg in $rel.Split('\', [System.StringSplitOptions]::RemoveEmptyEntries)) {{
+        $cur = Join-Path $cur $seg
+        if ((Test-Path -LiteralPath $cur) -and (Test-IsReparse $cur)) {{
+            return $false
+        }}
+    }}
+    return $true
+}}
 
 function Get-MatchingProcs {{
     @(Get-Process -Name 'PowerTray' -ErrorAction SilentlyContinue | Where-Object {{
         try {{ $_.MainModule.FileName.Equals($exePath, [StringComparison]::OrdinalIgnoreCase) }} catch {{ $false }}
     }})
+}}
+
+$rootFull = [System.IO.Path]::GetFullPath($installDir).TrimEnd('\', '/')
+$rootPrefix = $rootFull + '\'
+if (-not (Test-Path -LiteralPath $rootFull -PathType Container) -or (Test-IsReparse $rootFull)) {{
+    exit 3
+}}
+if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf) -or (Test-IsReparse $manifestPath)) {{
+    exit 3
+}}
+
+$origManifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($null -eq $origManifest -or $origManifest.schemaVersion -ne 1 -or $origManifest.appId -cne 'PowerTray' -or $null -eq $origManifest.files) {{
+    exit 3
+}}
+$recordedInstallDir = ''
+if ($origManifest.PSObject.Properties.Name -contains 'installDir' -and -not [string]::IsNullOrWhiteSpace([string]$origManifest.installDir)) {{
+    $recordedInstallDir = [System.IO.Path]::GetFullPath([string]$origManifest.installDir).TrimEnd('\', '/')
+    if (-not $recordedInstallDir.Equals($rootFull, [StringComparison]::OrdinalIgnoreCase)) {{
+        exit 3
+    }}
+}}
+$manifestOwnedRel = New-Object System.Collections.Generic.List[string]
+$seenManifest = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+$manifestHasExe = $false
+foreach ($entry in @($origManifest.files)) {{
+    $rel = Resolve-OwnedRelativePath ([string]$entry) $rootFull $rootPrefix
+    if ($seenManifest.Add($rel)) {{
+        $manifestOwnedRel.Add($rel)
+        if ($rel.Equals('PowerTray.exe', [StringComparison]::OrdinalIgnoreCase)) {{ $manifestHasExe = $true }}
+    }}
+}}
+if (-not $manifestHasExe -or $manifestOwnedRel.Count -eq 0 -or $manifestOwnedRel.Count -gt 2000) {{
+    exit 3
 }}
 
 try {{
@@ -825,45 +1093,92 @@ if ((Get-MatchingProcs).Count -gt 0) {{
 
 $movedToBackup = @()
 $copiedNew = @()
+$movedParentDirs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 try {{
     $null = [System.IO.Directory]::CreateDirectory($backupDir)
-    # Preserve helper/uninstaller scripts and Inno Setup uninstaller metadata if present.
-    $keepNames = @('Uninstall-PowerTray.ps1', 'PowerTray.InstallHelpers.ps1', 'unins000.exe', 'unins000.dat')
-    $existingItems = @(Get-ChildItem -LiteralPath $installDir -Force)
-    foreach ($item in $existingItems) {{
-        if ($keepNames -contains $item.Name) {{ continue }}
-        $dest = Join-Path $backupDir $item.Name
-        Move-Item -LiteralPath $item.FullName -Destination $dest -Force
-        $movedToBackup += @{{ Name = $item.Name; From = $item.FullName; Backup = $dest }}
+    Copy-Item -LiteralPath $manifestPath -Destination $manifestBackup -Force
+
+    # Preserve helper/uninstaller scripts and metadata files; NEVER touch unrelated user files.
+    $keepNames = @('Uninstall-PowerTray.ps1', 'PowerTray.InstallHelpers.ps1', 'unins000.exe', 'unins000.dat', '{ManifestFileName}')
+    $stagedItems = @(Get-ChildItem -LiteralPath $stagingDir -Recurse -File -Force)
+    $stagedRelMap = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($sf in $stagedItems) {{
+        $rel = Resolve-OwnedRelativePath ($sf.FullName.Substring($stagingDir.Length).TrimStart('\', '/')) $rootFull $rootPrefix
+        if ($rel.Equals('{ManifestFileName}', [StringComparison]::OrdinalIgnoreCase)) {{ continue }}
+        $stagedRelMap[$rel] = $sf.FullName
     }}
 
-    $stagedItems = @(Get-ChildItem -LiteralPath $stagingDir -Recurse -File -Force)
+    # Move strictly manifest-owned existing files FILE-BY-FILE; refuse to overwrite any unowned existing file.
+    $filesToBackup = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($rel in $manifestOwnedRel) {{
+        if (($keepNames -contains $rel) -and (-not $stagedRelMap.ContainsKey($rel))) {{ continue }}
+        $null = $filesToBackup.Add($rel)
+    }}
+    foreach ($rel in $stagedRelMap.Keys) {{
+        $existingAtStage = Join-Path $rootFull $rel
+        if ((Test-Path -LiteralPath $existingAtStage) -and (-not $seenManifest.Contains($rel))) {{
+            throw ""Refusing to overwrite unowned existing path: $rel""
+        }}
+    }}
+
+    foreach ($rel in $filesToBackup) {{
+        if (-not (Test-NoReparseInsideRoot $rootFull $rel)) {{
+            throw ""Refused reparse point in owned path: $rel""
+        }}
+        $src = Join-Path $rootFull $rel
+        if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {{ continue }}
+        $bak = Join-Path $backupDir $rel
+        $bakParent = [System.IO.Path]::GetDirectoryName($bak)
+        if (-not (Test-Path -LiteralPath $bakParent)) {{
+            $null = [System.IO.Directory]::CreateDirectory($bakParent)
+        }}
+        Move-Item -LiteralPath $src -Destination $bak -Force
+        $movedToBackup += @{{ Rel = $rel; From = $src; Backup = $bak }}
+        $pDir = [System.IO.Path]::GetDirectoryName($src)
+        while (-not [string]::IsNullOrEmpty($pDir) -and $pDir.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {{
+            $null = $movedParentDirs.Add($pDir)
+            $pDir = [System.IO.Path]::GetDirectoryName($pDir)
+        }}
+    }}
+
     $ownedRel = New-Object System.Collections.Generic.List[string]
-    foreach ($sf in $stagedItems) {{
-        $rel = $sf.FullName.Substring($stagingDir.Length).TrimStart('\', '/')
-        $dest = Join-Path $installDir $rel
+    foreach ($kv in $stagedRelMap.GetEnumerator()) {{
+        $rel = $kv.Key
+        if (-not (Test-NoReparseInsideRoot $rootFull $rel)) {{
+            throw ""Refused reparse point in staged destination: $rel""
+        }}
+        $dest = Join-Path $rootFull $rel
         $parent = [System.IO.Path]::GetDirectoryName($dest)
         if (-not (Test-Path -LiteralPath $parent)) {{
             $null = [System.IO.Directory]::CreateDirectory($parent)
         }}
-        Copy-Item -LiteralPath $sf.FullName -Destination $dest -Force
+        Copy-Item -LiteralPath $kv.Value -Destination $dest -Force
         $copiedNew += $dest
-        $ownedRel.Add($rel.Replace('/', '\'))
+        $ownedRel.Add($rel)
     }}
 
     foreach ($k in $keepNames) {{
-        if (Test-Path -LiteralPath (Join-Path $installDir $k) -PathType Leaf) {{
+        if ($k.Equals('{ManifestFileName}', [StringComparison]::OrdinalIgnoreCase)) {{ continue }}
+        if ((Test-Path -LiteralPath (Join-Path $rootFull $k) -PathType Leaf) -and (-not $stagedRelMap.ContainsKey($k))) {{
             $ownedRel.Add($k)
         }}
     }}
 
-    $manifestPath = Join-Path $installDir 'powertray-install-manifest.json'
+    # Remove ONLY subdirectories that became completely empty after moving owned files.
+    foreach ($dir in ($movedParentDirs | Sort-Object Length -Descending)) {{
+        if ((Test-Path -LiteralPath $dir -PathType Container) -and (-not (Test-IsReparse $dir))) {{
+            if (@(Get-ChildItem -LiteralPath $dir -Force).Count -eq 0) {{
+                Remove-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
+            }}
+        }}
+    }}
+
     $manifest = [ordered]@{{
         schemaVersion  = 1
         appId          = 'PowerTray'
         version        = $targetVersion
         installedAtUtc = (Get-Date).ToUniversalTime().ToString('o')
-        installDir     = $installDir
+        installDir     = $recordedInstallDir
         files          = @($ownedRel | Sort-Object -Unique)
     }}
     $tmpManifest = ""$manifestPath.$PID.tmp""
@@ -875,13 +1190,13 @@ try {{
         $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PowerTray'
         if (Test-Path -LiteralPath $uninstallKey) {{
             $regLoc = (Get-ItemProperty -LiteralPath $uninstallKey -Name 'InstallLocation' -ErrorAction SilentlyContinue).InstallLocation
-            if ($regLoc -and $regLoc.TrimEnd('\').Equals($installDir.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {{
+            if ($regLoc -and $regLoc.TrimEnd('\').Equals($rootFull, [StringComparison]::OrdinalIgnoreCase)) {{
                 Set-ItemProperty -LiteralPath $uninstallKey -Name 'DisplayVersion' -Value $targetVersion -ErrorAction SilentlyContinue
             }}
         }}
     }} catch {{ }}
 
-    $proc = Start-Process -FilePath $exePath -WorkingDirectory $installDir -PassThru
+    $proc = Start-Process -FilePath $exePath -WorkingDirectory $rootFull -PassThru
     Start-Sleep -Seconds 2
     if (-not (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue)) {{
         throw 'Updated PowerTray.exe exited immediately after launch.'
@@ -891,18 +1206,42 @@ try {{
     Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue
     exit 0
 }} catch {{
-    # Automatic rollback on copy or launch failure!
+    # File-level rollback: never nests subfolders and preserves $backupDir if any restore fails.
+    $rollbackFailed = $false
     foreach ($f in $copiedNew) {{
-        Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
-    }}
-    foreach ($m in $movedToBackup) {{
-        if (Test-Path -LiteralPath $m.Backup) {{
-            Move-Item -LiteralPath $m.Backup -Destination $m.From -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $f -PathType Leaf) {{
+            try {{ Remove-Item -LiteralPath $f -Force }} catch {{ $rollbackFailed = $true }}
         }}
     }}
-    Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+    foreach ($m in $movedToBackup) {{
+        if (Test-Path -LiteralPath $m.Backup -PathType Leaf) {{
+            try {{
+                $parent = [System.IO.Path]::GetDirectoryName($m.From)
+                if (-not (Test-Path -LiteralPath $parent)) {{
+                    $null = [System.IO.Directory]::CreateDirectory($parent)
+                }}
+                Move-Item -LiteralPath $m.Backup -Destination $m.From -Force
+                if (-not (Test-Path -LiteralPath $m.From -PathType Leaf)) {{
+                    $rollbackFailed = $true
+                }}
+            }} catch {{
+                $rollbackFailed = $true
+            }}
+        }}
+    }}
+    if (Test-Path -LiteralPath $manifestBackup -PathType Leaf) {{
+        try {{
+            Copy-Item -LiteralPath $manifestBackup -Destination $manifestPath -Force
+        }} catch {{
+            $rollbackFailed = $true
+        }}
+    }}
+    if (-not $rollbackFailed) {{
+        Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+    }}
+    Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $exePath -PathType Leaf) {{
-        Start-Process -FilePath $exePath -WorkingDirectory $installDir -ErrorAction SilentlyContinue | Out-Null
+        try {{ Start-Process -FilePath $exePath -WorkingDirectory $rootFull -ErrorAction SilentlyContinue | Out-Null }} catch {{ }}
     }}
     exit 1
 }}
