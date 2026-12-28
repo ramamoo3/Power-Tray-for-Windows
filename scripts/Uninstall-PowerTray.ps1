@@ -39,6 +39,15 @@ if (-not $targetCheck.Valid) {
 }
 $canonicalInstallDir = $targetCheck.CanonicalPath
 
+if ($RemoveUserData) {
+    $preDataTarget = if ([string]::IsNullOrWhiteSpace($DataDir)) { Join-Path $env:LOCALAPPDATA "PowerTray" } else { $DataDir }
+    $preDataCheck = Test-PowerTrayOwnedDataDir -DataDir $preDataTarget
+    if (-not $preDataCheck.Valid) {
+        Write-Error "Refusing uninstall with unsafe or unowned -DataDir: $($preDataCheck.Reason)"
+        exit 1
+    }
+}
+
 Write-Host "Power Tray for Windows — Safe Uninstaller" -ForegroundColor Yellow
 Write-Host "  Target: $canonicalInstallDir"
 
@@ -153,18 +162,26 @@ if (-not $NoShortcut) {
     }
 }
 
-# 6. Optionally remove validated app-owned user data ONLY after recovery succeeded.
+# 6. Optionally remove ONLY allowlisted app-owned user data ONLY after recovery succeeded (F03).
 if ($RemoveUserData) {
     $targetDataDir = if ([string]::IsNullOrWhiteSpace($DataDir)) { Join-Path $env:LOCALAPPDATA "PowerTray" } else { $DataDir }
-    $dataCheck = Test-PowerTraySafeInstallTarget -InstallDir $targetDataDir
+    $dataCheck = Test-PowerTrayOwnedDataDir -DataDir $targetDataDir
     if (-not $dataCheck.Valid) {
-        Write-Warning "Skipped user data removal (unsafe path): $($dataCheck.Reason)"
+        Write-Error "Skipped user data removal: $($dataCheck.Reason)"
         exit 1
     }
-    $canonData = $dataCheck.CanonicalPath
-    if (Test-Path -LiteralPath $canonData -PathType Container) {
-        Remove-Item -LiteralPath $canonData -Recurse -Force
-        Write-Host "Removed app data folder: $canonData"
+    if ($dataCheck.Exists) {
+        $dataCleanup = Remove-PowerTrayOwnedUserData -CanonicalDataDir $dataCheck.CanonicalPath
+        if (-not $dataCleanup.Succeeded) {
+            Write-Warning "User data removal encountered errors:"
+            foreach ($e in $dataCleanup.Errors) { Write-Warning "  - $e" }
+            exit 1
+        }
+        if ($dataCleanup.DirectoryRemoved) {
+            Write-Host "Removed owned app data folder: $($dataCheck.CanonicalPath)"
+        } else {
+            Write-Host "Removed $($dataCleanup.RemovedCount) Power Tray data file(s); preserved $($dataCleanup.PreservedCount) unrelated item(s) in '$($dataCheck.CanonicalPath)'."
+        }
     }
 } else {
     Write-Host "Kept config & logs in $env:LOCALAPPDATA\PowerTray (pass -RemoveUserData to delete)."

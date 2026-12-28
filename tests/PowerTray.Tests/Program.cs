@@ -225,10 +225,10 @@ internal static partial class Program
         Run("[Audit] RecoveryJournal lock order (OS mutex -> _lock) prevents AB-BA deadlock under contention", TestPreInstallJournalLockOrderNoDeadlock);
         Run("[Audit] FanControlCoordinator.ResumeAfterCancelledShutdown keeps RecoveryPending safe & restores OEM presets", TestPreInstallCancelShutdownAllowsPresetsAgain);
         Run("[Audit] Sidebar icon badges meet WCAG >=4.5:1 in dark/light mode & external EC Manual badges stay honest", TestPreInstallDarkSidebarBadgeContrastAndExternalManual);
-        Run("[Audit] Version 1.6.7 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestReleaseVersionSynced);
+        Run("[Audit] Version 1.6.8 synced across Directory.Build.props, PowerTray.iss, Install-PowerTray.ps1 & assembly", TestReleaseVersionSynced);
         Run("[Audit] Shutdown re-entry guard, journal status sync & flyout Escape button label reset", TestPreInstallShutdownAndEscapeGuards);
         Run("[Audit] Dashboard RecoveryPending fan button gating & Flyout external EC Manual Auto chip fix", TestFinalAuditFanButtonAndAutoChipStates);
-        Run("[Audit] CHANGELOG & README document v1.6.7 release notes accurately", TestFinalAuditReleaseNotesSynced);
+        Run("[Audit] CHANGELOG & README document v1.6.8 release notes accurately", TestFinalAuditReleaseNotesSynced);
 
         // 22. Version Badge & Allowlisted SHA-256 GitHub Releases Updater
         Run("[Updater] TryParseSemVer & URL allowlists enforce strict HTTPS repo/redirect rules", TestUpdaterSemVerAndAllowlists);
@@ -3681,13 +3681,13 @@ internal static partial class Program
     private static void TestReleaseVersionSynced()
     {
         string root = FindRepoRoot();
-        Assert(AppVersionInfo.Current == "1.6.7", $"Expected AppVersionInfo.Current == '1.6.7', got '{AppVersionInfo.Current}'.");
-        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.6.7</Version>", StringComparison.Ordinal),
-            "Directory.Build.props must declare <Version>1.6.7</Version>.");
-        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.6.7\"", StringComparison.Ordinal),
-            "PowerTray.iss must define AppVersion 1.6.7.");
-        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.6.7\"", StringComparison.Ordinal),
-            "Install-PowerTray.ps1 fallback version must be 1.6.7.");
+        Assert(AppVersionInfo.Current == "1.6.8", $"Expected AppVersionInfo.Current == '1.6.8', got '{AppVersionInfo.Current}'.");
+        Assert(File.ReadAllText(Path.Combine(root, "Directory.Build.props")).Contains("<Version>1.6.8</Version>", StringComparison.Ordinal),
+            "Directory.Build.props must declare <Version>1.6.8</Version>.");
+        Assert(File.ReadAllText(Path.Combine(root, "installer", "PowerTray.iss")).Contains("#define AppVersion \"1.6.8\"", StringComparison.Ordinal),
+            "PowerTray.iss must define AppVersion 1.6.8.");
+        Assert(File.ReadAllText(Path.Combine(root, "scripts", "Install-PowerTray.ps1")).Contains("$versionRaw = \"1.6.8\"", StringComparison.Ordinal),
+            "Install-PowerTray.ps1 fallback version must be 1.6.8.");
     }
 
     private static void TestPreInstallShutdownAndEscapeGuards()
@@ -3735,10 +3735,10 @@ internal static partial class Program
     private static void TestFinalAuditReleaseNotesSynced()
     {
         string root = FindRepoRoot();
-        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.6.7]", StringComparison.Ordinal),
-            "CHANGELOG.md must contain [1.6.7] release notes.");
+        Assert(File.ReadAllText(Path.Combine(root, "CHANGELOG.md")).Contains("## [1.6.8]", StringComparison.Ordinal),
+            "CHANGELOG.md must contain [1.6.8] release notes.");
         string readme = File.ReadAllText(Path.Combine(root, "README.md"));
-        Assert(readme.Contains("Key Features Built (v1.6.7)", StringComparison.Ordinal) &&
+        Assert(readme.Contains("Key Features Built (v1.6.8)", StringComparison.Ordinal) &&
                readme.Contains("Razer cooling", StringComparison.Ordinal) && readme.Contains("Save & start curves", StringComparison.Ordinal),
             "README.md must document cooling and the current release.");
     }
@@ -3911,7 +3911,9 @@ internal static partial class Program
                    dashXaml.Contains("x:Name=\"BtnCheckUpdates\"", StringComparison.Ordinal) &&
                    dashXaml.Contains("x:Name=\"BtnApplyUpdate\"", StringComparison.Ordinal),
                 "Dashboard must expose sidebar version badge and Settings updater controls.");
-            Assert(ctrlCs.Contains("_fanCoordinator.IsSupervisionActive || CachedJournal.HasFanSafetyObligation || CachedJournal.HasAnyPendingResource", StringComparison.Ordinal),
+            Assert(ctrlCs.Contains("_fanCoordinator.IsSupervisionActive", StringComparison.Ordinal) &&
+                   ctrlCs.Contains("entryJournal.Data.HasFanSafetyObligation", StringComparison.Ordinal) &&
+                   ctrlCs.Contains("preLaunchJournal.Data.HasAnyPendingResource", StringComparison.Ordinal),
                 "ApplyAvailableUpdateAsync must block updates during manual fan supervision or pending restore obligations.");
             Assert(appCs.Contains("_controller.MaybeAutoCheckForUpdates();", StringComparison.Ordinal),
                 "App must trigger opt-in MaybeAutoCheckForUpdates when opening flyout/Settings.");

@@ -3,6 +3,34 @@
 All notable changes to **Power Tray for Windows** are documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.6.8] — 2026-12-29
+
+### Deep Audit Remediation (All 46 Findings `F01–F46` & 30 Probes Addressed)
+
+#### Hardware Safety, Recovery & Transactions
+- **Foreign Fan Obligation Quarantine (`F01`):** Separated live local fan sessions (`LocalLiveSession`), matched persisted obligations, and quarantined foreign/missing-identity fan records (`ForeignOrMissingIdentity`) so a mismatched device record can never trigger automatic HID writes on watchdog ticks, suspend/resume, reconnect, or exit while local active sessions still auto-revert immediately.
+- **Preset Preservation & Non-Blocking Fan Dispatch (`F04`, `F05`):** Requesting Auto while already in Auto preserves existing OEM presets (e.g., `Silent`) with zero writes, external Auto handoffs reconcile preset ownership cleanly, failed manual writes roll back to the original safe preset, and manual HID I/O releases `_txLock`/`_stateLock` so status reads, emergency recovery, and shutdown cancellation never stall behind slow I/O.
+- **Hardened Journal, Windows Power Plans, Overlays & Display Target Binding (`F06–F12`, `F18`, `F22–F25`, `F35`):**
+  - Rejected empty `{}` and unknown-only JSON journals as `Corrupt`, counted standalone `PendingPlanBackup` as pending, blocked missing-identity routine restores, and separated pending intent (`PendingDisplayRefreshHz`, `PendingGpuPreferenceWrites`) from confirmed ownership so a failed second edit never makes the first change unrestorable.
+  - Verified active Balanced GUID immediately and on read-back in `BalancedWithOverlay`, rolled failed strategy switches back to the immediately preceding state (preserving the original baseline), preserved newer external Windows scheme/overlay edits during routine restore, persisted created managed scheme GUIDs immediately, and made `FingerprintCache` fail closed when unwritable.
+  - Bound display refresh-rate mutations and restores to Windows CCD physical monitor device paths (`DISPLAYCONFIG_TARGET_DEVICE_NAME`) and dropped non-primary fallback so identical-resolution monitor swaps never redirect writes.
+  - Preserved unsupported future config schemas (`schemaVersion > 1`), added FIFO command queueing with config-save rollback and atomic tray Adaptive toggle, kept `CrashGuard.ActiveSession = true` on in-app restore, released shutdown-only quiesce on refused exits, and persisted durable migration receipts (`legacy-oem-migration-receipt.json`) with typed `RetiredUnsupported` outcomes for pre-`v1.4.0` non-cooling records.
+
+#### Governor, Telemetry & Privacy
+- **Policy, Sampling & Measurement Fixes (`F13–F17`, `F19–F21`, `F27–F34`):**
+  - Tracked applied DC slot policy so AC ↔ Battery swaps on pinned `Balanced` update DC settings accurately, stopped `BalancedWithOverlay` churn across identical-overlay drain steps, made profile apply idempotent when preferred display Hz is unsupported, and unified `ConnectionGeneration` across unplug/replug edges.
+  - Capped hidden `ChargeDiagnostics.SampleLoad` at 90 seconds per episode, enforced `allowNvml: false` during `BackgroundMinimal` polling, aligned `SafeCore` conflict and fresh-telemetry gates across display/GPU/high-power requests, added `CableComparisonStage.Interrupted` + strict valid-sample/tie/checklist/reconnect checks, and added recent `3–25 s` slope reversal detection (`BatteryCapacityTrendAnalyzer`) so post-load charging is not inverted by stale 90 s history.
+  - Redacted bare `.exe` names from `SafeCore` audit entries, private VRAM holders, custom power scheme names, `ActiveVramRecords`, and `MonitorDevicePath` in support exports (`F21`).
+  - Closed every enumerated `D3DKMT` adapter handle once in guaranteed cleanup (`F28`), classified discrete Intel Arc GPUs (`F29`), accepted PDH status `0|1` with `PDH_FMT_NOCAP100` and per-engine-ordinal GPU utilization (`F30`), added typed PID + CreationTime VRAM attribution (`F31`), excluded minimized windows and locked sessions from live polling with off-UI visibility-tagged handle release (`F32`, `F33`), ordered startup recovery ahead of full inventory with 64 KiB bounded log-tail reads and removed forced working-set eviction (`F33`), and batched bulk GPU preference edits to `O(1)` journal flushes — cutting 100-app edits from 400 flushes down to 4 (`F34`).
+  - Added unprivileged cross-session file locking (`<journal>.lock`, `.razer-ec-hid.lock`) and active-console session gating (`Win32SessionGuard`) (`F26`).
+
+#### Installer, Updater & Release Supply Chain
+- **Ownership-Safe Script Install/Uninstall & Per-User Inno Scope (`F02`, `F03`, `F41`, `F42`):** Refused pre-existing file/directory collisions on first install, restricted `-RemoveUserData` strictly to verified owned Power Tray files, split manifest removal into two phases keeping the recovery CLI/helpers/manifest until last so locked-file retries succeed normally, locked Inno Setup to per-user scope (`MinVersion=10.0.22000`), and verified `HKCU\...\Run\PowerTray` target paths before uninstall removal.
+- **Durable Portable Updater Readiness, UTF-8 BOM & Bounded Downloads (`F36–F40`):** Added UTF-8 BOM for Windows PowerShell 5.1 Unicode paths, GUID backup folders with ownership markers, durable `update-txn.json` + standalone idempotent `Recover-PowerTrayUpdate.ps1`, startup readiness confirmation (`--update-ready-event`) before committing `DisplayVersion`, live pre-launch journal re-reads + early helper exit detection, linked HTTP body-streaming timeouts, and 500 MB / duplicate-destination ZIP guards.
+- **4-Job Isolated Release CI & Expanded Coverage (`F43–F46`):** Split `.github/workflows/release.yml` into `build` → `sign` (read-only, non-production ephemeral key on `verify_only`) → `verify-candidate` (read-only, zero secrets) → `publish` (per-tag `concurrency`, `target_commitish` bound to built SHA, silent-replacement guard), expanded `.github/CODEOWNERS`, reconciled `README.md` wording and isolated publish paths, and expanded automated verification to **243 unit/behavioral tests + 14 installer fixtures**.
+
+[Install or upgrade](README.md#installation-guide) · [Screenshots](README.md#screenshots--visual-tour)
+
 ## [1.6.7] — 2026-12-28
 
 ### Security & Updater Fixes (External Audit Response)

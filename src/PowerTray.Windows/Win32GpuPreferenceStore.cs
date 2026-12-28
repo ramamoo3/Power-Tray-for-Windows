@@ -100,11 +100,12 @@ public sealed class Win32GpuPreferenceStore : IGpuPreferenceStore
                         continue;
                     }
 
-                    string raw = key.GetValue(name)?.ToString() ?? string.Empty;
+                    string raw = key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames)?.ToString() ?? string.Empty;
                     GpuPreferenceMode mode = ParseMode(raw);
-                    bool exists = Path.IsPathFullyQualified(name) && File.Exists(name);
+                    // Only probe File.Exists on strict local drive paths (never UNC \\server\share — F27).
+                    bool exists = IsStrictLocalDrivePath(name) && File.Exists(name);
                     string display = Path.GetFileNameWithoutExtension(name);
-                    entries[name] = new GpuPreferenceEntry(name, string.IsNullOrEmpty(display) ? name : display, mode, exists, IsRecommendedIntegrated(display));
+                    entries[name] = new GpuPreferenceEntry(name, string.IsNullOrEmpty(display) ? name : display, mode, exists, IsRecommendedIntegrated(Path.GetFileName(name)));
                 }
             }
         }
@@ -175,7 +176,26 @@ public sealed class Win32GpuPreferenceStore : IGpuPreferenceStore
         try
         {
             using RegistryKey? key = Registry.CurrentUser.OpenSubKey(RegistryPath, writable: false);
-            rawValue = key?.GetValue(executablePath)?.ToString();
+            if (key is null)
+            {
+                rawValue = null;
+                error = string.Empty;
+                return true;
+            }
+            object? val = key.GetValue(executablePath, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+            if (val is null)
+            {
+                rawValue = null;
+                error = string.Empty;
+                return true;
+            }
+            if (key.GetValueKind(executablePath) != RegistryValueKind.String)
+            {
+                rawValue = null;
+                error = "Unsupported non-REG_SZ registry value kind; refusing to overwrite.";
+                return false;
+            }
+            rawValue = val.ToString();
             error = string.Empty;
             return true;
         }
@@ -260,19 +280,43 @@ public sealed class Win32GpuPreferenceStore : IGpuPreferenceStore
         }
     }
 
-    private static GpuPreferenceMode ParseMode(string? raw)
+    private static readonly HashSet<string> ExactRecommendedIntegratedExes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "spotify.exe",
+        "whatsapp.exe", "chatgpt.exe", "antigravity.exe", "cursor.exe", "discord.exe",
+        "slack.exe", "notion.exe", "obsidian.exe", "lghub_system_tray.exe", "code.exe",
+    };
+
+    internal static bool IsStrictLocalDrivePath(string? path) =>
+        !string.IsNullOrWhiteSpace(path) &&
+        path.Length >= 3 &&
+        char.IsLetter(path[0]) &&
+        path[1] == ':' &&
+        path[2] == '\\' &&
+        !path.StartsWith(@"\\", StringComparison.Ordinal) &&
+        !path.Contains("..", StringComparison.Ordinal);
+
+    internal static GpuPreferenceMode ParseMode(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw))
         {
             return GpuPreferenceMode.LetWindowsDecide;
         }
-        if (raw.Contains("GpuPreference=1", StringComparison.OrdinalIgnoreCase))
+        // Parse exact semicolon-delimited tokens so "GpuPreference=10" never matches mode 1 (F27).
+        foreach (string token in raw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            return GpuPreferenceMode.PowerSavingIntegrated;
-        }
-        if (raw.Contains("GpuPreference=2", StringComparison.OrdinalIgnoreCase))
-        {
-            return GpuPreferenceMode.HighPerformanceDiscrete;
+            if (token.Equals("GpuPreference=1", StringComparison.OrdinalIgnoreCase))
+            {
+                return GpuPreferenceMode.PowerSavingIntegrated;
+            }
+            if (token.Equals("GpuPreference=2", StringComparison.OrdinalIgnoreCase))
+            {
+                return GpuPreferenceMode.HighPerformanceDiscrete;
+            }
+            if (token.Equals("GpuPreference=0", StringComparison.OrdinalIgnoreCase))
+            {
+                return GpuPreferenceMode.LetWindowsDecide;
+            }
         }
         return GpuPreferenceMode.LetWindowsDecide;
     }
@@ -287,20 +331,11 @@ public sealed class Win32GpuPreferenceStore : IGpuPreferenceStore
         return string.Join(";", parts) + ";";
     }
 
-    private static bool IsRecommendedIntegrated(string name) =>
-        name.Contains("chrome", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("msedge", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("brave", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("firefox", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("spotify", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("whatsapp", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("chatgpt", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("antigravity", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("cursor", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("discord", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("slack", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("notion", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("obsidian", StringComparison.OrdinalIgnoreCase) ||
-        name.Contains("lghub_system_tray", StringComparison.OrdinalIgnoreCase) ||
-        name.Equals("code", StringComparison.OrdinalIgnoreCase);
+    internal static bool IsRecommendedIntegrated(string? fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)) return false;
+        string trimmed = fileName.Trim();
+        string exe = trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? trimmed : trimmed + ".exe";
+        return ExactRecommendedIntegratedExes.Contains(exe);
+    }
 }

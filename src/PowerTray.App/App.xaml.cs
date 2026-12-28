@@ -32,16 +32,8 @@ public partial class App : System.Windows.Application
     private string? _lastTrayTooltip;
     private QuickFlyoutWindow? _flyout;
     private DashboardWindow? _dashboard;
-    private System.Threading.Timer? _bgTrimTimer;
     private Task<AppController.ShutdownAttemptResult>? _activeShutdownTask;
     private bool _exiting;
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern IntPtr GetCurrentProcess();
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -88,15 +80,26 @@ public partial class App : System.Windows.Application
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
 
-        // Parse --minimized BEFORE creating AppController so silent logon never triggers FullUiVisible GPU/EC polling (F09).
+        // Parse --minimized and optional --update-ready-event BEFORE creating AppController (F09/F37).
         bool startMinimized = e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
+        string? updateReadyEventName = null;
+        foreach (string arg in e.Args)
+        {
+            if (arg.StartsWith("--update-ready-event=", StringComparison.OrdinalIgnoreCase))
+            {
+                string candidate = arg["--update-ready-event=".Length..].Trim();
+                if (candidate.StartsWith("Local\\PowerTray.UpdateReady.", StringComparison.Ordinal) &&
+                    candidate.Length <= 128)
+                {
+                    updateReadyEventName = candidate;
+                }
+            }
+        }
         _controller = new AppController(startMinimized: startMinimized);
         ThemeManager.ApplySystemTheme(this, _controller.Config.UseWindowsAccentColor);
         _controller.StateUpdated += OnStateUpdated;
         _controller.NotificationRequested += OnNotificationRequested;
         _controller.ThemePreferenceChanged += OnThemePreferenceChanged;
-
-        _bgTrimTimer = new System.Threading.Timer(_ => TrimWorkingSetIfHidden(), null, Timeout.Infinite, Timeout.Infinite);
 
         SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
@@ -106,6 +109,21 @@ public partial class App : System.Windows.Application
 
         InitializeTrayIcon();
         UpdateTrayVisuals();
+
+        // Signal startup readiness to the detached portable updater ONLY AFTER config load,
+        // recovery inspection, controller startup, and tray icon creation have all succeeded (F37).
+        if (!string.IsNullOrEmpty(updateReadyEventName))
+        {
+            try
+            {
+                using var readyEv = EventWaitHandle.OpenExisting(updateReadyEventName);
+                readyEv.Set();
+            }
+            catch
+            {
+                // Best-effort: updater may have already timed out or exited.
+            }
+        }
 
         // Show the compact G-Helper-style flyout right away on interactive launch
         // unless started with --minimized.
@@ -255,11 +273,7 @@ public partial class App : System.Windows.Application
         {
             if (_controller is null) return;
             bool turnOn = !_controller.Config.AdaptiveEnabled;
-            if (turnOn && _controller.Config.AccessLevel != AccessLevel.Level1WindowsSafe)
-            {
-                _controller.SetAccessLevel(AccessLevel.Level1WindowsSafe);
-            }
-            _controller.SetAdaptiveEnabled(turnOn);
+            _controller.SetAdaptiveWithPowerControl(turnOn);
         });
         menu.Items.Add(_menuAdaptive);
 
@@ -366,49 +380,14 @@ public partial class App : System.Windows.Application
         }
     }
 
+    private bool IsAnyWindowVisiblyOpen() =>
+        (_flyout is { IsVisible: true, WindowState: not WindowState.Minimized }) ||
+        (_dashboard is { IsVisible: true, WindowState: not WindowState.Minimized });
+
     private void UpdateUiVisibility()
     {
-        bool anyVisible = (_flyout is { IsVisible: true }) || (_dashboard is { IsVisible: true });
+        bool anyVisible = IsAnyWindowVisiblyOpen();
         _controller?.SetUiVisible(anyVisible);
-
-        if (anyVisible)
-        {
-            try { _bgTrimTimer?.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
-        }
-        else
-        {
-            // Gently trim idle WPF SoftwareOnly backbuffer pages 2.5s after hiding to tray.
-            try { _bgTrimTimer?.Change(2500, Timeout.Infinite); } catch { }
-        }
-    }
-
-    private void TrimWorkingSetIfHidden()
-    {
-        if (_exiting) return;
-        bool anyVisible = false;
-        try
-        {
-            Dispatcher.Invoke(() =>
-            {
-                anyVisible = (_flyout is { IsVisible: true }) || (_dashboard is { IsVisible: true });
-            });
-        }
-        catch
-        {
-            return;
-        }
-
-        if (anyVisible) return;
-
-        try
-        {
-            GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
-            SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
-        }
-        catch
-        {
-            // Best-effort memory trim.
-        }
     }
 
     private void ToggleQuickFlyout()
@@ -458,6 +437,7 @@ public partial class App : System.Windows.Application
         if (_dashboard is null || !_dashboard.IsLoaded)
         {
             _dashboard = new DashboardWindow(_controller);
+            _dashboard.StateChanged += (_, _) => UpdateUiVisibility();
             _dashboard.Closed += (_, _) =>
             {
                 _dashboard = null;
@@ -512,11 +492,11 @@ public partial class App : System.Windows.Application
             return;
         }
         UpdateTrayVisuals();
-        if (_flyout is { IsVisible: true })
+        if (_flyout is { IsVisible: true, WindowState: not WindowState.Minimized })
         {
             _flyout.RefreshView();
         }
-        if (_dashboard is { IsVisible: true })
+        if (_dashboard is { IsVisible: true, WindowState: not WindowState.Minimized })
         {
             _dashboard.RefreshView();
         }
@@ -781,6 +761,8 @@ public partial class App : System.Windows.Application
                         AppController.ShutdownAttemptResult res = await shutdownTask;
                         if (!res.CanExit)
                         {
+                            // Ensure temporary shutdown gate is released when non-interactive exit is declined (F25).
+                            ctrl.CancelShutdown();
                             _exiting = false;
                             UpdateTrayVisuals();
                             return;
@@ -811,9 +793,6 @@ public partial class App : System.Windows.Application
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             SystemEvents.SessionSwitch -= OnSessionSwitch;
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
-
-            _bgTrimTimer?.Dispose();
-            _bgTrimTimer = null;
 
             if (ctrl is not null)
             {
@@ -862,8 +841,6 @@ public partial class App : System.Windows.Application
                 SystemEvents.PowerModeChanged -= OnPowerModeChanged;
                 SystemEvents.SessionSwitch -= OnSessionSwitch;
                 SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
-                _bgTrimTimer?.Dispose();
-                _bgTrimTimer = null;
                 if (ctrl is not null)
                 {
                     ctrl.StateUpdated -= OnStateUpdated;

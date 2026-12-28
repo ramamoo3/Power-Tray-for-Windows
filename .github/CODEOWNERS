@@ -1,6 +1,9 @@
-# Security-sensitive paths require maintainer review.
+# Security-sensitive trust path requires maintainer review (F43).
 /src/PowerTray.Safety/ @ramamoo3
+/src/PowerTray.Windows/ @ramamoo3
 /src/PowerTray.Core/RazerEcProtocol.cs @ramamoo3
 /src/PowerTray.Core/ReleaseUpdateService.cs @ramamoo3
-/scripts/Test-StaticSafety.ps1 @ramamoo3
-/.github/workflows/ @ramamoo3
+/installer/ @ramamoo3
+/scripts/ @ramamoo3
+/tests/PowerTray.Tests/ @ramamoo3
+/.github/ @ramamoo3

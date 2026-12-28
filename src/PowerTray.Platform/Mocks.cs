@@ -456,21 +456,28 @@ public sealed class MockPowerBackend : IPowerBackend
 public sealed class MockDisplayBackend : IDisplayBackend
 {
     public string DeviceName { get; set; } = @"\\.\DISPLAY1";
+    public string? MonitorDevicePath { get; set; } = @"\\?\DISPLAY#MOCK_PANEL_1";
     public int Width { get; set; } = 2560;
     public int Height { get; set; } = 1600;
     public int CurrentHz { get; set; } = 240;
     public int[] SupportedHz { get; set; } = { 60, 120, 240 };
+    public bool HidePrimary { get; set; }
     public bool FailSet { get; set; }
     public bool SimulateSilentNoOp { get; set; }
     public int ChangeCount { get; private set; }
 
-    public IReadOnlyList<DisplayModeInfo> GetCurrentModes() => new[] { GetPrimaryCurrentMode()! };
+    public IReadOnlyList<DisplayModeInfo> GetCurrentModes() =>
+        HidePrimary ? Array.Empty<DisplayModeInfo>() : new[] { GetPrimaryCurrentMode()! };
 
     public IReadOnlyList<DisplayModeInfo> GetPrimaryAvailableModes() =>
-        SupportedHz.Select(hz => new DisplayModeInfo(DeviceName, Width, Height, 32, hz, true, hz == CurrentHz)).ToList();
+        HidePrimary
+            ? Array.Empty<DisplayModeInfo>()
+            : SupportedHz.Select(hz => new DisplayModeInfo(DeviceName, Width, Height, 32, hz, true, hz == CurrentHz, MonitorDevicePath)).ToList();
 
     public DisplayModeInfo? GetPrimaryCurrentMode() =>
-        new(DeviceName, Width, Height, 32, CurrentHz, true, true);
+        HidePrimary
+            ? null
+            : new DisplayModeInfo(DeviceName, Width, Height, 32, CurrentHz, true, true, MonitorDevicePath);
 
     public bool TryValidateRefreshRate(int refreshHz, out string error)
     {

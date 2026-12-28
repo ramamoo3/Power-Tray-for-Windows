@@ -13,6 +13,14 @@ public enum FanControlState
     AutoConfirmed,
 }
 
+public enum FanRecoveryOwnership
+{
+    None,
+    LocalLiveSession,
+    MatchedPersistedObligation,
+    ForeignOrMissingIdentity,
+}
+
 public sealed record FanControlStatus(
     FanControlState State,
     int? RequestedRpm,
@@ -27,7 +35,12 @@ public sealed record FanControlStatus(
     int ConsecutiveAutoFailures)
 {
     public bool CurveActive { get; init; }
-    public bool NeedsSupervision => State is
+    public FanRecoveryOwnership RecoveryOwnership { get; init; } = FanRecoveryOwnership.None;
+    public bool IsQuarantinedForeignObligation =>
+        State == FanControlState.RecoveryPending &&
+        RecoveryOwnership == FanRecoveryOwnership.ForeignOrMissingIdentity;
+
+    public bool NeedsSupervision => !IsQuarantinedForeignObligation && State is
         FanControlState.Applying or
         FanControlState.ManualConfirmed or
         FanControlState.ReturningToAuto or
@@ -44,6 +57,7 @@ public sealed record FanControlStatus(
 
     public string BadgeText => State switch
     {
+        FanControlState.RecoveryPending when IsQuarantinedForeignObligation => "Foreign fan record quarantined",
         FanControlState.RecoveryPending => "Fan Auto unconfirmed — Retry",
         FanControlState.ReturningToAuto => "Returning fans to Auto…",
         FanControlState.Applying when RequestedRpm.HasValue => $"Applying {RequestedRpm.Value:N0} RPM…",
@@ -74,6 +88,7 @@ public sealed partial class FanControlCoordinator
     private readonly object _stateLock = new();
 
     private FanControlState _state = FanControlState.NoManualRequest;
+    private FanRecoveryOwnership _recoveryOwnership = FanRecoveryOwnership.None;
     private int? _requestedRpm;
     private int? _confirmedRpm;
     private int? _measuredFan1Rpm;
@@ -170,9 +185,14 @@ public sealed partial class FanControlCoordinator
 
     /// <summary>
     /// Seeds coordinator state from a persisted journal at startup without re-enabling manual RPM.
+    /// Quarantines foreign or missing-identity records so automatic retry/watchdog/sleep/shutdown
+    /// paths never dispatch hardware fan writes to a mismatched device (F01).
     /// </summary>
     public void SeedFromJournal(RecoveryJournalData journal)
     {
+        bool deviceMatches = journal.HasFanSafetyObligation &&
+            _executor.DoesPersistedFanObligationMatchCurrentDevice(journal);
+
         lock (_stateLock)
         {
             if (journal.HasFanSafetyObligation)
@@ -181,14 +201,38 @@ public sealed partial class FanControlCoordinator
                 _state = FanControlState.RecoveryPending;
                 _requestedRpm = journal.RequestedManualFanRpm;
                 _confirmedRpm = null;
-                _reason = journal.LastFanRecoveryReason ?? "Unresolved manual fan obligation from previous session.";
-                _lastError = journal.LastFanRecoveryError;
                 _lastAutoAttemptUtc = journal.LastFanRecoveryAttemptUtc;
-                _nextRetryMono = _mono.ElapsedSeconds;
-                _nextRetryUtc = _clock.UtcNow;
-                _watchdog.EnsureSupervisionActive(_clock.UtcNow, _mono.ElapsedSeconds);
+
+                if (deviceMatches)
+                {
+                    _recoveryOwnership = FanRecoveryOwnership.MatchedPersistedObligation;
+                    _reason = journal.LastFanRecoveryReason ?? "Unresolved manual fan obligation from previous session.";
+                    _lastError = journal.LastFanRecoveryError;
+                    _nextRetryMono = _mono.ElapsedSeconds;
+                    _nextRetryUtc = _clock.UtcNow;
+                    _watchdog.EnsureSupervisionActive(_clock.UtcNow, _mono.ElapsedSeconds);
+                }
+                else
+                {
+                    QuarantineForeignObligationLocked(journal.LastFanRecoveryError);
+                }
             }
         }
+    }
+
+    private void QuarantineForeignObligationLocked(string? lastError)
+    {
+        EndControlLocked();
+        _state = FanControlState.RecoveryPending;
+        _recoveryOwnership = FanRecoveryOwnership.ForeignOrMissingIdentity;
+        _confirmedRpm = null;
+        _reason = "Quarantined foreign or unverified fan recovery record. Auto is unconfirmed; verify both fan zones on the original Razer Blade 16.";
+        _lastError = string.IsNullOrWhiteSpace(lastError)
+            ? "Recorded device identity does not match or is missing; refusing automatic fan writes."
+            : lastError;
+        _nextRetryMono = null;
+        _nextRetryUtc = null;
+        _watchdog.ClearManualFan();
     }
 
     public void QuiesceNewManualWrites()
@@ -271,6 +315,7 @@ public sealed partial class FanControlCoordinator
             previousState = _state;
             previousConfirmedRpm = _confirmedRpm;
             _state = FanControlState.Applying;
+            _recoveryOwnership = FanRecoveryOwnership.LocalLiveSession;
             _requestedRpm = rpm;
             _reason = $"Applying {rpm:N0} RPM.";
             _lastError = null;
@@ -300,6 +345,8 @@ public sealed partial class FanControlCoordinator
         }
 
         bool staleCompletion;
+        (string Reason, int? Rpm, string? LastError)? pendingPersist = null;
+        OperationResult? finalResult = null;
         lock (_stateLock)
         {
             staleCompletion = _epoch != myEpoch || _quiesced;
@@ -329,6 +376,7 @@ public sealed partial class FanControlCoordinator
                     _confirmedRpm = previousConfirmedRpm;
                     if (previousState is not FanControlState.ManualConfirmed)
                     {
+                        _recoveryOwnership = FanRecoveryOwnership.None;
                         _watchdog.ClearManualFan();
                     }
                     _reason = res.Message;
@@ -342,6 +390,7 @@ public sealed partial class FanControlCoordinator
                     _confirmedRpm = previousConfirmedRpm;
                     if (previousState is not FanControlState.ManualConfirmed)
                     {
+                        _recoveryOwnership = FanRecoveryOwnership.None;
                         _watchdog.ClearManualFan();
                     }
                     _lastError = res.Message;
@@ -355,6 +404,7 @@ public sealed partial class FanControlCoordinator
                 {
                     EndControlLocked();
                     _state = FanControlState.AutoConfirmed;
+                    _recoveryOwnership = FanRecoveryOwnership.None;
                     _confirmedRpm = null;
                     _requestedRpm = null;
                     _reason = $"Manual request failed; rolled back to OEM Auto. ({res.Message})";
@@ -367,11 +417,18 @@ public sealed partial class FanControlCoordinator
                 }
 
                 // Unconfirmed after possible write -> enter RecoveryPending with immediate backoff retry!
-                EnterRecoveryPendingLocked(
-                    reason: $"Manual fan write failed without confirmed Auto ({res.Message}).",
-                    lastError: res.Message);
-                return res;
+                string pendReason = $"Manual fan write failed without confirmed Auto ({res.Message}).";
+                EnterRecoveryPendingLocked(reason: pendReason, lastError: res.Message);
+                pendingPersist = (pendReason, _requestedRpm, res.Message);
+                finalResult = res;
             }
+        }
+
+        if (pendingPersist.HasValue)
+        {
+            // Persist recovery obligation OUTSIDE _stateLock so stalled journal/tx locks never block status or cancellation (F05).
+            _executor.TryPersistFanRecoveryObligation(pendingPersist.Value.Reason, pendingPersist.Value.Rpm, pendingPersist.Value.LastError, out _);
+            return finalResult!;
         }
 
         // Stale async completion arrived after an emergency revert or quiesce: never overwrite newer state!
@@ -393,13 +450,26 @@ public sealed partial class FanControlCoordinator
         string? notifyTitle = null;
         string? notifyBody = null;
 
+        bool requireMatchingJournalIdentity;
+        bool onlyIfActiveOrManual;
         lock (_stateLock)
         {
+            if (_state == FanControlState.RecoveryPending &&
+                _recoveryOwnership == FanRecoveryOwnership.ForeignOrMissingIdentity)
+            {
+                return OperationResult.Failed(nameof(SafeOperationId.RestoreOemHardwareControls),
+                    "Quarantined foreign or unverified fan recovery record; refusing to send fan writes to mismatched hardware. Verify both fan zones on the original Razer Blade 16.");
+            }
+
             if (_autoInFlight)
             {
                 return OperationResult.Failed(nameof(SafeOperationId.RestoreOemHardwareControls), "An Auto revert attempt is already in progress.");
             }
 
+            bool hasActiveOrPersistedSession = _state is FanControlState.Applying or FanControlState.ManualConfirmed or FanControlState.RecoveryPending ||
+                _recoveryOwnership != FanRecoveryOwnership.None;
+            onlyIfActiveOrManual = !hasActiveOrPersistedSession;
+            requireMatchingJournalIdentity = _recoveryOwnership == FanRecoveryOwnership.MatchedPersistedObligation;
             _autoInFlight = true;
             _epoch++; // Invalidate any older in-flight manual apply completion.
             EndControlLocked();
@@ -412,7 +482,7 @@ public sealed partial class FanControlCoordinator
         try
         {
             res = isEmergency || userCtx is null
-                ? _executor.EmergencyRevertFanToAuto(triggerReason)
+                ? _executor.EmergencyRevertFanToAuto(triggerReason, requireMatchingJournalIdentity, onlyIfActiveOrManual)
                 : _executor.SetOemFanAuto(userCtx, targetPreset);
         }
         catch (Exception ex)
@@ -420,6 +490,7 @@ public sealed partial class FanControlCoordinator
             res = OperationResult.Failed(nameof(SafeOperationId.RestoreOemHardwareControls), $"Exception during fan Auto revert: {ex.Message}");
         }
 
+        (string Reason, int? Rpm, string? LastError)? pendingPersist = null;
         lock (_stateLock)
         {
             _autoInFlight = false;
@@ -430,6 +501,7 @@ public sealed partial class FanControlCoordinator
                 bool wasPendingRecovery = _entryNotified || _consecutiveAutoFailures > 0;
                 EndControlLocked();
                 _state = FanControlState.AutoConfirmed;
+                _recoveryOwnership = FanRecoveryOwnership.None;
                 _confirmedRpm = null;
                 _requestedRpm = null;
                 _lastError = null;
@@ -450,16 +522,33 @@ public sealed partial class FanControlCoordinator
             else if (res.Succeeded)
             {
                 // Treat unverified success defensively — never show green confirmed Auto without read-back!
-                shouldNotifyEntry = EnterRecoveryPendingLocked(triggerReason, "Auto command completed without read-back confirmation.");
+                string errText = "Auto command completed without read-back confirmation.";
+                shouldNotifyEntry = EnterRecoveryPendingLocked(triggerReason, errText);
+                pendingPersist = (triggerReason, _requestedRpm, errText);
                 notifyTitle = "Fan Auto Unconfirmed — Retry";
                 notifyBody = _lastError ?? triggerReason;
             }
             else
             {
-                shouldNotifyEntry = EnterRecoveryPendingLocked(triggerReason, res.Message);
-                notifyTitle = "Fan Auto Unconfirmed — Retry";
-                notifyBody = $"{res.Message}";
+                if (requireMatchingJournalIdentity &&
+                    res.Message.Contains("device identity does not match", StringComparison.OrdinalIgnoreCase))
+                {
+                    QuarantineForeignObligationLocked(res.Message);
+                }
+                else
+                {
+                    shouldNotifyEntry = EnterRecoveryPendingLocked(triggerReason, res.Message);
+                    pendingPersist = (triggerReason, _requestedRpm, res.Message);
+                    notifyTitle = "Fan Auto Unconfirmed — Retry";
+                    notifyBody = $"{res.Message}";
+                }
             }
+        }
+
+        if (pendingPersist.HasValue)
+        {
+            // Persist recovery obligation OUTSIDE _stateLock so stalled journal/tx locks never block status or cancellation (F05).
+            _executor.TryPersistFanRecoveryObligation(pendingPersist.Value.Reason, pendingPersist.Value.Rpm, pendingPersist.Value.LastError, out _);
         }
 
         if (shouldNotifyEntry && notifyTitle is not null && notifyBody is not null)
@@ -500,6 +589,7 @@ public sealed partial class FanControlCoordinator
             {
                 EndControlLocked();
                 _state = FanControlState.AutoConfirmed;
+                _recoveryOwnership = FanRecoveryOwnership.None;
                 _confirmedRpm = null;
                 _requestedRpm = null;
                 _lastError = null;
@@ -525,6 +615,9 @@ public sealed partial class FanControlCoordinator
     public void SyncAfterRestore(RecoveryJournalData journalAfterRestore, bool fanWasVerifiedAuto)
     {
         bool shouldNotifyResolved = false;
+        bool deviceMatches = journalAfterRestore.HasFanSafetyObligation &&
+            _executor.DoesPersistedFanObligationMatchCurrentDevice(journalAfterRestore);
+        (string Reason, int? Rpm, string? LastError)? persistAfterSync = null;
         lock (_stateLock)
         {
             if (!journalAfterRestore.HasFanSafetyObligation && fanWasVerifiedAuto)
@@ -532,6 +625,7 @@ public sealed partial class FanControlCoordinator
                 bool wasPending = _entryNotified || _consecutiveAutoFailures > 0;
                 EndControlLocked();
                 _state = FanControlState.AutoConfirmed;
+                _recoveryOwnership = FanRecoveryOwnership.None;
                 _confirmedRpm = null;
                 _requestedRpm = null;
                 _lastError = null;
@@ -547,10 +641,27 @@ public sealed partial class FanControlCoordinator
             }
             else if (journalAfterRestore.HasFanSafetyObligation)
             {
-                EnterRecoveryPendingLocked(
-                    journalAfterRestore.LastFanRecoveryReason ?? "Fan Auto recovery remains pending.",
-                    journalAfterRestore.LastFanRecoveryError ?? "Restore did not confirm OEM Auto.");
+                if (!deviceMatches && _recoveryOwnership != FanRecoveryOwnership.LocalLiveSession)
+                {
+                    QuarantineForeignObligationLocked(journalAfterRestore.LastFanRecoveryError);
+                }
+                else
+                {
+                    if (_recoveryOwnership == FanRecoveryOwnership.None)
+                    {
+                        _recoveryOwnership = FanRecoveryOwnership.MatchedPersistedObligation;
+                    }
+                    string r = journalAfterRestore.LastFanRecoveryReason ?? "Fan Auto recovery remains pending.";
+                    string e = journalAfterRestore.LastFanRecoveryError ?? "Restore did not confirm OEM Auto.";
+                    EnterRecoveryPendingLocked(r, e);
+                    persistAfterSync = (r, _requestedRpm, e);
+                }
             }
+        }
+
+        if (persistAfterSync.HasValue)
+        {
+            _executor.TryPersistFanRecoveryObligation(persistAfterSync.Value.Reason, persistAfterSync.Value.Rpm, persistAfterSync.Value.LastError, out _);
         }
 
         if (shouldNotifyResolved)
@@ -590,6 +701,7 @@ public sealed partial class FanControlCoordinator
             }
 
             if (_state == FanControlState.RecoveryPending &&
+                _recoveryOwnership != FanRecoveryOwnership.ForeignOrMissingIdentity &&
                 !_autoInFlight &&
                 _nextRetryMono.HasValue &&
                 nowMono >= _nextRetryMono.Value)
@@ -654,7 +766,8 @@ public sealed partial class FanControlCoordinator
     {
         lock (_stateLock)
         {
-            if (_state == FanControlState.RecoveryPending)
+            if (_state == FanControlState.RecoveryPending &&
+                _recoveryOwnership != FanRecoveryOwnership.ForeignOrMissingIdentity)
             {
                 _nextRetryMono = _mono.ElapsedSeconds;
                 _nextRetryUtc = _clock.UtcNow;
@@ -694,6 +807,7 @@ public sealed partial class FanControlCoordinator
             _epoch++;
             EndControlLocked();
             _state = FanControlState.AutoConfirmed;
+            _recoveryOwnership = FanRecoveryOwnership.None;
             _confirmedRpm = null;
             _requestedRpm = null;
             _lastError = null;
@@ -722,9 +836,7 @@ public sealed partial class FanControlCoordinator
         _nextRetryUtc = _clock.UtcNow.AddSeconds(delaySec);
         _watchdog.EnsureSupervisionActive(_clock.UtcNow, _mono.ElapsedSeconds);
 
-        // Persist best-effort obligation so a restart reconciles even if exit/crash follows.
-        _executor.TryPersistFanRecoveryObligation(reason, _requestedRpm, lastError, out _);
-
+        // Note: persistence is performed OUTSIDE _stateLock by callers so stalled I/O never blocks GetStatus/CancelShutdown (F05).
         if (!_entryNotified)
         {
             _entryNotified = true;
@@ -744,5 +856,9 @@ public sealed partial class FanControlCoordinator
         _lastError,
         _lastAutoAttemptUtc,
         _nextRetryUtc,
-        _consecutiveAutoFailures) { CurveActive = _curve != null };
+        _consecutiveAutoFailures)
+    {
+        CurveActive = _curve != null,
+        RecoveryOwnership = _recoveryOwnership,
+    };
 }

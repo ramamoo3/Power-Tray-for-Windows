@@ -320,6 +320,107 @@ public class Program {
         Assert-True ($iss.Contains("MB_YESNO or MB_DEFBUTTON2")) "Inno must default interactive abandon prompt to No."
         Assert-True ($iss.Contains("/FORCEUNINSTALL")) "Inno must support /FORCEUNINSTALL for silent overrides."
     }
+
+    # 12. Audit Wave 1 / F02 (Probe 25): First install refuses pre-existing unowned file & dir collisions without writing a byte
+    Run-Test "F02 (Probe 25): First install refuses pre-existing file/directory collisions and leaves them byte-identical" {
+        $collisionDir = Join-Path $rootTmp "FirstInstallCollision"
+        $null = [System.IO.Directory]::CreateDirectory($collisionDir)
+        $personalDummy = Join-Path $collisionDir "dummy.dll"
+        [System.IO.File]::WriteAllText($personalDummy, "USER_PERSONAL_FILE_DO_NOT_OVERWRITE")
+
+        $rc = Invoke-UninstallerProcess @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$installScript`"", "-SourceDir", "`"$srcDir`"", "-InstallDir", "`"$collisionDir`"", "-NoLaunch", "-NoShortcut", "-SkipRegistry")
+        Assert-True ($rc -ne 0) "First install into folder with colliding file MUST fail (got exit $rc)."
+        Assert-True ([System.IO.File]::ReadAllText($personalDummy) -eq "USER_PERSONAL_FILE_DO_NOT_OVERWRITE") "Pre-existing colliding file MUST remain byte-identical."
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $collisionDir "powertray-install-manifest.json"))) "Failed collision install MUST NOT write a manifest."
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $collisionDir "PowerTray.exe"))) "Failed collision install MUST NOT copy partial payload."
+
+        # Also test file blocking required subdirectory ("sub" exists as a leaf file when payload needs "sub\nested.txt").
+        $fileBlockDir = Join-Path $rootTmp "FileBlocksSubdir"
+        $null = [System.IO.Directory]::CreateDirectory($fileBlockDir)
+        $blockingFile = Join-Path $fileBlockDir "sub"
+        [System.IO.File]::WriteAllText($blockingFile, "USER_FILE_NAMED_SUB")
+        $rc2 = Invoke-UninstallerProcess @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$installScript`"", "-SourceDir", "`"$srcDir`"", "-InstallDir", "`"$fileBlockDir`"", "-NoLaunch", "-NoShortcut", "-SkipRegistry")
+        Assert-True ($rc2 -ne 0) "First install with file blocking payload subdirectory MUST fail (got exit $rc2)."
+        Assert-True ([System.IO.File]::ReadAllText($blockingFile) -eq "USER_FILE_NAMED_SUB") "Blocking file must stay untouched."
+    }
+
+    # 13. Audit Wave 1 / F03 (Probe 26): -RemoveUserData refuses unowned directories and deletes ONLY allowlisted app files
+    Run-Test "F03 (Probe 26): -RemoveUserData rejects unowned -DataDir and preserves unrelated files inside owned data dirs" {
+        $unrelatedDir = Join-Path $rootTmp "UnrelatedUserFolder"
+        $null = [System.IO.Directory]::CreateDirectory($unrelatedDir)
+        $unrelatedFile = Join-Path $unrelatedDir "example.txt"
+        [System.IO.File]::WriteAllText($unrelatedFile, "DO_NOT_DELETE_USER_DATA")
+
+        $checkUnrelated = Test-PowerTrayOwnedDataDir -DataDir $unrelatedDir
+        Assert-True (-not $checkUnrelated.Valid) "Test-PowerTrayOwnedDataDir MUST reject an unrelated directory without Power Tray markers."
+
+        $appDir = Join-Path $rootTmp "F03OwnedApp"
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installScript `
+            -SourceDir $srcDir -InstallDir $appDir -NoLaunch -NoShortcut -SkipRegistry `
+            -ExitEventName ("Local\PowerTray.TestExit." + [Guid]::NewGuid().ToString("N")) | Out-Null
+        Assert-True ($LASTEXITCODE -eq 0) "Setup install for F03 failed."
+
+        # Attempting uninstall with unowned -DataDir MUST fail pre-flight and preserve BOTH example.txt and installed binaries.
+        $rcBad = Invoke-UninstallerProcess @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$(Join-Path $appDir 'Uninstall-PowerTray.ps1')`"", "-InstallDir", "`"$appDir`"", "-RemoveUserData", "-NoShortcut", "-SkipRegistry", "-DataDir", "`"$unrelatedDir`"", "-ExitEventName", ("Local\PowerTray.TestExit." + [Guid]::NewGuid().ToString("N")))
+        Assert-True ($rcBad -ne 0) "Uninstall with unowned -DataDir MUST exit nonzero (got $rcBad)."
+        Assert-True ([System.IO.File]::ReadAllText($unrelatedFile) -eq "DO_NOT_DELETE_USER_DATA") "Unrelated user file MUST survive rejected -RemoveUserData."
+        Assert-True (Test-Path -LiteralPath (Join-Path $appDir "PowerTray.exe")) "Pre-flight rejection must leave install intact."
+
+        # Now test an owned data dir that ALSO contains unrelated personal files -> ONLY allowlisted Power Tray files are deleted!
+        $mixedData = Join-Path $rootTmp "F03MixedData"
+        $mixedLogs = Join-Path $mixedData "logs"
+        $null = [System.IO.Directory]::CreateDirectory($mixedLogs)
+        [System.IO.File]::WriteAllText((Join-Path $mixedData "config.json"), "{}")
+        [System.IO.File]::WriteAllText((Join-Path $mixedData "config.json.1234.tmp"), "{}")
+        [System.IO.File]::WriteAllText((Join-Path $mixedLogs "powertray.log"), "log")
+        $keepNote = Join-Path $mixedData "keep-notes.txt"
+        $keepOtherLog = Join-Path $mixedLogs "my-other.log"
+        [System.IO.File]::WriteAllText($keepNote, "PERSONAL_NOTES")
+        [System.IO.File]::WriteAllText($keepOtherLog, "OTHER_APP_LOG")
+
+        $rcGood = Invoke-UninstallerProcess @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$(Join-Path $appDir 'Uninstall-PowerTray.ps1')`"", "-InstallDir", "`"$appDir`"", "-RemoveUserData", "-NoShortcut", "-SkipRegistry", "-DataDir", "`"$mixedData`"", "-ExitEventName", ("Local\PowerTray.TestExit." + [Guid]::NewGuid().ToString("N")))
+        Assert-True ($rcGood -eq 0) "Uninstall with valid mixed data dir should succeed (got $rcGood)."
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $mixedData "config.json"))) "Owned config.json must be removed."
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $mixedData "config.json.1234.tmp"))) "Owned atomic tmp must be removed."
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $mixedLogs "powertray.log"))) "Owned powertray.log must be removed."
+        Assert-True ([System.IO.File]::ReadAllText($keepNote) -eq "PERSONAL_NOTES") "Unrelated keep-notes.txt inside data dir MUST survive."
+        Assert-True ([System.IO.File]::ReadAllText($keepOtherLog) -eq "OTHER_APP_LOG") "Unrelated logs\my-other.log inside data dir MUST survive."
+    }
+
+    # 14. Audit Wave 4 / F41: Locked payload during uninstall preserves CLI, helpers, uninstaller & manifest so normal retry works
+    Run-Test "F41: Locked payload during uninstall preserves recovery CLI/helpers/manifest and succeeds on normal retry" {
+        $lockDir = Join-Path $rootTmp "F41LockedUninstall"
+        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installScript `
+            -SourceDir $srcDir -InstallDir $lockDir -NoLaunch -NoShortcut -SkipRegistry `
+            -ExitEventName ("Local\PowerTray.TestExit." + [Guid]::NewGuid().ToString("N")) | Out-Null
+        Assert-True ($LASTEXITCODE -eq 0) "Setup install for F41 failed."
+
+        $sentinel = Join-Path $lockDir "user-keep.txt"
+        [System.IO.File]::WriteAllText($sentinel, "KEEP_ME_F41")
+
+        # Hold an exclusive file lock on a Phase 1 payload file (PowerTray.exe) during uninstall.
+        $lockedPath = Join-Path $lockDir "PowerTray.exe"
+        $lockStream = [System.IO.File]::Open($lockedPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        try {
+            $rcLocked = Invoke-UninstallerProcess @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$(Join-Path $lockDir 'Uninstall-PowerTray.ps1')`"", "-InstallDir", "`"$lockDir`"", "-NoShortcut", "-SkipRegistry", "-ExitEventName", ("Local\PowerTray.TestExit." + [Guid]::NewGuid().ToString("N")))
+            Assert-True ($rcLocked -ne 0) "Uninstall with locked PowerTray.exe MUST exit non-zero (got $rcLocked)."
+            Assert-True (Test-Path -LiteralPath (Join-Path $lockDir "PowerTray.Cli.exe")) "Recovery CLI MUST survive failed Phase 1 uninstall."
+            Assert-True (Test-Path -LiteralPath (Join-Path $lockDir "Uninstall-PowerTray.ps1")) "Uninstaller script MUST survive failed Phase 1 uninstall."
+            Assert-True (Test-Path -LiteralPath (Join-Path $lockDir "PowerTray.InstallHelpers.ps1")) "Helper library MUST survive failed Phase 1 uninstall."
+            Assert-True (Test-Path -LiteralPath (Join-Path $lockDir "powertray-install-manifest.json")) "Ownership manifest MUST survive failed Phase 1 uninstall."
+            Assert-True ([System.IO.File]::ReadAllText($sentinel) -eq "KEEP_ME_F41") "Unrelated sibling file MUST survive."
+        } finally {
+            $lockStream.Dispose()
+        }
+
+        # Release the lock and retry normally (NO -ForceSkipFailedRestore required!).
+        $rcRetry = Invoke-UninstallerProcess @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$(Join-Path $lockDir 'Uninstall-PowerTray.ps1')`"", "-InstallDir", "`"$lockDir`"", "-NoShortcut", "-SkipRegistry", "-ExitEventName", ("Local\PowerTray.TestExit." + [Guid]::NewGuid().ToString("N")))
+        Assert-True ($rcRetry -eq 0) "Normal retry after unlocking payload MUST succeed (got $rcRetry)."
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $lockDir "PowerTray.exe"))) "PowerTray.exe must be removed on retry."
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $lockDir "PowerTray.Cli.exe"))) "PowerTray.Cli.exe must be removed on clean retry."
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $lockDir "powertray-install-manifest.json"))) "Manifest must be removed on clean retry."
+        Assert-True ([System.IO.File]::ReadAllText($sentinel) -eq "KEEP_ME_F41") "Unrelated sibling file MUST still survive clean retry."
+    }
 }
 finally {
     try {

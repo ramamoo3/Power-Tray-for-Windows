@@ -397,41 +397,90 @@ function Remove-PowerTrayManifestFiles {
     $skippedCount = 0
     $candidateDirs = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
 
+    $phase1 = @()
+    $phase2Recovery = @()
     foreach ($rel in $OwnedRelativeFiles) {
         $check = Test-PowerTrayOwnedEntryPath -CanonicalRoot $CanonicalInstallDir -RelativePath $rel
         if (-not $check.Valid) {
             $errors += "Rejected unsafe manifest entry '$rel': $($check.Reason)"
             continue
         }
-        $validated += $check.FullPath
+        $normRel = $rel.Replace('/', '\').TrimStart('\')
+        $leaf = [System.IO.Path]::GetFileName($normRel)
+        # Keep the recovery CLI, its managed/runtime dependencies, and uninstall scripts in Phase 2
+        # so a locked UI/payload file during Phase 1 never leaves the install unable to retry normally (F41).
+        $isRecoveryTool = ($normRel -eq $leaf) -and (
+            $leaf -like 'PowerTray.Cli.*' -or
+            $leaf -ieq 'Uninstall-PowerTray.ps1' -or
+            $leaf -ieq 'PowerTray.InstallHelpers.ps1' -or
+            $leaf -like 'PowerTray.Core.*' -or
+            $leaf -like 'PowerTray.Platform.*' -or
+            $leaf -like 'PowerTray.Safety.*' -or
+            $leaf -like 'PowerTray.Governor.*' -or
+            $leaf -like 'PowerTray.Windows.*' -or
+            $leaf -ieq 'hostfxr.dll' -or
+            $leaf -ieq 'hostpolicy.dll' -or
+            $leaf -ieq 'coreclr.dll' -or
+            $leaf -ieq 'clrjit.dll' -or
+            $leaf -like 'System.*.dll' -or
+            $leaf -like 'Microsoft.Win32.*.dll' -or
+            $leaf -like 'Microsoft.CSharp.dll' -or
+            $leaf -ieq 'mscorlib.dll' -or
+            $leaf -ieq 'netstandard.dll' -or
+            $leaf -ieq 'ucrtbase.dll' -or
+            $leaf -like 'vcruntime*.dll' -or
+            $leaf -like 'api-ms-win-*.dll'
+        )
+        if ($isRecoveryTool) {
+            $phase2Recovery += $check.FullPath
+        } else {
+            $phase1 += $check.FullPath
+        }
     }
 
     if ($errors.Count -gt 0) {
         return @{ Succeeded = $false; RemovedCount = 0; SkippedCount = 0; Leftovers = $errors; DirectoryRemoved = $false }
     }
 
-    foreach ($fullPath in $validated) {
-        if (-not (Test-Path -LiteralPath $fullPath)) {
-            $skippedCount++
-            continue
-        }
-        if (Test-PowerTrayPathIsReparsePoint -LiteralPath $fullPath) {
-            $errors += "Preserved reparse point: '$fullPath'"
-            continue
-        }
-        try {
-            Remove-Item -LiteralPath $fullPath -Force -ErrorAction Stop
-            $removedCount++
-            $parent = [System.IO.Path]::GetDirectoryName($fullPath)
-            while (-not [string]::IsNullOrEmpty($parent) -and (Test-PowerTraySubPath -BaseCanonical $CanonicalInstallDir -CandidateCanonical $parent)) {
-                $null = $candidateDirs.Add($parent)
-                if ($parent.Equals($CanonicalInstallDir, [System.StringComparison]::OrdinalIgnoreCase)) { break }
-                $parent = [System.IO.Path]::GetDirectoryName($parent)
+    $deleteFileList = {
+        param([string[]]$Paths)
+        foreach ($fullPath in $Paths) {
+            if (-not (Test-Path -LiteralPath $fullPath)) {
+                $script:__ptSkippedCount++
+                continue
             }
-        } catch {
-            $errors += "Could not delete '$fullPath': $($_.Exception.Message)"
+            if (Test-PowerTrayPathIsReparsePoint -LiteralPath $fullPath) {
+                $script:__ptErrors += "Preserved reparse point: '$fullPath'"
+                continue
+            }
+            try {
+                Remove-Item -LiteralPath $fullPath -Force -ErrorAction Stop
+                $script:__ptRemovedCount++
+                $parent = [System.IO.Path]::GetDirectoryName($fullPath)
+                while (-not [string]::IsNullOrEmpty($parent) -and (Test-PowerTraySubPath -BaseCanonical $CanonicalInstallDir -CandidateCanonical $parent)) {
+                    $null = $candidateDirs.Add($parent)
+                    if ($parent.Equals($CanonicalInstallDir, [System.StringComparison]::OrdinalIgnoreCase)) { break }
+                    $parent = [System.IO.Path]::GetDirectoryName($parent)
+                }
+            } catch {
+                $script:__ptErrors += "Could not delete '$fullPath': $($_.Exception.Message)"
+            }
         }
     }
+
+    $script:__ptErrors = @()
+    $script:__ptRemovedCount = 0
+    $script:__ptSkippedCount = 0
+
+    & $deleteFileList $phase1
+    # Only delete Phase 2 recovery tools (CLI, runtime, helpers, uninstaller) after EVERY Phase 1 file succeeded (F41).
+    if ($script:__ptErrors.Count -eq 0) {
+        & $deleteFileList $phase2Recovery
+    }
+
+    $errors = @($script:__ptErrors)
+    $removedCount = $script:__ptRemovedCount
+    $skippedCount = $script:__ptSkippedCount
 
     # Remove manifest only when every owned file succeeded.
     if ($errors.Count -eq 0 -and (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) {
@@ -478,4 +527,166 @@ function Format-PowerTrayUninstallString {
     )
 
     return "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$UninstallerScriptFullPath`" -InstallDir `"$CanonicalInstallDir`""
+}
+
+$script:PowerTrayOwnedDataRootFiles = @(
+    "config.json",
+    "config.json.bak",
+    "recovery-journal.json",
+    "recovery-journal.json.bak",
+    "hardware-fingerprint.json",
+    "hardware-fingerprint.json.bak",
+    "crash-guard.json",
+    "crash-guard.json.bak",
+    "diagnostics-export.json"
+)
+
+$script:PowerTrayOwnedDataLogFiles = @(
+    "powertray.log",
+    "powertray.log.1",
+    "crash.log",
+    "crash.log.1"
+)
+
+function Test-PowerTrayOwnedDataDir {
+    param(
+        [Parameter(Mandatory = $true)][string]$DataDir
+    )
+
+    $baseCheck = Test-PowerTraySafeInstallTarget -InstallDir $DataDir
+    if (-not $baseCheck.Valid) {
+        return @{ Valid = $false; CanonicalPath = $baseCheck.CanonicalPath; Exists = $false; Reason = $baseCheck.Reason }
+    }
+
+    $canon = $baseCheck.CanonicalPath
+    if (-not (Test-Path -LiteralPath $canon)) {
+        return @{ Valid = $true; CanonicalPath = $canon; Exists = $false; Reason = "" }
+    }
+    if (-not (Test-Path -LiteralPath $canon -PathType Container)) {
+        return @{ Valid = $false; CanonicalPath = $canon; Exists = $true; Reason = "User data target is not a directory: '$canon'." }
+    }
+    if (Test-PowerTrayPathIsReparsePoint -LiteralPath $canon) {
+        return @{ Valid = $false; CanonicalPath = $canon; Exists = $true; Reason = "User data target is a reparse point: '$canon'." }
+    }
+
+    $isDefaultDir = $false
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        try {
+            $defaultCanon = Get-PowerTrayCanonicalPath -Path (Join-Path $env:LOCALAPPDATA "PowerTray")
+            $isDefaultDir = $canon.Equals($defaultCanon, [System.StringComparison]::OrdinalIgnoreCase)
+        } catch {}
+    }
+
+    $hasKnownMarker = $false
+    foreach ($name in $script:PowerTrayOwnedDataRootFiles) {
+        $p = Join-Path $canon $name
+        if ((Test-Path -LiteralPath $p -PathType Leaf) -and -not (Test-PowerTrayPathIsReparsePoint -LiteralPath $p)) {
+            $hasKnownMarker = $true
+            break
+        }
+    }
+    if (-not $hasKnownMarker) {
+        $logsDir = Join-Path $canon "logs"
+        if ((Test-Path -LiteralPath $logsDir -PathType Container) -and -not (Test-PowerTrayPathIsReparsePoint -LiteralPath $logsDir)) {
+            foreach ($lf in $script:PowerTrayOwnedDataLogFiles) {
+                $lp = Join-Path $logsDir $lf
+                if ((Test-Path -LiteralPath $lp -PathType Leaf) -and -not (Test-PowerTrayPathIsReparsePoint -LiteralPath $lp)) {
+                    $hasKnownMarker = $true
+                    break
+                }
+            }
+        }
+    }
+
+    if (-not $isDefaultDir -and -not $hasKnownMarker) {
+        return @{
+            Valid         = $false
+            CanonicalPath = $canon
+            Exists        = $true
+            Reason        = "Refusing to remove user data from '$canon': no recognized Power Tray data files were found (pass only a verified Power Tray data directory)."
+        }
+    }
+
+    return @{ Valid = $true; CanonicalPath = $canon; Exists = $true; Reason = "" }
+}
+
+function Remove-PowerTrayOwnedUserData {
+    param(
+        [Parameter(Mandatory = $true)][string]$CanonicalDataDir
+    )
+
+    if (-not (Test-PowerTrayNoReparseAncestors -CanonicalPath $CanonicalDataDir)) {
+        return @{ Succeeded = $false; RemovedCount = 0; DirectoryRemoved = $false; PreservedCount = 0; Errors = @("Refused reparse ancestor on '$CanonicalDataDir'.") }
+    }
+    if (-not (Test-Path -LiteralPath $CanonicalDataDir -PathType Container)) {
+        return @{ Succeeded = $true; RemovedCount = 0; DirectoryRemoved = $false; PreservedCount = 0; Errors = @() }
+    }
+
+    $errors = @()
+    $removed = 0
+    $allowedRoot = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($f in $script:PowerTrayOwnedDataRootFiles) { $null = $allowedRoot.Add($f) }
+
+    # Delete ONLY allowlisted Power Tray files in root (never Remove-Item -Recurse).
+    foreach ($item in @(Get-ChildItem -LiteralPath $CanonicalDataDir -File -Force -ErrorAction SilentlyContinue)) {
+        $isKnown = $allowedRoot.Contains($item.Name) -or
+            ($item.Name -match '^(config|recovery-journal|hardware-fingerprint|crash-guard)\.json\.[A-Za-z0-9._-]+\.tmp$')
+        if (-not $isKnown) { continue }
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            $errors += "Preserved reparse point data file: '$($item.FullName)'"
+            continue
+        }
+        try {
+            Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop
+            $removed++
+        } catch {
+            $errors += "Could not remove '$($item.FullName)': $($_.Exception.Message)"
+        }
+    }
+
+    # Delete ONLY allowlisted Power Tray log files inside logs\ and remove logs\ only when empty.
+    $logsDir = Join-Path $CanonicalDataDir "logs"
+    if ((Test-Path -LiteralPath $logsDir -PathType Container) -and -not (Test-PowerTrayPathIsReparsePoint -LiteralPath $logsDir)) {
+        $allowedLogs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($lf in $script:PowerTrayOwnedDataLogFiles) { $null = $allowedLogs.Add($lf) }
+
+        foreach ($item in @(Get-ChildItem -LiteralPath $logsDir -File -Force -ErrorAction SilentlyContinue)) {
+            if (-not $allowedLogs.Contains($item.Name)) { continue }
+            if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                $errors += "Preserved reparse point log file: '$($item.FullName)'"
+                continue
+            }
+            try {
+                Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop
+                $removed++
+            } catch {
+                $errors += "Could not remove '$($item.FullName)': $($_.Exception.Message)"
+            }
+        }
+
+        if (@(Get-ChildItem -LiteralPath $logsDir -Force -ErrorAction SilentlyContinue).Count -eq 0) {
+            try { Remove-Item -LiteralPath $logsDir -Force -ErrorAction Stop } catch {
+                $errors += "Could not remove empty logs directory '$logsDir': $($_.Exception.Message)"
+            }
+        }
+    }
+
+    $remaining = @(Get-ChildItem -LiteralPath $CanonicalDataDir -Force -ErrorAction SilentlyContinue)
+    $dirRemoved = $false
+    if ($remaining.Count -eq 0 -and -not (Test-PowerTrayPathIsReparsePoint -LiteralPath $CanonicalDataDir)) {
+        try {
+            Remove-Item -LiteralPath $CanonicalDataDir -Force -ErrorAction Stop
+            $dirRemoved = $true
+        } catch {
+            $errors += "Could not remove empty data directory '$CanonicalDataDir': $($_.Exception.Message)"
+        }
+    }
+
+    return @{
+        Succeeded        = ($errors.Count -eq 0)
+        RemovedCount     = $removed
+        DirectoryRemoved = $dirRemoved
+        PreservedCount   = $remaining.Count
+        Errors           = $errors
+    }
 }

@@ -194,8 +194,10 @@ public sealed class AdaptiveGovernor
             _lastAppliedUtc = DateTimeOffset.MinValue;
             _connection = null;
             _lastAppliedProfile = null;
+            _lastAppliedDcProfile = null;
             _lastAppliedConstraintStep = 0;
             _lastAppliedStrategy = null;
+            _lastEvaluatedOnBattery = false;
             _aiActiveSinceUtc = DateTimeOffset.MinValue;
             _aiEndedUtc = DateTimeOffset.MinValue;
             _aiConfirmed = false;
@@ -205,11 +207,20 @@ public sealed class AdaptiveGovernor
         }
     }
 
+    private ProfileId? _lastAppliedDcProfile;
+    private bool _lastEvaluatedOnBattery;
+
     /// <summary>
     /// Records that a policy was actually applied and verified by SafeExecutor.
     /// Keeping this separate from Evaluate() guarantees failed/skipped evaluations are always retried.
+    /// Captures the effective DC slot policy so AC &lt;-&gt; Battery transitions detect DC policy changes (F13 / Probe 08).
     /// </summary>
-    public void MarkApplied(ProfileId profile, int constraintStep, DateTimeOffset appliedAtUtc, PowerControlStrategy? strategy = null)
+    public void MarkApplied(
+        ProfileId profile,
+        int constraintStep,
+        DateTimeOffset appliedAtUtc,
+        PowerControlStrategy? strategy = null,
+        ProfileId? appliedDcProfile = null)
     {
         lock (_lock)
         {
@@ -217,6 +228,10 @@ public sealed class AdaptiveGovernor
             _lastAppliedConstraintStep = Math.Max(0, constraintStep);
             _lastAppliedUtc = appliedAtUtc;
             _lastAppliedStrategy = strategy;
+            ProfilePolicy eff = constraintStep > 0
+                ? ProfileCatalog.ApplyDrainConstraint(ProfileCatalog.Get(profile), constraintStep)
+                : ProfileCatalog.Get(profile);
+            _lastAppliedDcProfile = appliedDcProfile ?? ProfileCatalog.ResolveDcPolicy(eff, _lastEvaluatedOnBattery).Id;
         }
     }
 
@@ -351,10 +366,12 @@ public sealed class AdaptiveGovernor
                 snapshot.CapturedAtUtc,
                 chargerMaxAge);
 
+            bool connectionGenChanged = _connection.HasValue && _connection.Value.Generation != snapshot.ConnectionGeneration;
             bool newConnection = _connection != (snapshot.ConnectionGeneration, source);
-            // Retain the restriction across AC status noise and unclassified EC polls,
-            // while still recording UsbPdLimited so dwell timing is honored after initial switch.
-            if (source is PowerSourceKind.Battery or PowerSourceKind.OemFullPower or PowerSourceKind.UsbPdLowPower)
+            // Reset drain history whenever the physical connection generation changes (unplug/replug) so
+            // old step-4 restrictions never leak onto a fresh USB-C PD connection of the same class (F15 / Probe 09),
+            // while still preserving history across transient status noise / unknown EC on the SAME connection.
+            if (connectionGenChanged || source is PowerSourceKind.Battery or PowerSourceKind.OemFullPower or PowerSourceKind.UsbPdLowPower)
             {
                 _drainMonitor.Reset();
                 _connection = (snapshot.ConnectionGeneration, source);
@@ -529,6 +546,10 @@ public sealed class AdaptiveGovernor
                 ? ProfileCatalog.ApplyDrainConstraint(basePolicy, drainStep)
                 : basePolicy;
 
+            bool onBatteryNow = source == PowerSourceKind.Battery;
+            _lastEvaluatedOnBattery = onBatteryNow;
+            ProfilePolicy desiredDcPolicy = ProfileCatalog.ResolveDcPolicy(effective, onBatteryNow);
+
             reasons.Insert(0, targetReason);
 
             bool dwellElapsed = _lastAppliedProfile is null ||
@@ -540,11 +561,21 @@ public sealed class AdaptiveGovernor
                 IsPolicyDisallowedForSource(ProfileCatalog.Get(_lastAppliedProfile.Value), source);
 
             bool strategyChanged = _lastAppliedStrategy.HasValue && _lastAppliedStrategy.Value != config.PowerStrategy;
+            // Detect DC slot policy transitions (e.g. pinned Balanced AC [DC=Portable] -> Battery [DC=Balanced]) (F13 / Probe 08).
+            bool dcPolicyChanged = _lastAppliedDcProfile.HasValue && _lastAppliedDcProfile.Value != desiredDcPolicy.Id;
+            bool sameProfileDcChanged = _lastAppliedProfile == targetProfile && dcPolicyChanged;
             bool sourceTransition = newConnection && source is (PowerSourceKind.UsbPdLowPower
                 or PowerSourceKind.UsbPdLimited or PowerSourceKind.OemFullPower);
-            bool urgentConstraint = drainStep != _lastAppliedConstraintStep || sourceTransition ||
-                mandatorySafetyDowngrade || strategyChanged;
-            bool changed = _lastAppliedProfile != targetProfile || drainStep != _lastAppliedConstraintStep || strategyChanged;
+
+            // BalancedWithOverlay only applies AC/DC overlay modes and cannot tune CPU boost steps 1..4 individually (F13).
+            bool effectiveStepChanged = config.PowerStrategy == PowerControlStrategy.BalancedWithOverlay
+                ? (_lastAppliedProfile.HasValue &&
+                   ProfileCatalog.ApplyDrainConstraint(ProfileCatalog.Get(_lastAppliedProfile.Value), _lastAppliedConstraintStep).OverlayMode != effective.OverlayMode)
+                : drainStep != _lastAppliedConstraintStep;
+
+            bool urgentConstraint = effectiveStepChanged || sourceTransition ||
+                mandatorySafetyDowngrade || strategyChanged || sameProfileDcChanged;
+            bool changed = _lastAppliedProfile != targetProfile || effectiveStepChanged || strategyChanged || dcPolicyChanged;
             bool shouldApply = allowAutomaticChanges && changed && (urgentConstraint || dwellElapsed || config.ManualPinnedProfile.HasValue);
 
             GovernorState state = drainStep > 0

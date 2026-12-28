@@ -14,6 +14,7 @@ public enum CableComparisonStage
     RunA2Settling,
     RunA2Capturing,
     Completed,
+    Interrupted,
     Cancelled,
 }
 
@@ -80,6 +81,8 @@ public sealed class CableComparisonSession
 
     private DateTimeOffset _stageStartedUtc;
     private long _runConnectionGeneration;
+    private bool _bReconnectObserved;
+    private bool _a2ReconnectObserved;
     private bool _a1Interrupted;
     private bool _bInterrupted;
     private bool _a2Interrupted;
@@ -126,16 +129,21 @@ public sealed class CableComparisonSession
 
     public void ConfirmReconnected(DateTimeOffset nowUtc, long currentConnectionGeneration)
     {
+        bool generationChanged = currentConnectionGeneration != _runConnectionGeneration;
         _seenTimestamps.Clear();
         _stageStartedUtc = nowUtc;
         _runConnectionGeneration = currentConnectionGeneration;
 
-        Stage = Stage switch
+        if (Stage == CableComparisonStage.WaitForCableB)
         {
-            CableComparisonStage.WaitForCableB => _settleSeconds == 0 ? CableComparisonStage.RunBCapturing : CableComparisonStage.RunBSettling,
-            CableComparisonStage.WaitForCableA2 => _settleSeconds == 0 ? CableComparisonStage.RunA2Capturing : CableComparisonStage.RunA2Settling,
-            _ => Stage,
-        };
+            _bReconnectObserved = generationChanged;
+            Stage = _settleSeconds == 0 ? CableComparisonStage.RunBCapturing : CableComparisonStage.RunBSettling;
+        }
+        else if (Stage == CableComparisonStage.WaitForCableA2)
+        {
+            _a2ReconnectObserved = generationChanged;
+            Stage = _settleSeconds == 0 ? CableComparisonStage.RunA2Capturing : CableComparisonStage.RunA2Settling;
+        }
     }
 
     public void SetManualMeterReadings(string runLabel, double? contractWatts, double? liveDrawWatts)
@@ -164,21 +172,24 @@ public sealed class CableComparisonSession
             case CableComparisonStage.RunA1Settling or CableComparisonStage.RunA1Capturing:
                 _a1Interrupted = true;
                 _a1InterruptReason = reason;
+                Stage = CableComparisonStage.Interrupted;
                 break;
             case CableComparisonStage.RunBSettling or CableComparisonStage.RunBCapturing:
                 _bInterrupted = true;
                 _bInterruptReason = reason;
+                Stage = CableComparisonStage.Interrupted;
                 break;
             case CableComparisonStage.RunA2Settling or CableComparisonStage.RunA2Capturing:
                 _a2Interrupted = true;
                 _a2InterruptReason = reason;
+                Stage = CableComparisonStage.Interrupted;
                 break;
         }
     }
 
     public void RecordSample(CableRunSample sample, DateTimeOffset nowUtc, bool systemSuspended = false)
     {
-        if (Stage is CableComparisonStage.NotStarted or CableComparisonStage.Completed or CableComparisonStage.Cancelled or
+        if (Stage is CableComparisonStage.NotStarted or CableComparisonStage.Completed or CableComparisonStage.Interrupted or CableComparisonStage.Cancelled or
             CableComparisonStage.WaitForCableB or CableComparisonStage.WaitForCableA2)
         {
             return;
@@ -256,6 +267,8 @@ public sealed class CableComparisonSession
         _a1Interrupted = false;
         _bInterrupted = false;
         _a2Interrupted = false;
+        _bReconnectObserved = false;
+        _a2ReconnectObserved = false;
         _a1InterruptReason = null;
         _bInterruptReason = null;
         _a2InterruptReason = null;
@@ -277,6 +290,17 @@ public sealed class CableComparisonSession
         var caveats = new List<string>();
         bool inconclusive = false;
         bool meterDiscrepancy = false;
+
+        if (!ChecklistConfirmed)
+        {
+            inconclusive = true;
+            caveats.Add("Pre-test setup checklist was not confirmed before starting the comparison.");
+        }
+        if ((_bSamples.Count > 0 && !_bReconnectObserved) || (_a2Samples.Count > 0 && !_a2ReconnectObserved))
+        {
+            inconclusive = true;
+            caveats.Add("No cable disconnect/reconnect (power connection generation change) was observed between runs.");
+        }
 
         foreach (CableRunSummary r in new[] { rA1, rB, rA2 })
         {
@@ -422,7 +446,18 @@ public sealed class CableComparisonSession
             if (s.EcRawCode.HasValue) rawCounts[s.EcRawCode.Value] = rawCounts.GetValueOrDefault(s.EcRawCode.Value) + 1;
         }
 
-        int? domW = wattsCounts.Count > 0 ? wattsCounts.OrderByDescending(kv => kv.Value).First().Key : null;
+        // Require a strict winner (reject ties) and count ONLY distinct fresh observations with a known EC class (F19 / Probe 17).
+        int knownClassCount = 0;
+        foreach (int c in wattsCounts.Values) knownClassCount += c;
+        int? domW = null;
+        if (wattsCounts.Count > 0)
+        {
+            var ordered = wattsCounts.OrderByDescending(kv => kv.Value).ToList();
+            if (ordered.Count == 1 || ordered[0].Value > ordered[1].Value)
+            {
+                domW = ordered[0].Key;
+            }
+        }
         byte? domRaw = rawCounts.Count > 0 ? rawCounts.OrderByDescending(kv => kv.Value).First().Key : null;
         double duration = samples.Count >= 2 ? (samples[^1].TimestampUtc - samples[0].TimestampUtc).TotalSeconds : 0;
 
@@ -442,7 +477,7 @@ public sealed class CableComparisonSession
 
         return new CableRunSummary(
             label, completed, interrupted, interruptReason,
-            samples.Count, Math.Max(0, duration), dist, domW, domRaw,
+            knownClassCount, Math.Max(0, duration), dist, domW, domRaw,
             startPct, endPct, medianW, hadTrend, cap, profileChanged, dgpuAwake,
             meterContractW, meterLiveW);
     }

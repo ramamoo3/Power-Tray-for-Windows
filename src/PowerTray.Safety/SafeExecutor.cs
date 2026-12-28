@@ -212,17 +212,15 @@ public sealed partial class SafeExecutor
             }
 
             // Identify Power Tray ownership strictly by persisted created GUID — NEVER by friendly name (F06).
+            // Never invent Balanced when an already-active managed plan lacks a captured original (F11).
             bool activeIsOwnedManaged = ownedSchemeGuid.HasValue && active.SchemeGuid == ownedSchemeGuid.Value;
-            if (!activeIsOwnedManaged)
+            if (activeIsOwnedManaged)
             {
-                journalData.OriginalActiveSchemeGuid = active.SchemeGuid;
-                journalData.OriginalActiveSchemeName = active.SchemeName;
+                return OperationResult.Failed(op.ToString(),
+                    "Power Tray's managed scheme is already active with no recorded original Windows power scheme. Switch to your preferred Windows scheme first.");
             }
-            else
-            {
-                journalData.OriginalActiveSchemeGuid = WindowsPowerGuids.BalancedScheme;
-                journalData.OriginalActiveSchemeName = "Balanced";
-            }
+            journalData.OriginalActiveSchemeGuid = active.SchemeGuid;
+            journalData.OriginalActiveSchemeName = active.SchemeName;
         }
 
         journalData.OperationId = Guid.NewGuid().ToString("N");
@@ -242,7 +240,13 @@ public sealed partial class SafeExecutor
         }
 
         Guid baseGuid = journalData.OriginalActiveSchemeGuid ?? WindowsPowerGuids.BalancedScheme;
-        if (!_power.TryGetOrCreateManagedScheme(baseGuid, out Guid managedGuid, out string dupErr, knownManagedSchemeGuid: ownedSchemeGuid))
+        bool createdOrFound = _power.TryGetOrCreateManagedScheme(baseGuid, out Guid managedGuid, out string dupErr, knownManagedSchemeGuid: ownedSchemeGuid);
+        // Persist newly created managedSchemeGuid IMMEDIATELY so even a naming or capability failure never leaks an untracked orphan scheme (F11 / Probe 13).
+        if (managedGuid != Guid.Empty && managedGuid != baseGuid && managedGuid != WindowsPowerGuids.BalancedScheme)
+        {
+            journalData.ManagedSchemeGuid = managedGuid;
+        }
+        if (!createdOrFound)
         {
             ClearPendingFlagAndSave(journalData, d => d.PendingScheme = false);
             return OperationResult.Failed(op.ToString(), $"Could not create Power Tray scheme: {dupErr}");
@@ -253,9 +257,20 @@ public sealed partial class SafeExecutor
         if (activeBefore is null || backup is null || backup.Scheme != managedGuid ||
             managedGuid == baseGuid || !backup.Ac.Valid || !backup.Dc.Valid)
         {
+            // Keep ManagedSchemeGuid persisted in journal so subsequent attempts reuse this single tracked scheme instead of duplicating (F11 / Probe 13).
             ClearPendingFlagAndSave(journalData, d => d.PendingScheme = false);
             return OperationResult.Failed(op.ToString(),
                 "Incomplete or unsupported Windows power settings. No policy values were written.");
+        }
+
+        // Idempotence guard (F14 / Probe 20): if our managed scheme is ALREADY active and ALREADY verified
+        // to match both AC and DC policies, skip redundant Windows power writes!
+        if (activeBefore.SchemeGuid == managedGuid &&
+            journalData.PowerTrayModifiedScheme &&
+            _power.VerifyPolicyApplied(managedGuid, policy, out _, dcPolicy))
+        {
+            ClearPendingFlagAndSave(journalData, d => { d.PendingScheme = false; d.LastAppliedSchemeGuid = managedGuid; });
+            return null;
         }
         bool previouslyModified = journalData.PowerTrayModifiedScheme;
         journalData.PendingPlanBackup = backup;
@@ -309,6 +324,7 @@ public sealed partial class SafeExecutor
 
             journalData.PendingPlanBackup = null;
             journalData.PowerTrayModifiedScheme = true;
+            journalData.LastAppliedSchemeGuid = managedGuid;
             journalData.PendingScheme = false;
             journalData.PendingDescription = null;
             if (!_journal.TrySave(journalData, out string commitErr))
@@ -340,38 +356,53 @@ public sealed partial class SafeExecutor
         Guid? ownedSchemeGuid)
     {
         PowerPlanSettingsSnapshot? active = _power.ReadActiveSchemeSettings();
-        if (journalData.OriginalActiveSchemeGuid is null && active is not null)
+        if (active is null)
+        {
+            return OperationResult.Failed(op.ToString(), "Cannot verify the current power scheme and both AC and DC overlays. No changes made.");
+        }
+
+        if (journalData.OriginalActiveSchemeGuid is null)
         {
             bool activeIsOwnedManaged = ownedSchemeGuid.HasValue && active.SchemeGuid == ownedSchemeGuid.Value;
-            if (!activeIsOwnedManaged)
+            if (activeIsOwnedManaged)
             {
-                journalData.OriginalActiveSchemeGuid = active.SchemeGuid;
-                journalData.OriginalActiveSchemeName = active.SchemeName;
+                return OperationResult.Failed(op.ToString(),
+                    "Power Tray's managed scheme is already active with no recorded original Windows power scheme. Switch to your preferred Windows scheme first.");
             }
-            else
-            {
-                journalData.OriginalActiveSchemeGuid = WindowsPowerGuids.BalancedScheme;
-                journalData.OriginalActiveSchemeName = "Balanced";
-            }
+            journalData.OriginalActiveSchemeGuid = active.SchemeGuid;
+            journalData.OriginalActiveSchemeName = active.SchemeName;
         }
 
         WindowsPowerModeOverlay? prevAc = null;
         WindowsPowerModeOverlay? prevDc = null;
         bool readOverlaysOk = _power.TryReadPowerModeOverlays(out prevAc, out prevDc);
         // Require BOTH AC and DC original overlays before modifying either (F07 / T04).
-        bool hasCompleteRead = readOverlaysOk && prevAc.HasValue && prevDc.HasValue;
-        if (!hasCompleteRead || active is null)
+        if (!readOverlaysOk || !prevAc.HasValue || !prevDc.HasValue)
         {
             return OperationResult.Failed(op.ToString(), "Cannot verify the current power scheme and both AC and DC overlays. No changes made.");
         }
 
-        if (hasCompleteRead)
+        // Idempotence guard (F14): if Balanced base scheme and both AC/DC overlays ALREADY match, skip redundant writes!
+        if (active.SchemeGuid == WindowsPowerGuids.BalancedScheme &&
+            prevAc == policy.OverlayMode &&
+            prevDc == dcPolicy.OverlayMode &&
+            journalData.PowerTrayModifiedOverlay)
         {
-            journalData.OriginalAcOverlay ??= prevAc;
-            journalData.OriginalDcOverlay ??= prevDc;
+            return null;
         }
 
-        bool needsSchemeSwitch = active is not null && active.SchemeGuid != WindowsPowerGuids.BalancedScheme;
+        journalData.OriginalAcOverlay ??= prevAc;
+        journalData.OriginalDcOverlay ??= prevDc;
+
+        // Capture immediately preceding active state & flags for point-in-time failure rollback (F09 / Probe 14).
+        Guid priorActiveGuid = active.SchemeGuid;
+        bool priorModifiedScheme = journalData.PowerTrayModifiedScheme;
+        bool priorModifiedOverlay = journalData.PowerTrayModifiedOverlay;
+        Guid? priorLastSchemeGuid = journalData.LastAppliedSchemeGuid;
+        WindowsPowerModeOverlay? priorLastAcOverlay = journalData.LastAppliedAcOverlay;
+        WindowsPowerModeOverlay? priorLastDcOverlay = journalData.LastAppliedDcOverlay;
+
+        bool needsSchemeSwitch = priorActiveGuid != WindowsPowerGuids.BalancedScheme;
         journalData.OperationId = Guid.NewGuid().ToString("N");
         journalData.PendingOverlay = true;
         if (needsSchemeSwitch)
@@ -386,6 +417,56 @@ public sealed partial class SafeExecutor
         }
 
         bool switchedSchemeToBalanced = false;
+        OperationResult RollBackOverlay(string failureMessage, bool overlaysWereTouched)
+        {
+            bool overlayRolledBack = !overlaysWereTouched;
+            if (!overlaysWereTouched)
+            {
+                journalData.PendingOverlay = false;
+            }
+            else if (_power.TrySetPowerModeOverlays(prevAc.Value, prevDc.Value, out _) &&
+                _power.TryReadPowerModeOverlays(out WindowsPowerModeOverlay? curAc, out WindowsPowerModeOverlay? curDc) &&
+                curAc == prevAc.Value && curDc == prevDc.Value)
+            {
+                overlayRolledBack = true;
+                journalData.PendingOverlay = false;
+                journalData.PowerTrayModifiedOverlay = priorModifiedOverlay;
+                journalData.LastAppliedAcOverlay = priorLastAcOverlay;
+                journalData.LastAppliedDcOverlay = priorLastDcOverlay;
+            }
+
+            // Roll back to the IMMEDIATELY PRECEDING active scheme (e.g. previously applied managed plan),
+            // NOT the long-term OriginalActiveSchemeGuid, while preserving OriginalActiveSchemeGuid for Restore (F09 / Probe 14).
+            bool schemeRolledBack = !switchedSchemeToBalanced;
+            if (switchedSchemeToBalanced)
+            {
+                if (_power.TryActivateScheme(priorActiveGuid, out _) &&
+                    _power.ReadActiveSchemeSettings()?.SchemeGuid == priorActiveGuid)
+                {
+                    schemeRolledBack = true;
+                    journalData.PowerTrayModifiedScheme = priorModifiedScheme;
+                    journalData.LastAppliedSchemeGuid = priorLastSchemeGuid;
+                    journalData.PendingScheme = false;
+                }
+            }
+            else if (needsSchemeSwitch)
+            {
+                PowerPlanSettingsSnapshot? curScheme = _power.ReadActiveSchemeSettings();
+                if (curScheme is not null && curScheme.SchemeGuid == priorActiveGuid)
+                {
+                    journalData.PendingScheme = false;
+                }
+            }
+
+            journalData.RefreshAggregatePendingFlag();
+            if (!journalData.HasPendingTransaction) journalData.PendingDescription = null;
+            bool journalSaved = _journal.TrySave(journalData, out _);
+            return OperationResult.Failed(
+                op.ToString(),
+                failureMessage,
+                rolledBack: overlayRolledBack && schemeRolledBack && journalSaved);
+        }
+
         if (needsSchemeSwitch)
         {
             SafeCoreDecision actCheck = _safeCore.Validate(SafeOperationId.ActivateManagedPowerScheme, liveCtx);
@@ -397,96 +478,54 @@ public sealed partial class SafeExecutor
 
             if (!_power.TryActivateScheme(WindowsPowerGuids.BalancedScheme, out string balErr))
             {
-                return OperationResult.Failed(op.ToString(), $"Could not activate Balanced base scheme for overlay: {balErr}");
+                return RollBackOverlay($"Could not activate Balanced base scheme for overlay: {balErr}", overlaysWereTouched: false);
+            }
+
+            // Verify Balanced scheme actually became active BEFORE writing any overlays (F08 / Probe 01).
+            PowerPlanSettingsSnapshot? afterSwitch = _power.ReadActiveSchemeSettings();
+            if (afterSwitch is null || afterSwitch.SchemeGuid != WindowsPowerGuids.BalancedScheme)
+            {
+                return RollBackOverlay(
+                    $"Balanced base scheme activation did not take effect (live active scheme: '{afterSwitch?.SchemeName ?? "unavailable"}'). No overlays were written.",
+                    overlaysWereTouched: false);
             }
 
             switchedSchemeToBalanced = true;
             journalData.PowerTrayModifiedScheme = journalData.OriginalActiveSchemeGuid != WindowsPowerGuids.BalancedScheme;
+            journalData.LastAppliedSchemeGuid = WindowsPowerGuids.BalancedScheme;
             journalData.PendingScheme = false;
-            _journal.TrySave(journalData, out _);
+            if (!_journal.TrySave(journalData, out string midSaveErr))
+            {
+                return RollBackOverlay($"Could not persist Balanced scheme transition before setting overlays: {midSaveErr}", overlaysWereTouched: false);
+            }
         }
 
         if (!_power.TrySetPowerModeOverlays(policy.OverlayMode, dcPolicy.OverlayMode, out string overlayErr))
         {
-            // AC write may have succeeded before DC failed (F07): attempt verified rollback;
-            // ONLY clear PendingOverlay if rollback read-back confirms original AC & DC overlays!
-            bool overlayRolledBack = false;
-            WindowsPowerModeOverlay? rbAc = prevAc ?? journalData.OriginalAcOverlay;
-            WindowsPowerModeOverlay? rbDc = prevDc ?? journalData.OriginalDcOverlay;
-            if (rbAc.HasValue && rbDc.HasValue &&
-                _power.TrySetPowerModeOverlays(rbAc.Value, rbDc.Value, out _) &&
-                _power.TryReadPowerModeOverlays(out WindowsPowerModeOverlay? curAc, out WindowsPowerModeOverlay? curDc) &&
-                curAc == rbAc.Value && curDc == rbDc.Value)
-            {
-                overlayRolledBack = true;
-                journalData.PendingOverlay = false;
-            }
-
-            bool schemeRolledBack = !switchedSchemeToBalanced;
-            if (switchedSchemeToBalanced && journalData.OriginalActiveSchemeGuid.HasValue)
-            {
-                Guid origGuid = journalData.OriginalActiveSchemeGuid.Value;
-                if (_power.TryActivateScheme(origGuid, out _) &&
-                    _power.ReadActiveSchemeSettings()?.SchemeGuid == origGuid)
-                {
-                    schemeRolledBack = true;
-                    journalData.PowerTrayModifiedScheme = false;
-                    journalData.PendingScheme = false;
-                }
-            }
-
-            journalData.RefreshAggregatePendingFlag();
-            if (!journalData.HasPendingTransaction) journalData.PendingDescription = null;
-            _journal.TrySave(journalData, out _);
-            return OperationResult.Failed(
-                op.ToString(),
-                $"Could not set Windows power mode overlay: {overlayErr}",
-                rolledBack: overlayRolledBack && schemeRolledBack);
+            return RollBackOverlay($"Could not set Windows power mode overlay: {overlayErr}", overlaysWereTouched: true);
         }
 
+        // Final verification MUST confirm BOTH overlays AND the active Balanced base scheme (F08 / Probe 01).
         bool readOk = _power.TryReadPowerModeOverlays(out WindowsPowerModeOverlay? verifyAc, out WindowsPowerModeOverlay? verifyDc);
-        if (!readOk || verifyAc != policy.OverlayMode || verifyDc != dcPolicy.OverlayMode)
+        PowerPlanSettingsSnapshot? finalScheme = _power.ReadActiveSchemeSettings();
+        bool schemeStillBalanced = finalScheme is not null && finalScheme.SchemeGuid == WindowsPowerGuids.BalancedScheme;
+        if (!readOk || verifyAc != policy.OverlayMode || verifyDc != dcPolicy.OverlayMode || !schemeStillBalanced)
         {
-            bool overlayRolledBack = false;
-            WindowsPowerModeOverlay? rbAc = prevAc ?? journalData.OriginalAcOverlay;
-            WindowsPowerModeOverlay? rbDc = prevDc ?? journalData.OriginalDcOverlay;
-            if (rbAc.HasValue && rbDc.HasValue &&
-                _power.TrySetPowerModeOverlays(rbAc.Value, rbDc.Value, out _) &&
-                _power.TryReadPowerModeOverlays(out WindowsPowerModeOverlay? curAc, out WindowsPowerModeOverlay? curDc) &&
-                curAc == rbAc.Value && curDc == rbDc.Value)
-            {
-                overlayRolledBack = true;
-                journalData.PendingOverlay = false;
-            }
-
-            bool schemeRolledBack = !switchedSchemeToBalanced;
-            if (switchedSchemeToBalanced && journalData.OriginalActiveSchemeGuid.HasValue)
-            {
-                Guid origGuid = journalData.OriginalActiveSchemeGuid.Value;
-                if (_power.TryActivateScheme(origGuid, out _) &&
-                    _power.ReadActiveSchemeSettings()?.SchemeGuid == origGuid)
-                {
-                    schemeRolledBack = true;
-                    journalData.PowerTrayModifiedScheme = false;
-                    journalData.PendingScheme = false;
-                }
-            }
-
-            journalData.RefreshAggregatePendingFlag();
-            if (!journalData.HasPendingTransaction) journalData.PendingDescription = null;
-            _journal.TrySave(journalData, out _);
-            return OperationResult.Failed(
-                op.ToString(),
-                $"Overlay read-back mismatch (expected AC={policy.OverlayMode}, DC={dcPolicy.OverlayMode}; read AC={verifyAc}, DC={verifyDc}).",
-                rolledBack: overlayRolledBack && schemeRolledBack);
+            string detail = !schemeStillBalanced
+                ? $"Base scheme drifted away from Balanced (live: '{finalScheme?.SchemeName ?? "unavailable"}')."
+                : $"Overlay read-back mismatch (expected AC={policy.OverlayMode}, DC={dcPolicy.OverlayMode}; read AC={verifyAc}, DC={verifyDc}).";
+            return RollBackOverlay(detail, overlaysWereTouched: true);
         }
 
         journalData.PowerTrayModifiedOverlay = true;
+        journalData.LastAppliedSchemeGuid = WindowsPowerGuids.BalancedScheme;
+        journalData.LastAppliedAcOverlay = policy.OverlayMode;
+        journalData.LastAppliedDcOverlay = dcPolicy.OverlayMode;
         journalData.PendingOverlay = false;
         journalData.PendingDescription = null;
         if (!_journal.TrySave(journalData, out string commitErr))
         {
-            return OperationResult.Failed(op.ToString(), $"Power mode overlay applied but journal commit failed: {commitErr}");
+            return RollBackOverlay($"Power mode overlay applied but journal commit failed: {commitErr}", overlaysWereTouched: true);
         }
         return null;
     }
@@ -553,16 +592,21 @@ public sealed partial class SafeExecutor
         CaptureDeviceIdentityIfMissing(journalData);
         if ((journalData.PowerTrayModifiedRefreshRate || journalData.PendingRefreshRate) &&
             (!MatchesPanel(journalData, current) ||
-            (journalData.LastDisplayRefreshHz is int lastHz && current.RefreshHz != lastHz && current.RefreshHz != journalData.OriginalPrimaryRefreshHz)))
+            (journalData.LastDisplayRefreshHz is int lastHz && current.RefreshHz != lastHz &&
+             current.RefreshHz != journalData.OriginalPrimaryRefreshHz &&
+             current.RefreshHz != journalData.PendingDisplayRefreshHz)))
             return OperationResult.Failed(nameof(SafeOperationId.SetDisplayRefreshRate), "Display or refresh setting changed externally. Reconcile the original display first.");
         if (!journalData.PowerTrayModifiedRefreshRate && !journalData.PendingRefreshRate)
         {
             journalData.OriginalPrimaryRefreshHz = current.RefreshHz;
             journalData.OriginalDisplayDeviceName = current.DeviceName;
+            journalData.OriginalDisplayTargetPath = current.MonitorDevicePath;
             journalData.OriginalDisplayWidth = current.Width;
             journalData.OriginalDisplayHeight = current.Height;
         }
-        journalData.LastDisplayRefreshHz = refreshHz;
+        // Record pending intent separately from confirmed LastDisplayRefreshHz so a failed second edit
+        // never clobbers confirmed ownership of the first change (F07 / Probe 02).
+        journalData.PendingDisplayRefreshHz = refreshHz;
         journalData.OperationId = Guid.NewGuid().ToString("N");
         journalData.PendingRefreshRate = true;
         journalData.RetainedOnCleanExit = false;
@@ -574,10 +618,17 @@ public sealed partial class SafeExecutor
 
         if (!MatchesPanel(journalData, _display.GetPrimaryCurrentMode()))
             return OperationResult.Failed(nameof(SafeOperationId.SetDisplayRefreshRate), "Display target changed before apply.");
-        if (!_display.TrySetRefreshRate(refreshHz, out string setErr))
+        if (!_display.TrySetRefreshRateForTarget(current, refreshHz, out string setErr))
         {
-            // A failed Windows call may have changed the device. Preserve intent until readback.
-            return OperationResult.Failed(nameof(SafeOperationId.SetDisplayRefreshRate), setErr);
+            // Re-read live display mode: if it is still unchanged on the prior confirmed value, clear pending intent
+            // while preserving LastDisplayRefreshHz so Restore can cleanly revert the first change (F07 / Probe 02).
+            DisplayModeInfo? afterFail = _display.GetPrimaryCurrentMode();
+            bool stillUnchanged = MatchesPanel(journalData, afterFail) && afterFail!.RefreshHz == current.RefreshHz;
+            if (stillUnchanged)
+            {
+                ClearPendingFlagAndSave(journalData, d => { d.PendingRefreshRate = false; d.PendingDisplayRefreshHz = null; });
+            }
+            return OperationResult.Failed(nameof(SafeOperationId.SetDisplayRefreshRate), setErr, rolledBack: stillUnchanged);
         }
 
         DisplayModeInfo? verify = _display.GetPrimaryCurrentMode();
@@ -587,8 +638,7 @@ public sealed partial class SafeExecutor
             bool rolledBack = MatchesPanel(journalData, verify) && verify!.RefreshHz == current.RefreshHz;
             if (rolledBack)
             {
-                journalData.LastDisplayRefreshHz = current.RefreshHz;
-                ClearPendingFlagAndSave(journalData, d => d.PendingRefreshRate = false);
+                ClearPendingFlagAndSave(journalData, d => { d.PendingRefreshRate = false; d.PendingDisplayRefreshHz = null; });
             }
             return OperationResult.Failed(
                 nameof(SafeOperationId.SetDisplayRefreshRate),
@@ -596,6 +646,8 @@ public sealed partial class SafeExecutor
                 rolledBack);
         }
 
+        journalData.LastDisplayRefreshHz = refreshHz;
+        journalData.PendingDisplayRefreshHz = null;
         journalData.PowerTrayModifiedRefreshRate = true;
         journalData.PendingRefreshRate = false;
         journalData.PendingDescription = null;
@@ -644,17 +696,26 @@ public sealed partial class SafeExecutor
 
                 RecoveryJournalData journalData = read.Data;
                 CaptureDeviceIdentityIfMissing(journalData);
-                if (journalData.OriginalGpuPreferenceRawValues.TryGetValue(executablePath, out var original))
+                bool alreadyTracked = journalData.OriginalGpuPreferenceRawValues.TryGetValue(executablePath, out string? original);
+                if (alreadyTracked)
                 {
-                    if (priorRaw != original && (!journalData.LastGpuPreferenceWrites.TryGetValue(executablePath, out var owned) || priorRaw != owned))
+                    bool matchesConfirmed = journalData.LastGpuPreferenceWrites.TryGetValue(executablePath, out string? owned) && priorRaw == owned;
+                    bool matchesPending = journalData.PendingGpuPreferenceWrites.TryGetValue(executablePath, out string? pendOwned) && priorRaw == pendOwned;
+                    if (priorRaw != original && !matchesConfirmed && !matchesPending)
                         return OperationResult.Failed(nameof(SafeOperationId.SetUserGpuPreferenceHkcu), "GPU preference changed outside Power Tray. Resolve it first.");
                 }
-                else journalData.OriginalGpuPreferenceRawValues[executablePath] = priorRaw;
+                else
+                {
+                    journalData.OriginalGpuPreferenceRawValues[executablePath] = priorRaw;
+                }
 
                 var tokens = (priorRaw ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                     .Where(t => !t.StartsWith("GpuPreference=", StringComparison.OrdinalIgnoreCase));
                 string expected = string.Join(";", tokens.Prepend($"GpuPreference={(int)mode}")) + ";";
-                journalData.LastGpuPreferenceWrites[executablePath] = expected;
+
+                // Persist pending write intent separately from confirmed LastGpuPreferenceWrites so a failed
+                // second edit never clobbers confirmed ownership of the first change (F07 / Probe 03).
+                journalData.PendingGpuPreferenceWrites[executablePath] = expected;
                 journalData.OperationId = Guid.NewGuid().ToString("N");
                 journalData.PendingGpuPreferences = true;
                 journalData.RetainedOnCleanExit = false;
@@ -667,12 +728,46 @@ public sealed partial class SafeExecutor
                 if (!_gpuPrefs.TryReadRawPreferenceValue(executablePath, out var liveRaw, out _) || liveRaw != priorRaw)
                     return OperationResult.Failed(nameof(SafeOperationId.SetUserGpuPreferenceHkcu), "Registry value changed before apply.");
                 if (!_gpuPrefs.TrySetPreference(executablePath, mode, out string err))
-                    return OperationResult.Failed(nameof(SafeOperationId.SetUserGpuPreferenceHkcu), err);
+                {
+                    bool unchanged = _gpuPrefs.TryReadRawPreferenceValue(executablePath, out string? afterFail, out _) && afterFail == priorRaw;
+                    if (unchanged)
+                    {
+                        journalData.PendingGpuPreferenceWrites.Remove(executablePath);
+                        if (!alreadyTracked && !journalData.LastGpuPreferenceWrites.ContainsKey(executablePath))
+                        {
+                            journalData.OriginalGpuPreferenceRawValues.Remove(executablePath);
+                        }
+                        journalData.PendingGpuPreferences = journalData.PendingGpuPreferenceWrites.Count > 0;
+                        journalData.RefreshAggregatePendingFlag();
+                        if (!journalData.HasPendingTransaction) journalData.PendingDescription = null;
+                        _journal.TrySave(journalData, out _);
+                    }
+                    return OperationResult.Failed(nameof(SafeOperationId.SetUserGpuPreferenceHkcu), err, rolledBack: unchanged);
+                }
                 if (!_gpuPrefs.TryReadRawPreferenceValue(executablePath, out var actual, out _) || actual != expected)
-                    return OperationResult.Failed(nameof(SafeOperationId.SetUserGpuPreferenceHkcu), "GPU preference read-back failed. Original remains recorded.");
+                {
+                    bool unchanged = _gpuPrefs.TryReadRawPreferenceValue(executablePath, out string? afterCheck, out _) && afterCheck == priorRaw;
+                    if (unchanged)
+                    {
+                        journalData.PendingGpuPreferenceWrites.Remove(executablePath);
+                        if (!alreadyTracked && !journalData.LastGpuPreferenceWrites.ContainsKey(executablePath))
+                        {
+                            journalData.OriginalGpuPreferenceRawValues.Remove(executablePath);
+                        }
+                        journalData.PendingGpuPreferences = journalData.PendingGpuPreferenceWrites.Count > 0;
+                        journalData.RefreshAggregatePendingFlag();
+                        if (!journalData.HasPendingTransaction) journalData.PendingDescription = null;
+                        _journal.TrySave(journalData, out _);
+                    }
+                    return OperationResult.Failed(nameof(SafeOperationId.SetUserGpuPreferenceHkcu), "GPU preference read-back failed. Original remains recorded.", rolledBack: unchanged);
+                }
 
-                journalData.PendingGpuPreferences = false;
-                journalData.PendingDescription = null;
+                journalData.LastGpuPreferenceWrites[executablePath] = expected;
+                journalData.PendingGpuPreferenceWrites.Remove(executablePath);
+                // Derive aggregate PendingGpuPreferences from remaining pending entries so success on B never clears A (F07).
+                journalData.PendingGpuPreferences = journalData.PendingGpuPreferenceWrites.Count > 0;
+                journalData.RefreshAggregatePendingFlag();
+                if (!journalData.HasPendingTransaction) journalData.PendingDescription = null;
                 if (!_journal.TrySave(journalData, out string commitErr))
                 {
                     return OperationResult.Failed(nameof(SafeOperationId.SetUserGpuPreferenceHkcu), $"GPU preference saved but journal commit failed: {commitErr}");
@@ -701,40 +796,178 @@ public sealed partial class SafeExecutor
                 verified: true);
         }
 
-        var updatedNames = new List<string>();
-        var failures = new List<string>();
-
-        foreach (GpuPreferenceEntry entry in candidates)
+        // Crash-safe batched journal transaction (F34 / Probe 30):
+        // Persist ALL baselines + pending intents in ONE pre-write flush, apply & verify each entry,
+        // and commit ALL verified entries in ONE post-batch flush (O(1) flushes instead of 4N flushes).
+        lock (_txLock)
         {
-            OperationResult r = SetGpuPreference(entry.ExecutablePath, GpuPreferenceMode.PowerSavingIntegrated, ctx);
-            if (r.WasRejectedBySafeCore && updatedNames.Count == 0)
+            if (!TryBeginTx(out IDisposable? scope, out JournalReadResult read, out string txErr))
             {
-                return r;
+                return OperationResult.Failed(nameof(SafeOperationId.SetUserGpuPreferenceHkcu), txErr);
             }
 
-            if (r.Succeeded)
+            using (scope)
             {
-                updatedNames.Add(entry.DisplayName);
-            }
-            else
-            {
-                failures.Add($"{entry.DisplayName}: {r.Message}");
-            }
-        }
+                if (!read.IsReadable)
+                {
+                    return OperationResult.Rejected(nameof(SafeOperationId.SetUserGpuPreferenceHkcu), FormatUnreadableJournalReason(read));
+                }
 
-        if (updatedNames.Count == 0)
-        {
-            return OperationResult.Failed(
-                nameof(SafeOperationId.SetUserGpuPreferenceHkcu),
-                "Could not update everyday app GPU preferences: " + string.Join("; ", failures));
-        }
+                SafeCoreContext liveCtx = ctx with { JournalWritable = ctx.JournalWritable && read.IsReadable && _journal.CanWrite() };
+                var updatedNames = new List<string>();
+                var failures = new List<string>();
+                var toApply = new List<(GpuPreferenceEntry Entry, string? PriorRaw, string ExpectedRaw, bool AddedOriginal)>();
+                OperationResult? firstSafeCoreRejection = null;
 
-        string summary = $"Assigned {updatedNames.Count} everyday app(s) ({string.Join(", ", updatedNames)}) to Power saving (integrated GPU). Restart those apps for Windows to apply.";
-        if (failures.Count > 0)
-        {
-            summary += $" Skipped {failures.Count}: {string.Join("; ", failures)}";
+                RecoveryJournalData journalData = read.Data;
+
+                foreach (GpuPreferenceEntry entry in candidates)
+                {
+                    SafeCoreDecision decision = _safeCore.Validate(
+                        SafeOperationId.SetUserGpuPreferenceHkcu,
+                        liveCtx,
+                        gpuPrefExePath: entry.ExecutablePath,
+                        gpuPrefMode: GpuPreferenceMode.PowerSavingIntegrated);
+
+                    if (!decision.Approved)
+                    {
+                        firstSafeCoreRejection ??= OperationResult.Rejected(nameof(SafeOperationId.SetUserGpuPreferenceHkcu), decision.Reason);
+                        failures.Add($"{entry.DisplayName}: {decision.Reason}");
+                        continue;
+                    }
+
+                    if (!_gpuPrefs.TryReadRawPreferenceValue(entry.ExecutablePath, out string? priorRaw, out string readErr))
+                    {
+                        failures.Add($"{entry.DisplayName}: Could not read current HKCU GPU preference ({readErr}).");
+                        continue;
+                    }
+
+                    string expected = BuildExpectedGpuPrefRaw(priorRaw, GpuPreferenceMode.PowerSavingIntegrated);
+                    if (string.Equals(priorRaw, expected, StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Already matches target value — skip redundant registry and journal write.
+                        continue;
+                    }
+
+                    bool addedOrig = false;
+                    if (!journalData.OriginalGpuPreferenceRawValues.ContainsKey(entry.ExecutablePath))
+                    {
+                        journalData.OriginalGpuPreferenceRawValues[entry.ExecutablePath] = priorRaw;
+                        addedOrig = true;
+                    }
+                    journalData.PendingGpuPreferenceWrites[entry.ExecutablePath] = expected;
+                    toApply.Add((entry, priorRaw, expected, addedOrig));
+                }
+
+                if (toApply.Count == 0)
+                {
+                    if (failures.Count == 0)
+                    {
+                        return OperationResult.Ok(
+                            nameof(SafeOperationId.SetUserGpuPreferenceHkcu),
+                            "All detected everyday Win32 apps are already set to Power saving (integrated GPU).",
+                            verified: true);
+                    }
+                    if (firstSafeCoreRejection is not null && failures.Count == candidates.Count)
+                    {
+                        return firstSafeCoreRejection;
+                    }
+                    return OperationResult.Failed(
+                        nameof(SafeOperationId.SetUserGpuPreferenceHkcu),
+                        "Could not update everyday app GPU preferences: " + string.Join("; ", failures));
+                }
+
+                CaptureDeviceIdentityIfMissing(journalData);
+                journalData.OperationId = Guid.NewGuid().ToString("N");
+                journalData.PendingGpuPreferences = true;
+                journalData.RetainedOnCleanExit = false;
+                journalData.PendingDescription = $"Batch GPU preference PowerSavingIntegrated for {toApply.Count} app(s).";
+                if (!_journal.TrySave(journalData, out string saveErr))
+                {
+                    return OperationResult.Failed(
+                        nameof(SafeOperationId.SetUserGpuPreferenceHkcu),
+                        $"Could not persist batch recovery journal before GPU preference writes: {saveErr}");
+                }
+
+                foreach (var (entry, priorRaw, expected, addedOrig) in toApply)
+                {
+                    if (!_gpuPrefs.TrySetPreference(entry.ExecutablePath, GpuPreferenceMode.PowerSavingIntegrated, out string setErr))
+                    {
+                        bool liveOk = _gpuPrefs.TryReadRawPreferenceValue(entry.ExecutablePath, out string? afterFail, out _);
+                        if (liveOk && string.Equals(afterFail, priorRaw, StringComparison.Ordinal))
+                        {
+                            journalData.PendingGpuPreferenceWrites.Remove(entry.ExecutablePath);
+                            if (addedOrig && !journalData.LastGpuPreferenceWrites.ContainsKey(entry.ExecutablePath))
+                            {
+                                journalData.OriginalGpuPreferenceRawValues.Remove(entry.ExecutablePath);
+                            }
+                        }
+                        failures.Add($"{entry.DisplayName}: {setErr}");
+                        continue;
+                    }
+
+                    bool verifyReadOk = _gpuPrefs.TryReadRawPreferenceValue(entry.ExecutablePath, out string? readBack, out _);
+                    if (!verifyReadOk || !string.Equals(readBack, expected, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (verifyReadOk && string.Equals(readBack, priorRaw, StringComparison.Ordinal))
+                        {
+                            journalData.PendingGpuPreferenceWrites.Remove(entry.ExecutablePath);
+                            if (addedOrig && !journalData.LastGpuPreferenceWrites.ContainsKey(entry.ExecutablePath))
+                            {
+                                journalData.OriginalGpuPreferenceRawValues.Remove(entry.ExecutablePath);
+                            }
+                        }
+                        failures.Add($"{entry.DisplayName}: GPU preference read-back failed. Original remains recorded.");
+                        continue;
+                    }
+
+                    journalData.LastGpuPreferenceWrites[entry.ExecutablePath] = expected;
+                    journalData.PendingGpuPreferenceWrites.Remove(entry.ExecutablePath);
+                    updatedNames.Add(entry.DisplayName);
+                }
+
+                journalData.PendingGpuPreferences = journalData.PendingGpuPreferenceWrites.Count > 0;
+                journalData.RefreshAggregatePendingFlag();
+                if (!journalData.HasPendingTransaction)
+                {
+                    journalData.PendingDescription = null;
+                }
+
+                if (!_journal.TrySave(journalData, out string commitErr))
+                {
+                    return OperationResult.Failed(
+                        nameof(SafeOperationId.SetUserGpuPreferenceHkcu),
+                        $"Batch GPU preferences written ({updatedNames.Count}), but journal commit failed: {commitErr}");
+                }
+
+                if (updatedNames.Count == 0)
+                {
+                    return OperationResult.Failed(
+                        nameof(SafeOperationId.SetUserGpuPreferenceHkcu),
+                        "Could not update everyday app GPU preferences: " + string.Join("; ", failures));
+                }
+
+                string summary = $"Assigned {updatedNames.Count} everyday app(s) ({string.Join(", ", updatedNames)}) to Power saving (integrated GPU). Restart those apps for Windows to apply.";
+                if (failures.Count > 0)
+                {
+                    summary += $" Skipped {failures.Count}: {string.Join("; ", failures)}";
+                }
+                // Only report verified=true when EVERY selected candidate succeeded without skips or failures (F27 / Probe 29).
+                return OperationResult.Ok(nameof(SafeOperationId.SetUserGpuPreferenceHkcu), summary, verified: failures.Count == 0);
+            }
         }
-        return OperationResult.Ok(nameof(SafeOperationId.SetUserGpuPreferenceHkcu), summary, verified: true);
+    }
+
+    private static string BuildExpectedGpuPrefRaw(string? priorRaw, GpuPreferenceMode mode)
+    {
+        List<string> preserved = string.IsNullOrWhiteSpace(priorRaw)
+            ? new List<string>()
+            : priorRaw
+                .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Where(p => !p.StartsWith("GpuPreference=", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        preserved.Insert(0, $"GpuPreference={(int)mode}");
+        return string.Join(";", preserved) + ";";
     }
 
     private bool TryFinalizeOrSaveAfterClear(RecoveryJournalData data, out string error)
@@ -783,7 +1016,10 @@ public sealed partial class SafeExecutor
     private static bool MatchesPanel(RecoveryJournalData data, DisplayModeInfo? mode) =>
         mode is not null && !string.IsNullOrWhiteSpace(data.OriginalDisplayDeviceName) &&
         string.Equals(mode.DeviceName, data.OriginalDisplayDeviceName, StringComparison.OrdinalIgnoreCase) &&
-        data.OriginalDisplayWidth == mode.Width && data.OriginalDisplayHeight == mode.Height;
+        data.OriginalDisplayWidth == mode.Width &&
+        data.OriginalDisplayHeight == mode.Height &&
+        (string.IsNullOrWhiteSpace(data.OriginalDisplayTargetPath) ||
+         string.Equals(mode.MonitorDevicePath, data.OriginalDisplayTargetPath, StringComparison.OrdinalIgnoreCase));
 
     private bool TryBeginTx(out IDisposable? scope, out JournalReadResult read, out string error)
     {

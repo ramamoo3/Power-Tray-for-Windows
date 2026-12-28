@@ -77,6 +77,8 @@ internal sealed class AppController : IDisposable
     private bool _historyLoaded;
     public IReadOnlyList<string> ChargeEvents => _chargeEvents;
 
+    private long _uiVisibilityGen;
+
     private void RecordChargeEvent()
     {
         if (!_historyLoaded && Config.PersistDiagnosticLogs)
@@ -85,13 +87,10 @@ internal sealed class AppController : IDisposable
             try
             {
                 var recent = new Queue<string>();
-                // Read rotated archive first, then active log so recent [CHARGE] history survives 2 MB rotation.
+                // Read only the bounded tail of rotated + active logs (64 KiB cap) so cold startup never scans 4 MB (F33).
                 foreach (string path in new[] { _logger.LogPath + ".1", _logger.LogPath })
                 {
-                    if (!File.Exists(path)) continue;
-                    using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                    using var reader = new StreamReader(stream);
-                    while (reader.ReadLine() is string line)
+                    foreach (string line in ReadBoundedLogTailLines(path, maxBytes: 64 * 1024))
                     {
                         int i = line.IndexOf("] [CHARGE] ", StringComparison.Ordinal);
                         if (i <= 1 || !DateTimeOffset.TryParse(line[1..i], out var time)) continue;
@@ -106,6 +105,30 @@ internal sealed class AppController : IDisposable
         if (Charging.Event is not string entry) return;
         _logger.Log("CHARGE", entry, Config.PersistDiagnosticLogs);
         _chargeEvents = _chargeEvents.Prepend($"{Snapshot.CapturedAtUtc.LocalDateTime:MMM dd HH:mm:ss}  {entry}").Take(40).ToArray();
+    }
+
+    internal static IReadOnlyList<string> ReadBoundedLogTailLines(string path, int maxBytes = 64 * 1024)
+    {
+        if (!File.Exists(path)) return Array.Empty<string>();
+        var lines = new List<string>();
+        using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        bool soughtMidFile = false;
+        if (stream.Length > maxBytes)
+        {
+            stream.Seek(stream.Length - maxBytes, SeekOrigin.Begin);
+            soughtMidFile = true;
+        }
+        using var reader = new StreamReader(stream);
+        if (soughtMidFile)
+        {
+            // Discard partial first line after mid-file seek.
+            _ = reader.ReadLine();
+        }
+        while (reader.ReadLine() is string line)
+        {
+            lines.Add(line);
+        }
+        return lines;
     }
 
     public TelemetryHistoryBuffer History { get; } = new(capacity: 90);
@@ -229,8 +252,50 @@ internal sealed class AppController : IDisposable
         }
     }
 
-    private void RunSafely(string category, Action lockedWork) =>
-        Task.Run(() => RunSafelyCore(category, lockedWork));
+    private readonly Queue<(string Category, Action Work)> _commandQueue = new();
+    private readonly object _commandQueueLock = new();
+    private bool _commandDrainRunning;
+
+    /// <summary>
+    /// Enqueues ordinary settings/control actions on a strict FIFO command queue so rapid UI
+    /// interactions (e.g. enable -> disable, access + adaptive) never execute out of order (F23).
+    /// Emergency fan Auto release bypasses this queue independently.
+    /// </summary>
+    private void RunSafely(string category, Action lockedWork)
+    {
+        bool startDrainer = false;
+        lock (_commandQueueLock)
+        {
+            _commandQueue.Enqueue((category, lockedWork));
+            if (!_commandDrainRunning)
+            {
+                _commandDrainRunning = true;
+                startDrainer = true;
+            }
+        }
+        if (startDrainer)
+        {
+            Task.Run(DrainCommandQueue);
+        }
+    }
+
+    private void DrainCommandQueue()
+    {
+        while (true)
+        {
+            (string Category, Action Work) item;
+            lock (_commandQueueLock)
+            {
+                if (_commandQueue.Count == 0)
+                {
+                    _commandDrainRunning = false;
+                    return;
+                }
+                item = _commandQueue.Dequeue();
+            }
+            RunSafelyCore(item.Category, item.Work);
+        }
+    }
 
     private void RunSafelyCore(string category, Action lockedWork)
     {
@@ -247,6 +312,30 @@ internal sealed class AppController : IDisposable
             _logger.Log($"{category}_ERROR", $"Unhandled error: {ex.GetType().Name}: {ex.Message}", Config.PersistDiagnosticLogs);
             SetBanner($"{category} action failed: {ex.Message}", isSuccess: false);
             StateUpdated?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// Persists configuration changes and rolls back in-memory permission grants if saving fails,
+    /// while always honoring immediate permission revocations even when disk writes fail (F23).
+    /// </summary>
+    private bool TrySaveConfigOrRollback(Action mutate, Action revertOnFailure, string failurePrefix)
+    {
+        mutate();
+        try
+        {
+            _host.ConfigStore.Save(Config);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            revertOnFailure();
+            _logger.Log("CONFIG_SAVE_ERR", $"{failurePrefix}: {ex.Message}", Config.PersistDiagnosticLogs);
+            SetBanner($"{failurePrefix}: {ex.Message}", isSuccess: false);
+            Capabilities = _host.EvaluateCapabilities(Config, Inventory);
+            Interlocked.Increment(ref _inventoryVersion);
+            StateUpdated?.Invoke();
+            return false;
         }
     }
 
@@ -297,16 +386,15 @@ internal sealed class AppController : IDisposable
         }
         CachedJournalStatus = journalRead.Status;
         CachedJournal = journalRead.Data;
-        Inventory = _host.CollectInventory();
-        FingerprintValid = Config.AccessLevel == AccessLevel.Level1WindowsSafe
-            ? _host.FingerprintCache.VerifyOrInitialize(Inventory.Fingerprint).MatchesOrInitialized
-            : _host.FingerprintCache.VerifyReadOnly(Inventory.Fingerprint).Valid;
-        BlockingConflictNames = Win32ConflictDetector.GetBlockingConflictNames(Inventory.Conflicts);
-        HasActiveConflict = BlockingConflictNames.Count > 0;
-        HasRazerOemCoexistenceWarning = Config.AllowAuditedOemHidControls && Win32ConflictDetector.HasRazerOemControllerRunning(Inventory.Conflicts);
-        _lastConflictCheckUtc = _host.Clock.UtcNow;
 
-        // Reconcile interrupted/safety obligations BEFORE automation or new OEM writes,
+        // Prioritize minimal identity + safety recovery BEFORE heavy full-system inventory enumeration (F33)
+        // so slow optional readers (display/GPU/process scans) can never delay emergency fan recovery.
+        HardwareFingerprint startupFp = _host.SystemInfo.ReadFingerprint();
+        FingerprintValid = Config.AccessLevel == AccessLevel.Level1WindowsSafe
+            ? _host.FingerprintCache.VerifyOrInitialize(startupFp).MatchesOrInitialized
+            : _host.FingerprintCache.VerifyReadOnly(startupFp).Valid;
+
+        // Reconcile interrupted/safety obligations BEFORE automation, full inventory, or new OEM writes,
         // without undoing intentional routine preferences saved on a clean exit.
         if (!journalRead.IsReadable)
         {
@@ -331,9 +419,12 @@ internal sealed class AppController : IDisposable
                 Config.AccessLevel = AccessLevel.Level0Monitoring;
                 Config.AdaptiveEnabled = false;
                 _fanCoordinator.SeedFromJournal(afterRead.Data);
-                SetBanner(afterRead.Data.HasFanSafetyObligation
-                    ? "Fan Auto is unconfirmed. Recovery will retry. Check both fans in Razer Synapse."
-                    : $"Recovery pending ({startupRestore.PendingCount} item(s)). Review Restore details.", isSuccess: false);
+                bool quarantined = _fanCoordinator.GetStatus().IsQuarantinedForeignObligation;
+                SetBanner(quarantined
+                    ? "Fan recovery record belongs to another or unverified device and was quarantined. Verify both fan zones on the original Blade 16."
+                    : afterRead.Data.HasFanSafetyObligation
+                        ? "Fan Auto is unconfirmed. Recovery will retry. Check both fans in Razer Synapse."
+                        : $"Recovery pending ({startupRestore.PendingCount} item(s)). Review Restore details.", isSuccess: false);
             }
             else if (!startupRestore.IsVerifiedNoOp)
             {
@@ -343,6 +434,12 @@ internal sealed class AppController : IDisposable
                     : "Recovered interrupted settings from previous session.", isSuccess: legacyMigrationAdvisory is null);
             }
         }
+
+        Inventory = _host.CollectInventory();
+        BlockingConflictNames = Win32ConflictDetector.GetBlockingConflictNames(Inventory.Conflicts);
+        HasActiveConflict = BlockingConflictNames.Count > 0;
+        HasRazerOemCoexistenceWarning = Config.AllowAuditedOemHidControls && Win32ConflictDetector.HasRazerOemControllerRunning(Inventory.Conflicts);
+        _lastConflictCheckUtc = _host.Clock.UtcNow;
 
         TelemetryPollScope initialScope = startMinimized
             ? TelemetryPollScope.BackgroundMinimal
@@ -557,9 +654,16 @@ internal sealed class AppController : IDisposable
     public void SetUiVisible(bool visible)
     {
         _isUiVisible = visible;
+        long gen = Interlocked.Increment(ref _uiVisibilityGen);
         if (!visible)
         {
-            _host.Gpu.ReleaseLivePollingHandles();
+            // Keep native PDH/NVML release off the UI dispatcher thread and guard against a late
+            // release racing with a quick reopen via visibility generation tagging (F32/F33).
+            Task.Run(() =>
+            {
+                if (_disposed || Volatile.Read(ref _uiVisibilityGen) != gen || _isUiVisible) return;
+                _host.Gpu.ReleaseLivePollingHandles();
+            });
         }
         else if (!_isSuspended)
         {
@@ -730,7 +834,8 @@ internal sealed class AppController : IDisposable
             _lastConflictCheckUtc = _host.Clock.UtcNow;
         }
 
-        TelemetryPollScope scope = _isUiVisible
+        // Locked sessions and minimized windows never trigger live FullUiVisible GPU/EC polling (F32).
+        TelemetryPollScope scope = (_isUiVisible && !_isSessionLocked)
             ? TelemetryPollScope.FullUiVisible
             : TelemetryPollScope.BackgroundMinimal;
 
@@ -854,12 +959,22 @@ internal sealed class AppController : IDisposable
                 _host.ConfigStore.Save(Config);
             }
 
-            if (res.Succeeded && res.WasVerifiedByReadBack)
+            bool onlyUnsupportedDisplayHz = res.Succeeded && !res.WasVerifiedByReadBack &&
+                res.Message.Contains("is not reported as supported by the primary display", StringComparison.OrdinalIgnoreCase);
+
+            if (res.Succeeded && (res.WasVerifiedByReadBack || onlyUnsupportedDisplayHz))
             {
                 _unverifiedProfile = null;
                 _planDrift = false;
-                Decision = Decision with { VerifiedProfile = Decision.TargetProfile, TargetVerified = true,
-                    ShouldApply = false, Headline = $"{Decision.TargetProfile} verified · step {Decision.DrainConstraintStep}/4." };
+                Decision = Decision with
+                {
+                    VerifiedProfile = Decision.TargetProfile,
+                    TargetVerified = res.WasVerifiedByReadBack,
+                    ShouldApply = false,
+                    Headline = res.WasVerifiedByReadBack
+                        ? $"{Decision.TargetProfile} verified · step {Decision.DrainConstraintStep}/4."
+                        : $"{Decision.TargetProfile} power verified · preferred display refresh unsupported.",
+                };
                 _host.Governor.MarkApplied(Decision.TargetProfile, Decision.DrainConstraintStep, Snapshot.CapturedAtUtc, Config.PowerStrategy);
                 Inventory = Inventory with
                 {
@@ -869,7 +984,7 @@ internal sealed class AppController : IDisposable
                 Interlocked.Increment(ref _inventoryVersion);
                 SetBanner(res.Message, isSuccess: true);
                 _logger.Log("ADAPTIVE", $"Applied {Decision.EffectivePolicy.DisplayName} (step={Decision.DrainConstraintStep}, source={Decision.ClassifiedSource}): {res.Message}", Config.PersistDiagnosticLogs);
-                if (Config.NotifyOnChange)
+                if (res.WasVerifiedByReadBack && Config.NotifyOnChange)
                 {
                     NotificationRequested?.Invoke("Power Tray Adaptive", $"{Decision.EffectivePolicy.DisplayName} mode applied.");
                 }
@@ -899,31 +1014,114 @@ internal sealed class AppController : IDisposable
             return;
         }
 
-        Config.AccessLevel = level;
+        AccessLevel prevLevel = Config.AccessLevel;
+        bool prevAdaptive = Config.AdaptiveEnabled;
+        ProfileId? prevPin = Config.ManualPinnedProfile;
+
         if (level == AccessLevel.Level0Monitoring)
         {
+            // Immediately honor permission revocation in memory even if disk save fails (F23).
+            Config.AccessLevel = AccessLevel.Level0Monitoring;
             Config.AdaptiveEnabled = false;
             Config.ManualPinnedProfile = null;
             ReleaseManualIfNeeded("Power Control disabled. Returning to Razer Auto.");
+            try
+            {
+                _host.ConfigStore.Save(Config);
+                SetBanner("Switched to read-only monitoring.", isSuccess: true);
+            }
+            catch (Exception ex)
+            {
+                SetBanner($"Monitoring mode active, but saving settings failed: {ex.Message}", isSuccess: false);
+            }
+            Capabilities = _host.EvaluateCapabilities(Config, Inventory);
+            Interlocked.Increment(ref _inventoryVersion);
+            RefreshTickLocked(evaluateAndApply: false);
+            return;
         }
-        else
+
+        FingerprintValid = _host.FingerprintCache.VerifyOrInitialize(Inventory.Fingerprint).MatchesOrInitialized;
+        IReadOnlyList<ConflictEntry> detected = _host.Conflicts.DetectConflicts();
+        BlockingConflictNames = Win32ConflictDetector.GetBlockingConflictNames(detected);
+        HasActiveConflict = BlockingConflictNames.Count > 0;
+        HasRazerOemCoexistenceWarning = Config.AllowAuditedOemHidControls && Win32ConflictDetector.HasRazerOemControllerRunning(detected);
+        _lastConflictCheckUtc = _host.Clock.UtcNow;
+
+        if (!TrySaveConfigOrRollback(
+            () => Config.AccessLevel = level,
+            () =>
+            {
+                Config.AccessLevel = prevLevel;
+                Config.AdaptiveEnabled = prevAdaptive;
+                Config.ManualPinnedProfile = prevPin;
+            },
+            "Could not save Power Control permission"))
         {
-            FingerprintValid = _host.FingerprintCache.VerifyOrInitialize(Inventory.Fingerprint).MatchesOrInitialized;
-            IReadOnlyList<ConflictEntry> detected = _host.Conflicts.DetectConflicts();
-            BlockingConflictNames = Win32ConflictDetector.GetBlockingConflictNames(detected);
-            HasActiveConflict = BlockingConflictNames.Count > 0;
-            HasRazerOemCoexistenceWarning = Config.AllowAuditedOemHidControls && Win32ConflictDetector.HasRazerOemControllerRunning(detected);
-            _lastConflictCheckUtc = _host.Clock.UtcNow;
+            return;
         }
-        _host.ConfigStore.Save(Config);
+
         Capabilities = _host.EvaluateCapabilities(Config, Inventory);
         Interlocked.Increment(ref _inventoryVersion);
-        SetBanner(
-            level == AccessLevel.Level1WindowsSafe
-                ? "Power Control enabled. Your original Windows plan remains untouched."
-                : "Switched to read-only monitoring.",
-            isSuccess: true);
+        SetBanner("Power Control enabled. Your original Windows plan remains untouched.", isSuccess: true);
         RefreshTickLocked(evaluateAndApply: false);
+    });
+
+    /// <summary>
+    /// Atomic combined command for the tray menu Adaptive toggle so enabling Power Control + Adaptive
+    /// never splits across two separately ordered background tasks (F23).
+    /// </summary>
+    public void SetAdaptiveWithPowerControl(bool enabled) => RunSafely("ADAPTIVE", () =>
+    {
+        if (!enabled)
+        {
+            Config.AdaptiveEnabled = false;
+            try
+            {
+                _host.ConfigStore.Save(Config);
+                SetBanner("Adaptive Mode paused.", isSuccess: true);
+            }
+            catch (Exception ex)
+            {
+                SetBanner($"Adaptive Mode paused, but saving settings failed: {ex.Message}", isSuccess: false);
+            }
+            RefreshTickLocked(evaluateAndApply: false);
+            return;
+        }
+
+        AccessLevel prevLevel = Config.AccessLevel;
+        bool prevAdaptive = Config.AdaptiveEnabled;
+        ProfileId? prevPin = Config.ManualPinnedProfile;
+
+        FingerprintValid = _host.FingerprintCache.VerifyOrInitialize(Inventory.Fingerprint).MatchesOrInitialized;
+        IReadOnlyList<ConflictEntry> detected = _host.Conflicts.DetectConflicts();
+        BlockingConflictNames = Win32ConflictDetector.GetBlockingConflictNames(detected);
+        HasActiveConflict = BlockingConflictNames.Count > 0;
+        HasRazerOemCoexistenceWarning = Config.AllowAuditedOemHidControls && Win32ConflictDetector.HasRazerOemControllerRunning(detected);
+        _lastConflictCheckUtc = _host.Clock.UtcNow;
+
+        if (!TrySaveConfigOrRollback(
+            () =>
+            {
+                Config.AccessLevel = AccessLevel.Level1WindowsSafe;
+                Config.AdaptiveEnabled = true;
+                Config.ManualPinnedProfile = null;
+            },
+            () =>
+            {
+                Config.AccessLevel = prevLevel;
+                Config.AdaptiveEnabled = prevAdaptive;
+                Config.ManualPinnedProfile = prevPin;
+            },
+            "Could not save Adaptive Mode settings"))
+        {
+            return;
+        }
+
+        _host.Governor.Reset();
+        Capabilities = _host.EvaluateCapabilities(Config, Inventory);
+        Interlocked.Increment(ref _inventoryVersion);
+        SetBanner("Power Control & Adaptive Mode enabled.", isSuccess: true);
+        RefreshTickLocked(evaluateAndApply: true);
     });
 
     public void SelectProfile(ProfileId profileId) => RunSafely("PROFILE", () =>
@@ -992,52 +1190,123 @@ internal sealed class AppController : IDisposable
 
     public void SetAdaptiveEnabled(bool enabled) => RunSafely("ADAPTIVE", () =>
     {
-        Config.AdaptiveEnabled = enabled;
-        if (enabled)
+        if (!enabled)
         {
-            Config.ManualPinnedProfile = null;
-            _host.Governor.Reset();
+            Config.AdaptiveEnabled = false;
+            try
+            {
+                _host.ConfigStore.Save(Config);
+                SetBanner("Adaptive Mode paused.", isSuccess: true);
+            }
+            catch (Exception ex)
+            {
+                SetBanner($"Adaptive Mode paused, but saving settings failed: {ex.Message}", isSuccess: false);
+            }
+            RefreshTickLocked(evaluateAndApply: false);
+            return;
         }
-        _host.ConfigStore.Save(Config);
-        SetBanner(enabled ? "Adaptive Mode enabled." : "Adaptive Mode paused.", isSuccess: true);
-        RefreshTickLocked(evaluateAndApply: enabled);
+
+        bool prevAdaptive = Config.AdaptiveEnabled;
+        ProfileId? prevPin = Config.ManualPinnedProfile;
+        if (!TrySaveConfigOrRollback(
+            () =>
+            {
+                Config.AdaptiveEnabled = true;
+                Config.ManualPinnedProfile = null;
+            },
+            () =>
+            {
+                Config.AdaptiveEnabled = prevAdaptive;
+                Config.ManualPinnedProfile = prevPin;
+            },
+            "Could not save Adaptive Mode"))
+        {
+            return;
+        }
+
+        _host.Governor.Reset();
+        SetBanner("Adaptive Mode enabled.", isSuccess: true);
+        RefreshTickLocked(evaluateAndApply: true);
     });
 
     public void SetDeclaredAdapter(UserDeclaredAdapter adapter) => RunSafely("ADAPTER", () =>
     {
-        Config.DeclaredExternalAdapter = adapter;
-        _host.ConfigStore.Save(Config);
+        UserDeclaredAdapter prev = Config.DeclaredExternalAdapter;
+        if (!TrySaveConfigOrRollback(
+            () => Config.DeclaredExternalAdapter = adapter,
+            () => Config.DeclaredExternalAdapter = prev,
+            "Could not save adapter setting"))
+        {
+            return;
+        }
         _host.Governor.Reset();
         RefreshTickLocked(evaluateAndApply: true);
     });
 
     public void SetPowerStrategy(PowerControlStrategy strategy) => RunSafely("STRATEGY", () =>
     {
-        Config.PowerStrategy = strategy;
-        _host.ConfigStore.Save(Config);
+        PowerControlStrategy prev = Config.PowerStrategy;
+        if (!TrySaveConfigOrRollback(
+            () => Config.PowerStrategy = strategy,
+            () => Config.PowerStrategy = prev,
+            "Could not save power strategy"))
+        {
+            return;
+        }
         SetBanner($"Power strategy updated to {strategy}.", isSuccess: true);
         RefreshTickLocked(evaluateAndApply: Config.AccessLevel == AccessLevel.Level1WindowsSafe);
     });
 
     public void SetAutoRefreshRate(bool enabled) => RunSafely("SETTINGS", () =>
     {
-        Config.AutoSwitchRefreshRate = enabled;
-        if (enabled && !Config.PreferredHighRefreshHz.HasValue)
+        bool prevAuto = Config.AutoSwitchRefreshRate;
+        int? prevHigh = Config.PreferredHighRefreshHz;
+        int? nextHigh = prevHigh;
+        if (enabled && !nextHigh.HasValue)
         {
             int? curHz = _host.Display.GetPrimaryCurrentMode()?.RefreshHz;
             if (curHz is > 60)
             {
-                Config.PreferredHighRefreshHz = curHz;
+                nextHigh = curHz;
             }
         }
-        _host.ConfigStore.Save(Config);
+        if (!enabled)
+        {
+            Config.AutoSwitchRefreshRate = false;
+            try { _host.ConfigStore.Save(Config); } catch (Exception ex) { SetBanner($"Auto refresh disabled, but saving failed: {ex.Message}", isSuccess: false); }
+            StateUpdated?.Invoke();
+            return;
+        }
+        if (!TrySaveConfigOrRollback(
+            () => { Config.AutoSwitchRefreshRate = true; Config.PreferredHighRefreshHz = nextHigh; },
+            () => { Config.AutoSwitchRefreshRate = prevAuto; Config.PreferredHighRefreshHz = prevHigh; },
+            "Could not save Auto-Hz setting"))
+        {
+            return;
+        }
+        _unverifiedProfile = null;
         StateUpdated?.Invoke();
     });
 
     public void SetAllowRegistryGpuPrefs(bool enabled) => RunSafely("SETTINGS", () =>
     {
-        Config.AllowRegistryGpuPreferences = enabled;
-        _host.ConfigStore.Save(Config);
+        if (!enabled)
+        {
+            Config.AllowRegistryGpuPreferences = false;
+            try { _host.ConfigStore.Save(Config); } catch (Exception ex) { SetBanner($"GPU preference writes disabled, but saving failed: {ex.Message}", isSuccess: false); }
+            Capabilities = _host.EvaluateCapabilities(Config, Inventory);
+            Interlocked.Increment(ref _inventoryVersion);
+            StateUpdated?.Invoke();
+            return;
+        }
+        bool prev = Config.AllowRegistryGpuPreferences;
+        if (!TrySaveConfigOrRollback(
+            () => Config.AllowRegistryGpuPreferences = true,
+            () => Config.AllowRegistryGpuPreferences = prev,
+            "Could not save GPU preference permission"))
+        {
+            return;
+        }
         Capabilities = _host.EvaluateCapabilities(Config, Inventory);
         Interlocked.Increment(ref _inventoryVersion);
         StateUpdated?.Invoke();
@@ -1214,9 +1483,17 @@ internal sealed class AppController : IDisposable
             return;
         }
 
-        if (_fanCoordinator.IsSupervisionActive || CachedJournal.HasFanSafetyObligation || CachedJournal.HasAnyPendingResource)
+        JournalReadResult entryJournal = _host.Journal.ReadDetailed();
+        UpdateCachedJournal(entryJournal);
+        if (_fanCoordinator.IsSupervisionActive ||
+            !entryJournal.IsReadable ||
+            entryJournal.Data.HasFanSafetyObligation ||
+            entryJournal.Data.HasAnyPendingResource ||
+            entryJournal.Data.HasLegacyAmbiguousPending)
         {
-            string msg = "Update blocked: return fans to OEM Auto and resolve any pending restore changes before updating.";
+            string msg = !entryJournal.IsReadable
+                ? $"Update blocked: recovery journal is unreadable ({entryJournal.Status}). Resolve recovery before updating."
+                : "Update blocked: return fans to OEM Auto and resolve any pending restore changes before updating.";
             lock (_cacheLock)
             {
                 _updateStatusMessage = msg;
@@ -1262,10 +1539,19 @@ internal sealed class AppController : IDisposable
                     return;
                 }
 
-                // Re-check hardware safety state right before launching the updater script.
-                if (_fanCoordinator.IsSupervisionActive || CachedJournal.HasFanSafetyObligation || CachedJournal.HasAnyPendingResource)
+                // Re-read the durable recovery journal live right before launching the updater helper (F39).
+                JournalReadResult preLaunchJournal = _host.Journal.ReadDetailed();
+                UpdateCachedJournal(preLaunchJournal);
+                if (_fanCoordinator.IsSupervisionActive ||
+                    !preLaunchJournal.IsReadable ||
+                    preLaunchJournal.Data.HasFanSafetyObligation ||
+                    preLaunchJournal.Data.HasAnyPendingResource ||
+                    preLaunchJournal.Data.HasLegacyAmbiguousPending)
                 {
-                    string blockedMsg = "Update paused before restart: return fans to OEM Auto and resolve pending changes first.";
+                    TryDeleteStagedUpdateDirectory(stage.ScriptPath);
+                    string blockedMsg = !preLaunchJournal.IsReadable
+                        ? $"Update paused before restart: recovery journal is unreadable ({preLaunchJournal.Status})."
+                        : "Update paused before restart: return fans to OEM Auto and resolve pending changes first.";
                     lock (_cacheLock)
                     {
                         _isApplyingUpdate = false;
@@ -1293,6 +1579,7 @@ internal sealed class AppController : IDisposable
                 using var proc = System.Diagnostics.Process.Start(psi);
                 if (proc is null)
                 {
+                    TryDeleteStagedUpdateDirectory(stage.ScriptPath);
                     lock (_cacheLock)
                     {
                         _isApplyingUpdate = false;
@@ -1306,6 +1593,28 @@ internal sealed class AppController : IDisposable
                     _updateStatusMessage = $"Verified v{latest.LatestVersion}. Restarting to apply update…";
                 }
                 _logger.Log("UPDATE", $"Launched verified updater script for v{latest.LatestVersion}.", Config.PersistDiagnosticLogs);
+                if (!_disposed) StateUpdated?.Invoke();
+
+                // Monitor early helper exit so the UI is never stranded in "Applying update…" if the helper
+                // aborts (e.g., manifest rejection, exit-timeout code 2, or security policy block) (F39).
+                bool exitedEarly = proc.WaitForExit(14000);
+                if (!_disposed && Volatile.Read(ref _shutdownInFlight) == 0)
+                {
+                    string failMsg = exitedEarly
+                        ? $"Updater helper exited early (code {proc.ExitCode}) before restarting Power Tray. Check logs or download from GitHub Releases."
+                        : "Updater helper did not trigger a restart within 14 s. You may retry or download from GitHub Releases.";
+                    if (exitedEarly)
+                    {
+                        TryDeleteStagedUpdateDirectory(stage.ScriptPath);
+                    }
+                    lock (_cacheLock)
+                    {
+                        _isApplyingUpdate = false;
+                        _updateStatusMessage = failMsg;
+                    }
+                    SetBanner(failMsg, isSuccess: false);
+                    _logger.Log("UPDATE_ERROR", failMsg, Config.PersistDiagnosticLogs);
+                }
             }
             catch (OperationCanceledException)
             {
@@ -1331,6 +1640,25 @@ internal sealed class AppController : IDisposable
                 if (!_disposed) StateUpdated?.Invoke();
             }
         });
+    }
+
+    private static void TryDeleteStagedUpdateDirectory(string? scriptPath)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(scriptPath)) return;
+            string? dir = Path.GetDirectoryName(scriptPath);
+            if (!string.IsNullOrWhiteSpace(dir) &&
+                Directory.Exists(dir) &&
+                Path.GetFileName(dir).StartsWith("PowerTray-Update-", StringComparison.OrdinalIgnoreCase))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+        catch
+        {
+            // Best-effort temp cleanup.
+        }
     }
 
     public void OpenReleasesPage() => OpenReleaseUrl(ReleaseUpdateService.ReleasesPageUrl);
@@ -1434,9 +1762,16 @@ internal sealed class AppController : IDisposable
     public void ApproveCurrentFingerprint() => RunSafely("FINGERPRINT", () =>
     {
         HardwareFingerprint fp = _host.SystemInfo.ReadFingerprint();
-        _host.FingerprintCache.ApproveCurrent(fp);
-        FingerprintValid = true;
-        SetBanner("Updated hardware/BIOS fingerprint approved.", isSuccess: true);
+        if (_host.FingerprintCache.TryApproveCurrent(fp, out string err))
+        {
+            FingerprintValid = true;
+            SetBanner("Updated hardware/BIOS fingerprint approved and saved.", isSuccess: true);
+        }
+        else
+        {
+            FingerprintValid = false;
+            SetBanner($"Could not save approved hardware/BIOS fingerprint: {err}", isSuccess: false);
+        }
         StateUpdated?.Invoke();
     });
 
@@ -1540,7 +1875,17 @@ internal sealed class AppController : IDisposable
         Config.AccessLevel = AccessLevel.Level0Monitoring;
         Config.AdaptiveEnabled = false;
         Config.ManualPinnedProfile = null;
-        _host.ConfigStore.Save(Config);
+        string? configSaveWarning = null;
+        try
+        {
+            _host.ConfigStore.Save(Config);
+        }
+        catch (Exception ex)
+        {
+            // Never let a read-only or unsupported config schema suppress safety recovery (F22).
+            configSaveWarning = ex.Message;
+            _logger.Log("RESTORE_CFG_WARN", $"Config save skipped during restore: {ex.Message}", Config.PersistDiagnosticLogs);
+        }
 
         RestoreSummary summary = _host.Executor.RestoreAllDetailed();
         LastRestoreSummary = summary;
@@ -1555,15 +1900,20 @@ internal sealed class AppController : IDisposable
 
         if (summary.IsComplete)
         {
-            _host.CrashGuard.Reset();
+            // Keep ActiveSession=true while the tray stays running so a subsequent crash is still detected (F24).
+            _host.CrashGuard.ClearUncleanExitStreakKeepingActiveSession();
             var legacyNotes = summary.Resources
-                .Where(r => r.Message.Contains("Cleared legacy ", StringComparison.Ordinal))
+                .Where(r => r.Outcome == RestoreResourceOutcome.RetiredUnsupported)
                 .Select(r => r.Message)
                 .ToList();
-            SetBanner(legacyNotes.Count > 0
+            string baseMsg = legacyNotes.Count > 0
                 ? $"Original settings restored. {string.Join(" ", legacyNotes)}"
-                : "Original settings restored and verified. Power Tray is now in monitoring mode.",
-                isSuccess: legacyNotes.Count == 0);
+                : "Original settings restored and verified. Power Tray is now in monitoring mode.";
+            if (configSaveWarning is not null)
+            {
+                baseMsg += $" (Note: config file was preserved unchanged: {configSaveWarning})";
+            }
+            SetBanner(baseMsg, isSuccess: legacyNotes.Count == 0 && configSaveWarning is null);
         }
         else
         {
@@ -1658,7 +2008,11 @@ internal sealed class AppController : IDisposable
                 ReportFanResult(release);
                 fanFailed = !release.Succeeded || !release.WasVerifiedByReadBack || CachedJournal.HasFanSafetyObligation;
                 if (fanFailed && !forceExitWithRecoveryPending)
+                {
+                    // Release only the temporary shutdown-only gate; RecoveryPending remains active to block manual writes (F25).
+                    _fanCoordinator.ResumeAfterCancelledShutdown();
                     return new ShutdownAttemptResult(false, true, $"Razer Auto is unconfirmed. {release.Message}");
+                }
             }
             bool routineRestoreFailed = false;
             bool workLockAcquired = Monitor.TryEnter(_workLock, TimeSpan.FromMilliseconds(Math.Clamp(workLockTimeoutMs, 250, 5000)));
@@ -1667,7 +2021,11 @@ internal sealed class AppController : IDisposable
                 if (!workLockAcquired)
                 {
                     if (!forceExitWithRecoveryPending)
+                    {
+                        // Refused exit due to busy work lock must release temporary shutdown quiesce so tray stays operable (F25).
+                        _fanCoordinator.ResumeAfterCancelledShutdown();
                         return new ShutdownAttemptResult(false, false, "Background settings work is still running.");
+                    }
                 }
 
                 if (Volatile.Read(ref _shutdownCancelled) != 0 && !forceExitWithRecoveryPending)
@@ -1683,7 +2041,10 @@ internal sealed class AppController : IDisposable
                     routineRestoreFailed = !summary.IsComplete;
                     if (!summary.IsComplete && !forceExitWithRecoveryPending && summary.HasSafetyFailure)
                     {
-                        _logger.Log("SHUTDOWN", $"Exit continuing with unresolved recovery (pending={summary.PendingCount}).", Config.PersistDiagnosticLogs);
+                        _logger.Log("SHUTDOWN", $"Blocking exit due to safety-critical unresolved recovery (pending={summary.PendingCount}).", Config.PersistDiagnosticLogs);
+                        _fanCoordinator.ResumeAfterCancelledShutdown();
+                        return new ShutdownAttemptResult(false, true,
+                            $"Safety-critical recovery did not complete ({summary.PendingCount} item(s) pending). {summary.RetryInstruction}");
                     }
                 }
                 else if (workLockAcquired && !fanFailed)

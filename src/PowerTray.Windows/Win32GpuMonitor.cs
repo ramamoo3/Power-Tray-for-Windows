@@ -296,9 +296,9 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
     }
 
     public IReadOnlyList<GpuAdapterInfo> ReadAdaptersWakeSafe() =>
-        ReadAdaptersWakeSafe(includeLiveActivityWhenAwake: true, primeDelayMs: 0);
+        ReadAdaptersWakeSafe(includeLiveActivityWhenAwake: true, primeDelayMs: 0, allowNvml: true);
 
-    public IReadOnlyList<GpuAdapterInfo> ReadAdaptersWakeSafe(bool includeLiveActivityWhenAwake, int primeDelayMs = 0)
+    public IReadOnlyList<GpuAdapterInfo> ReadAdaptersWakeSafe(bool includeLiveActivityWhenAwake, int primeDelayMs = 0, bool allowNvml = true)
     {
         List<CachedGpuNode> nodes;
         Dictionary<string, List<string>> attachedByAdapterName;
@@ -320,7 +320,7 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
         }
 
         // Fast steady-state path: query wake-safe CM_POWER_DATA per cached DevInst (~0.05ms).
-        var adapters = BuildAdapterList(nodes, attachedByAdapterName, includeLiveActivityWhenAwake, primeDelayMs, out bool anyInvalidDevNode);
+        var adapters = BuildAdapterList(nodes, attachedByAdapterName, includeLiveActivityWhenAwake, primeDelayMs, allowNvml, out bool anyInvalidDevNode);
         if (anyInvalidDevNode)
         {
             InvalidateCache(closePdh: true);
@@ -332,7 +332,7 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
                 nodes = _cachedNodes;
                 attachedByAdapterName = _cachedAttachedDisplays;
             }
-            adapters = BuildAdapterList(nodes, attachedByAdapterName, includeLiveActivityWhenAwake, primeDelayMs, out _);
+            adapters = BuildAdapterList(nodes, attachedByAdapterName, includeLiveActivityWhenAwake, primeDelayMs, allowNvml, out _);
         }
 
         return adapters;
@@ -343,13 +343,15 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
         Dictionary<string, List<string>> attachedByAdapterName,
         bool includeLiveActivityWhenAwake,
         int primeDelayMs,
+        bool allowNvml,
         out bool anyInvalidDevNode)
     {
         anyInvalidDevNode = false;
         var adapters = new List<GpuAdapterInfo>(nodes.Count);
         bool anyDiscreteAwake = false;
         bool uniqueDiscrete = nodes.Count(n => n.IsDiscrete) == 1;
-        bool pollNvml = uniqueDiscrete && nodes.Count(IsNvidiaAdapter) == 1;
+        // Strict NVML gate (F16): hidden background polls pass allowNvml=false so NVML runs ONLY when UI is visibly open.
+        bool pollNvml = allowNvml && uniqueDiscrete && nodes.Count(IsNvidiaAdapter) == 1;
 
         foreach (CachedGpuNode node in nodes)
         {
@@ -371,6 +373,7 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
             double? vramUsedMb = null;
             double? vramTotalMb = null;
             IReadOnlyList<string>? activeProcs = null;
+            IReadOnlyList<GpuProcessVramRecord>? activeRecords = null;
             double? powerW = null;
             double? powerLimitW = null;
             double? powerPct = null;
@@ -385,7 +388,7 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
                     anyDiscreteAwake = true;
                     if (includeLiveActivityWhenAwake && uniqueDiscrete)
                     {
-                        (utilPct, vramUsedMb, vramTotalMb, activeProcs) = ReadDiscreteActivityWhileAwake(node.InstanceId, node.Name, primeDelayMs);
+                        (utilPct, vramUsedMb, vramTotalMb, activeProcs, activeRecords) = ReadDiscreteActivityWhileAwake(node.InstanceId, node.Name, primeDelayMs);
                         pState = GpuActivityClassifier.RefineAwakeState(pState, utilPct, vramUsedMb);
                         if (pollNvml && IsNvidiaAdapter(node))
                         {
@@ -412,7 +415,8 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
                 PowerWatts: powerW,
                 PowerLimitWatts: powerLimitW,
                 PowerPercent: powerPct,
-                TemperatureC: nvmlTempC));
+                TemperatureC: nvmlTempC,
+                ActiveVramRecords: activeRecords));
         }
 
         // CRITICAL WAKE-SAFETY: If discrete GPU is sleeping (D3) or activity polling is off,
@@ -429,12 +433,12 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
         return adapters;
     }
 
-    private (double? UtilPct, double? VramUsedMb, double? VramTotalMb, IReadOnlyList<string>? ActiveProcs)
+    private (double? UtilPct, double? VramUsedMb, double? VramTotalMb, IReadOnlyList<string>? ActiveProcs, IReadOnlyList<GpuProcessVramRecord>? ActiveRecords)
         ReadDiscreteActivityWhileAwake(string instanceId, string discreteName, int primeDelayMs)
     {
         lock (_pdhLock)
         {
-            if (_disposed) return (null, null, null, null);
+            if (_disposed) return (null, null, null, null, null);
 
             if (!_luidByInstanceId.TryGetValue(instanceId, out var luidEntry))
             {
@@ -446,7 +450,7 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
             double? totalVramMb = luidEntry.TotalVramMb;
             if (string.IsNullOrEmpty(luidTag))
             {
-                return (null, null, totalVramMb, null);
+                return (null, null, totalVramMb, null, null);
             }
 
             try
@@ -455,7 +459,7 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
                 {
                     if (PdhOpenQueryW(null, IntPtr.Zero, out IntPtr q) != 0 || q == IntPtr.Zero)
                     {
-                        return (null, null, totalVramMb, null);
+                        return (null, null, totalVramMb, null, null);
                     }
 
                     handles = new PdhAdapterQuery { Query = q };
@@ -471,8 +475,8 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
                     if (primeDelayMs <= 0)
                     {
                         double? initialVram = ReadSingleCounterMb(handles.VramCounter);
-                        var initialProcs = ReadVramHolderProcesses(handles.ProcMemCounter);
-                        return (null, initialVram, totalVramMb, initialProcs);
+                        var (initialLabels, initialRecords) = ReadVramHolderProcesses(handles.ProcMemCounter, instanceId);
+                        return (null, initialVram, totalVramMb, initialLabels, initialRecords);
                     }
 
                     Thread.Sleep(Math.Clamp(primeDelayMs, 50, 1000));
@@ -480,18 +484,18 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
 
                 if (!handles.Primed || PdhCollectQueryData(handles.Query) != 0)
                 {
-                    return (null, null, totalVramMb, null);
+                    return (null, null, totalVramMb, null, null);
                 }
 
                 double? vramMb = ReadSingleCounterMb(handles.VramCounter);
                 double? utilPct = ReadEngineMaxUtilizationPercent(handles.EngineCounter);
-                var holders = ReadVramHolderProcesses(handles.ProcMemCounter);
-                return (utilPct, vramMb, totalVramMb, holders);
+                var (holders, records) = ReadVramHolderProcesses(handles.ProcMemCounter, instanceId);
+                return (utilPct, vramMb, totalVramMb, holders, records);
             }
             catch
             {
                 ClosePdhQueryLocked(luidTag);
-                return (null, null, totalVramMb, null);
+                return (null, null, totalVramMb, null, null);
             }
         }
     }
@@ -506,107 +510,34 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
                 return (null, null);
             }
 
+            EnumeratedD3dkmtAdapter[] adapters;
             int infoSize = Marshal.SizeOf<D3dkmtAdapterInfo>();
             e.pAdapters = Marshal.AllocHGlobal((int)(infoSize * e.NumAdapters));
             try
             {
-                if (D3DKMTEnumAdapters2(ref e) != 0)
+                if (D3DKMTEnumAdapters2(ref e) != 0 || e.NumAdapters == 0 || e.NumAdapters > 256)
                 {
                     return (null, null);
                 }
 
-                string? vendorFallbackLuid = null;
-                double? vendorFallbackVramMb = null;
-                string? fallbackLuid = null;
-                double? fallbackVramMb = null;
-
+                adapters = new EnumeratedD3dkmtAdapter[e.NumAdapters];
                 for (int i = 0; i < e.NumAdapters; i++)
                 {
-                    var adapter = Marshal.PtrToStructure<D3dkmtAdapterInfo>(IntPtr.Add(e.pAdapters, i * infoSize));
-                    string? adapterStr = null;
-                    ulong dedBytes = 0;
-
-                    int regSz = Marshal.SizeOf<D3dkmtAdapterRegistryInfo>();
-                    int segSz = Marshal.SizeOf<D3dkmtSegmentSizeInfo>();
-                    IntPtr regBuf = Marshal.AllocHGlobal(regSz);
-                    IntPtr segBuf = Marshal.AllocHGlobal(segSz);
-                    Marshal.Copy(new byte[regSz], 0, regBuf, regSz);
-                    Marshal.Copy(new byte[segSz], 0, segBuf, segSz);
-                    try
-                    {
-                        var qReg = new D3dkmtQueryAdapterInfo
-                        {
-                            hAdapter = adapter.hAdapter,
-                            Type = KmtQaiAdapterRegistryInfo,
-                            pPrivateDriverData = regBuf,
-                            PrivateDriverDataSize = (uint)regSz,
-                        };
-                        if (D3DKMTQueryAdapterInfo(ref qReg) == 0)
-                        {
-                            adapterStr = Marshal.PtrToStructure<D3dkmtAdapterRegistryInfo>(regBuf).AdapterString;
-                        }
-
-                        var qSeg = new D3dkmtQueryAdapterInfo
-                        {
-                            hAdapter = adapter.hAdapter,
-                            Type = KmtQaiGetSegmentSize,
-                            pPrivateDriverData = segBuf,
-                            PrivateDriverDataSize = (uint)segSz,
-                        };
-                        if (D3DKMTQueryAdapterInfo(ref qSeg) == 0)
-                        {
-                            dedBytes = Marshal.PtrToStructure<D3dkmtSegmentSizeInfo>(segBuf).DedicatedVideoMemorySize;
-                        }
-                    }
-                    finally
-                    {
-                        Marshal.FreeHGlobal(regBuf);
-                        Marshal.FreeHGlobal(segBuf);
-                        var close = new D3dkmtCloseAdapter { hAdapter = adapter.hAdapter };
-                        D3DKMTCloseAdapter(ref close);
-                    }
-
-                    string luidTag = $"luid_0x{adapter.AdapterLuid.HighPart:x8}_0x{adapter.AdapterLuid.LowPart:x8}";
-                    double vramMb = Math.Round(dedBytes / (1024.0 * 1024.0), 0);
-
-                    // Prefer exact/specific adapter name match first so multi-dGPU hosts bind each adapter to its own LUID (F09).
-                    if (!string.IsNullOrWhiteSpace(adapterStr) &&
-                        (adapterStr.Contains(discreteName, StringComparison.OrdinalIgnoreCase) ||
-                         discreteName.Contains(adapterStr, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        return (luidTag, vramMb > 0 ? vramMb : null);
-                    }
-
-                    if (!string.IsNullOrWhiteSpace(adapterStr) &&
-                        vendorFallbackLuid is null &&
-                        (adapterStr.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) ||
-                         adapterStr.Contains("RTX", StringComparison.OrdinalIgnoreCase) ||
-                         adapterStr.Contains("GeForce", StringComparison.OrdinalIgnoreCase) ||
-                         adapterStr.Contains("Radeon RX", StringComparison.OrdinalIgnoreCase)))
-                    {
-                        vendorFallbackLuid = luidTag;
-                        vendorFallbackVramMb = vramMb > 0 ? vramMb : null;
-                    }
-
-                    // Secondary fallback: dedicated VRAM >= 1024 MB identifies discrete GPU.
-                    if (vramMb >= 1024.0 && fallbackLuid is null)
-                    {
-                        fallbackLuid = luidTag;
-                        fallbackVramMb = vramMb;
-                    }
+                    var info = Marshal.PtrToStructure<D3dkmtAdapterInfo>(IntPtr.Add(e.pAdapters, i * infoSize));
+                    adapters[i] = new EnumeratedD3dkmtAdapter(info.hAdapter, info.AdapterLuid.HighPart, info.AdapterLuid.LowPart);
                 }
-
-                if (vendorFallbackLuid is not null)
-                {
-                    return (vendorFallbackLuid, vendorFallbackVramMb);
-                }
-
-                return (fallbackLuid, fallbackVramMb);
             }
             finally
             {
                 Marshal.FreeHGlobal(e.pAdapters);
             }
+
+            // Close every enumerated D3DKMT adapter handle in one outer finally even on early match or failure (F28).
+            return D3dkmtAdapterSelection.DiscoverDiscreteAdapterLuid(
+                adapters,
+                discreteName,
+                QuerySingleD3dkmtAdapterInfo,
+                CloseSingleD3dkmtAdapter);
         }
         catch
         {
@@ -614,11 +545,68 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
         }
     }
 
+    private static (string? AdapterString, ulong DedicatedBytes) QuerySingleD3dkmtAdapterInfo(uint hAdapter)
+    {
+        string? adapterStr = null;
+        ulong dedBytes = 0;
+
+        int regSz = Marshal.SizeOf<D3dkmtAdapterRegistryInfo>();
+        int segSz = Marshal.SizeOf<D3dkmtSegmentSizeInfo>();
+        IntPtr regBuf = IntPtr.Zero;
+        IntPtr segBuf = IntPtr.Zero;
+        try
+        {
+            regBuf = Marshal.AllocHGlobal(regSz);
+            segBuf = Marshal.AllocHGlobal(segSz);
+            Marshal.Copy(new byte[regSz], 0, regBuf, regSz);
+            Marshal.Copy(new byte[segSz], 0, segBuf, segSz);
+
+            var qReg = new D3dkmtQueryAdapterInfo
+            {
+                hAdapter = hAdapter,
+                Type = KmtQaiAdapterRegistryInfo,
+                pPrivateDriverData = regBuf,
+                PrivateDriverDataSize = (uint)regSz,
+            };
+            if (D3DKMTQueryAdapterInfo(ref qReg) == 0)
+            {
+                adapterStr = Marshal.PtrToStructure<D3dkmtAdapterRegistryInfo>(regBuf).AdapterString;
+            }
+
+            var qSeg = new D3dkmtQueryAdapterInfo
+            {
+                hAdapter = hAdapter,
+                Type = KmtQaiGetSegmentSize,
+                pPrivateDriverData = segBuf,
+                PrivateDriverDataSize = (uint)segSz,
+            };
+            if (D3DKMTQueryAdapterInfo(ref qSeg) == 0)
+            {
+                dedBytes = Marshal.PtrToStructure<D3dkmtSegmentSizeInfo>(segBuf).DedicatedVideoMemorySize;
+            }
+        }
+        finally
+        {
+            if (regBuf != IntPtr.Zero) Marshal.FreeHGlobal(regBuf);
+            if (segBuf != IntPtr.Zero) Marshal.FreeHGlobal(segBuf);
+        }
+
+        return (adapterStr, dedBytes);
+    }
+
+    private static void CloseSingleD3dkmtAdapter(uint hAdapter)
+    {
+        var close = new D3dkmtCloseAdapter { hAdapter = hAdapter };
+        D3DKMTCloseAdapter(ref close);
+    }
+
+    private static bool IsValidPdhStatus(uint cStatus) => cStatus is 0 or 1; // PDH_CSTATUS_VALID_DATA or PDH_CSTATUS_NEW_DATA (F30)
+
     private static double? ReadSingleCounterMb(IntPtr counter)
     {
         if (counter == IntPtr.Zero) return null;
         if (PdhGetFormattedCounterValue(counter, PdhFmtDouble, out _, out PdhFmtCounterValue val) != 0 ||
-            val.CStatus != 0 ||
+            !IsValidPdhStatus(val.CStatus) ||
             !double.IsFinite(val.DoubleValue) ||
             val.DoubleValue < 0)
         {
@@ -630,28 +618,59 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
     private static double? ReadEngineMaxUtilizationPercent(IntPtr counter)
     {
         if (counter == IntPtr.Zero) return null;
-        var items = ReadCounterArray(counter);
+        var items = ReadCounterArray(counter, out bool succeeded);
+        if (!succeeded) return null;
         if (items.Count == 0) return 0.0;
 
-        // Match Windows Task Manager: sum utilization per engine type (3D, Copy, Compute, VideoDecode, etc.)
-        // across all processes, then take the highest engine type clamped to 0..100%.
+        // Sum utilization per physical engine ordinal (e.g. phys_0_eng_0_engtype_3D) across processes,
+        // then take the busiest single engine so two distinct Copy/Video engines at 60% do not sum to 100% (F30).
         var byEngine = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, val) in items)
         {
             if (val <= 0.0 || !double.IsFinite(val)) continue;
-            string engType = ExtractEngineType(name);
-            byEngine[engType] = byEngine.GetValueOrDefault(engType) + val;
+            string engKey = ExtractEngineKey(name);
+            byEngine[engKey] = byEngine.GetValueOrDefault(engKey) + val;
         }
 
         double maxPct = byEngine.Count > 0 ? byEngine.Values.Max() : 0.0;
         return Math.Round(Math.Clamp(maxPct, 0.0, 100.0), 1);
     }
 
-    private static IReadOnlyList<string>? ReadVramHolderProcesses(IntPtr counter)
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, uint dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetProcessTimes(IntPtr hProcess, out long lpCreationTime, out long lpExitTime, out long lpKernelTime, out long lpUserTime);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    private static long? TryReadProcessCreationTime(uint pid)
     {
-        if (counter == IntPtr.Zero) return null;
-        var items = ReadCounterArray(counter);
-        if (items.Count == 0) return Array.Empty<string>();
+        IntPtr h = OpenProcess(ProcessQueryLimitedInformation, false, pid);
+        if (h == IntPtr.Zero) return null;
+        try
+        {
+            return GetProcessTimes(h, out long createTime, out _, out _, out _) ? createTime : null;
+        }
+        finally
+        {
+            CloseHandle(h);
+        }
+    }
+
+    private static (IReadOnlyList<string>? Labels, IReadOnlyList<GpuProcessVramRecord>? Records) ReadVramHolderProcesses(
+        IntPtr counter,
+        string adapterInstanceId)
+    {
+        if (counter == IntPtr.Zero) return (null, null);
+        var items = ReadCounterArray(counter, out bool succeeded);
+        if (!succeeded) return (null, null);
+        if (items.Count == 0) return (Array.Empty<string>(), Array.Empty<GpuProcessVramRecord>());
 
         var pidToMb = new Dictionary<uint, double>();
         foreach (var (name, bytes) in items)
@@ -666,27 +685,45 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
 
         if (pidToMb.Count == 0)
         {
-            return Array.Empty<string>();
+            return (Array.Empty<string>(), Array.Empty<GpuProcessVramRecord>());
         }
 
         var procNames = Win32ProcessEnumerator.EnumerateProcesses()
             .GroupBy(p => p.Pid)
             .ToDictionary(g => g.Key, g => g.First().Name);
 
-        return pidToMb
-            .OrderByDescending(kv => kv.Value)
+        DateTimeOffset sampledAt = DateTimeOffset.UtcNow;
+        var ordered = pidToMb.OrderByDescending(kv => kv.Value).ToList();
+
+        // Carry full typed PID + CreationTime records so ProcessAnalytics attributes VRAM strictly 1:1 per process (F31).
+        var records = new List<GpuProcessVramRecord>(ordered.Count);
+        foreach (var kv in ordered)
+        {
+            string label = procNames.TryGetValue(kv.Key, out string? n) ? n : $"PID {kv.Key}";
+            records.Add(new GpuProcessVramRecord(
+                Pid: kv.Key,
+                ProcessName: label,
+                DedicatedVramMb: Math.Round(kv.Value, 1),
+                SampledAtUtc: sampledAt,
+                StartTimeUtcTicks: TryReadProcessCreationTime(kv.Key),
+                AdapterInstanceId: adapterInstanceId));
+        }
+
+        var topLabels = records
             .Take(3)
-            .Select(kv =>
+            .Select(r =>
             {
-                string label = procNames.TryGetValue(kv.Key, out string? n) ? n : $"PID {kv.Key}";
-                string size = kv.Value >= 1024.0 ? $"{kv.Value / 1024.0:F1} GB" : $"{Math.Round(kv.Value):F0} MB";
-                return $"{label} ({size})";
+                string size = r.DedicatedVramMb >= 1024.0 ? $"{r.DedicatedVramMb / 1024.0:F1} GB" : $"{Math.Round(r.DedicatedVramMb):F0} MB";
+                return $"{r.ProcessName} ({size})";
             })
             .ToList();
+
+        return (topLabels, records);
     }
 
-    private static List<(string Name, double Value)> ReadCounterArray(IntPtr counter)
+    private static List<(string Name, double Value)> ReadCounterArray(IntPtr counter, out bool succeeded)
     {
+        succeeded = false;
         var results = new List<(string, double)>();
         uint bufSize = 0;
         uint rc = PdhGetFormattedCounterArrayW(counter, PdhFmtDouble, ref bufSize, out uint count, IntPtr.Zero);
@@ -699,7 +736,12 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
         try
         {
             rc = PdhGetFormattedCounterArrayW(counter, PdhFmtDouble, ref bufSize, out count, buf);
-            if (rc != 0 || count == 0)
+            if (rc != 0)
+            {
+                return results;
+            }
+            succeeded = true;
+            if (count == 0)
             {
                 return results;
             }
@@ -708,7 +750,7 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
             for (uint i = 0; i < count; i++)
             {
                 var item = Marshal.PtrToStructure<PdhFmtCounterValueItemW>(IntPtr.Add(buf, (int)(i * stride)));
-                if (item.FmtValue.CStatus != 0 || !double.IsFinite(item.FmtValue.DoubleValue))
+                if (!IsValidPdhStatus(item.FmtValue.CStatus) || !double.IsFinite(item.FmtValue.DoubleValue))
                 {
                     continue;
                 }
@@ -724,12 +766,22 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
         return results;
     }
 
-    private static string ExtractEngineType(string instanceName)
+    private static string ExtractEngineKey(string instanceName)
     {
-        int idx = instanceName.IndexOf("_engtype_", StringComparison.OrdinalIgnoreCase);
-        if (idx >= 0 && idx + 9 < instanceName.Length)
+        int physIdx = instanceName.IndexOf("_phys_", StringComparison.OrdinalIgnoreCase);
+        if (physIdx >= 0 && physIdx + 1 < instanceName.Length)
         {
-            return instanceName[(idx + 9)..];
+            return instanceName[(physIdx + 1)..];
+        }
+        int engIdx = instanceName.IndexOf("_eng_", StringComparison.OrdinalIgnoreCase);
+        if (engIdx >= 0 && engIdx + 1 < instanceName.Length)
+        {
+            return instanceName[(engIdx + 1)..];
+        }
+        int typeIdx = instanceName.IndexOf("_engtype_", StringComparison.OrdinalIgnoreCase);
+        if (typeIdx >= 0 && typeIdx + 9 < instanceName.Length)
+        {
+            return instanceName[(typeIdx + 9)..];
         }
         return "other";
     }
@@ -963,15 +1015,20 @@ public sealed class Win32GpuMonitor : IGpuMonitor, IDisposable
 
                 string instanceId = sb.ToString();
                 string name = ReadFriendlyName(instanceId) ?? instanceId;
+                // Distinguish Intel Arc discrete cards (e.g. "Intel(R) Arc(TM) A770M") from integrated Intel Graphics (F29).
+                bool isIntelArcDiscrete = name.Contains("Arc", StringComparison.OrdinalIgnoreCase) &&
+                                          !name.Contains("Arc Graphics", StringComparison.OrdinalIgnoreCase);
                 bool isDiscrete = name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) ||
                                   name.Contains("RTX", StringComparison.OrdinalIgnoreCase) ||
                                   name.Contains("GeForce", StringComparison.OrdinalIgnoreCase) ||
-                                  name.Contains("Radeon RX", StringComparison.OrdinalIgnoreCase);
-                bool isIntegrated = name.Contains("Intel", StringComparison.OrdinalIgnoreCase) ||
+                                  name.Contains("Radeon RX", StringComparison.OrdinalIgnoreCase) ||
+                                  isIntelArcDiscrete;
+                bool isIntegrated = !isDiscrete && (
+                                    name.Contains("Intel", StringComparison.OrdinalIgnoreCase) ||
                                     name.Contains("UHD", StringComparison.OrdinalIgnoreCase) ||
                                     name.Contains("Iris", StringComparison.OrdinalIgnoreCase) ||
                                     name.Contains("Arc Graphics", StringComparison.OrdinalIgnoreCase) ||
-                                    (name.Contains("Radeon", StringComparison.OrdinalIgnoreCase) && !isDiscrete);
+                                    name.Contains("Radeon", StringComparison.OrdinalIgnoreCase));
 
                 string driverVer = "Unknown";
                 string provider = "Unknown";

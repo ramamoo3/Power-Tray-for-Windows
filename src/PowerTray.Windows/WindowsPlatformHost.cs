@@ -124,6 +124,13 @@ public sealed class WindowsPlatformHost : IDisposable
         if (quickAc == false)
         {
             Interlocked.Exchange(ref _lastAcPlugInUtcTicks, 0);
+            if (Interlocked.Exchange(ref _lastAc, 0) == 1)
+            {
+                // Record real AC -> Battery transition immediately so fast unplug+replug between polls
+                // advances the unified connection epoch (F15).
+                Interlocked.Increment(ref _connectionGeneration);
+                MismatchTracker.Reset();
+            }
             ThermalFans.InvalidateChargerCache();
             Battery.InvalidateCache(clearCapacityHistory: false);
             return PlugInSettlePolicy.DefaultStatusDebounceMs;
@@ -131,6 +138,11 @@ public sealed class WindowsPlatformHost : IDisposable
 
         if (prevAc == false && quickAc == true)
         {
+            if (Interlocked.Exchange(ref _lastAc, 1) == 0)
+            {
+                Interlocked.Increment(ref _connectionGeneration);
+                MismatchTracker.Reset();
+            }
             if (!PlugInSettlePolicy.IsWithinAcPlugInSettleWindow(activePlugIn, now, isOnAcPower: true))
             {
                 Interlocked.Exchange(ref _lastAcPlugInUtcTicks, now.UtcTicks);
@@ -198,7 +210,8 @@ public sealed class WindowsPlatformHost : IDisposable
             IReadOnlyList<GpuAdapterInfo> bgGpus;
             if (config.AdaptiveEnabled)
             {
-                bgGpus = Gpu.ReadAdaptersWakeSafe(includeLiveActivityWhenAwake: sampleChargePower);
+                // Keep hidden background GPU checks strictly PDH-only (allowNvml: false) per F16 contract.
+                bgGpus = Gpu.ReadAdaptersWakeSafe(includeLiveActivityWhenAwake: sampleChargePower, allowNvml: false);
             }
             else
             {
@@ -272,13 +285,16 @@ public sealed class WindowsPlatformHost : IDisposable
             : FingerprintCache.VerifyReadOnly(fp).Valid;
         IReadOnlyList<ConflictEntry> conflicts = Conflicts.DetectConflicts();
         bool activeConflict = Win32ConflictDetector.HasActivePowerControllerConflict(conflicts);
+        // Restrict discretionary shared-hardware mutations to the active physical console session (F26),
+        // while always keeping read-only telemetry and emergency fan Auto recovery available.
+        bool inactiveSessionBlocked = !isEmergencyRestore && !Win32SessionGuard.IsActiveConsoleSession(out _, out _);
         bool fresh = snapshot.Battery.IsOnAcPower.IsFresh(Clock.UtcNow, TimeSpan.FromSeconds(config.TelemetryStaleSeconds));
 
         return new SafeCoreContext(
             ConfiguredAccessLevel: config.AccessLevel,
             FingerprintValid: fpOk,
             TelemetryFresh: fresh,
-            HasActivePowerConflict: activeConflict,
+            HasActivePowerConflict: activeConflict || inactiveSessionBlocked,
             JournalWritable: config.AccessLevel == AccessLevel.Level1WindowsSafe && Journal.CanWrite(),
             AllowRegistryGpuPreferences: config.AllowRegistryGpuPreferences,
             AutoSwitchRefreshRate: config.AutoSwitchRefreshRate,

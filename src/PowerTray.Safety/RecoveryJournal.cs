@@ -24,6 +24,8 @@ public sealed class RecoveryJournalData
     public WindowsPowerModeOverlay? OriginalDcOverlay { get; set; }
     public int? OriginalPrimaryRefreshHz { get; set; }
     public string? OriginalDisplayDeviceName { get; set; }
+    /// <summary>Stable physical monitor target path (DISPLAYCONFIG_TARGET_DEVICE_NAME) so same-resolution monitor swaps never misdirect writes/restore (F18).</summary>
+    public string? OriginalDisplayTargetPath { get; set; }
     public int? OriginalDisplayWidth { get; set; }
     public int? OriginalDisplayHeight { get; set; }
 
@@ -32,8 +34,21 @@ public sealed class RecoveryJournalData
     /// (null means the value did not previously exist). Preserves extra flags like AutoHDREnable.
     /// </summary>
     public Dictionary<string, string?> OriginalGpuPreferenceRawValues { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Last CONFIRMED Power Tray HKCU write per executable path (never overwritten before write verification — F07).</summary>
     public Dictionary<string, string> LastGpuPreferenceWrites { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>In-flight attempted HKCU write per executable path; reconciled on failure or restart without clobbering confirmed ownership (F07).</summary>
+    public Dictionary<string, string> PendingGpuPreferenceWrites { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Last CONFIRMED Power Tray display refresh rate (never overwritten before verification — F07).</summary>
     public int? LastDisplayRefreshHz { get; set; }
+    /// <summary>In-flight attempted display refresh rate (F07).</summary>
+    public int? PendingDisplayRefreshHz { get; set; }
+
+    /// <summary>Last confirmed scheme/overlay values applied by Power Tray so routine restore preserves external user choices (F10).</summary>
+    public Guid? LastAppliedSchemeGuid { get; set; }
+    public WindowsPowerModeOverlay? LastAppliedAcOverlay { get; set; }
+    public WindowsPowerModeOverlay? LastAppliedDcOverlay { get; set; }
+    /// <summary>Last confirmed OEM performance preset written by Power Tray ("Silent", "Balanced", "Custom") for external handoff reconciliation (F04).</summary>
+    public string? LastConfirmedOemPerfPreset { get; set; }
 
     public bool HasPendingTransaction { get; set; }
     public string? PendingDescription { get; set; }
@@ -90,9 +105,12 @@ public sealed class RecoveryJournalData
 
     public bool HasAnyPendingResource =>
         PendingScheme ||
+        PendingPlanBackup is not null ||
         PendingOverlay ||
         PendingRefreshRate ||
+        PendingDisplayRefreshHz.HasValue ||
         PendingGpuPreferences ||
+        PendingGpuPreferenceWrites.Count > 0 ||
         PendingOemFanManual ||
         PendingOemPerfPreset ||
         PendingBatteryLimit ||
@@ -142,6 +160,12 @@ public sealed class RecoveryJournalData
             foreach (var pair in LastGpuPreferenceWrites)
                 if (normalized.ContainsKey(pair.Key)) writes[pair.Key] = pair.Value;
         LastGpuPreferenceWrites = writes;
+
+        var pendingWrites = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (PendingGpuPreferenceWrites is not null)
+            foreach (var pair in PendingGpuPreferenceWrites)
+                if (normalized.ContainsKey(pair.Key)) pendingWrites[pair.Key] = pair.Value;
+        PendingGpuPreferenceWrites = pendingWrites;
     }
 
     public static string ComputeDeviceIdentityKey(HardwareFingerprint fp)
@@ -287,10 +311,17 @@ public sealed class RecoveryJournal
 
     private readonly string _path;
     private readonly string _backupPath;
+    private readonly string _lockFilePath;
     private readonly string _mutexName;
     private readonly IJournalFileOps _fs;
     private readonly object _lock = new();
     private long _lastObservedGeneration;
+
+    // Track per-thread re-entrancy for the OS cross-session lock file (Windows Mutex is thread-reentrant,
+    // while FileStream(FileShare.None) is not; nested TryBeginTx -> ReadDetailed/TrySave calls on the same
+    // thread share the outer lock handle while other threads/processes/sessions remain strictly serialized — F26).
+    [ThreadStatic]
+    private static Dictionary<string, int>? _threadLockFileDepth;
 
     public string JournalPath => _path;
     public string BackupPath => _backupPath;
@@ -306,6 +337,7 @@ public sealed class RecoveryJournal
     {
         _path = Path.GetFullPath(path ?? PowerTrayPaths.JournalPath);
         _backupPath = _path + ".bak";
+        _lockFilePath = _path + ".lock";
         _fs = fileOps;
         string pathHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(_path.ToUpperInvariant())))[..16];
         _mutexName = $@"Local\PowerTray.Journal.{pathHash}";
@@ -322,6 +354,7 @@ public sealed class RecoveryJournal
         error = string.Empty;
 
         Mutex? mutex = null;
+        FileStream? fileLock = null;
         bool acquired = false;
         try
         {
@@ -344,11 +377,40 @@ public sealed class RecoveryJournal
                 return false;
             }
 
-            scope = new MutexScope(mutex);
+            // Acquire an unprivileged cross-session OS file lock alongside the Local\ mutex when backed by disk
+            // so two Windows sessions sharing the same user profile serialize cleanly without SeCreateGlobalPrivilege (F26).
+            bool trackedThreadLock = false;
+            if (ReferenceEquals(_fs, DiskJournalFileOps.Instance))
+            {
+                var depthMap = _threadLockFileDepth ??= new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                if (depthMap.TryGetValue(_lockFilePath, out int existingDepth) && existingDepth > 0)
+                {
+                    depthMap[_lockFilePath] = existingDepth + 1;
+                    trackedThreadLock = true;
+                }
+                else
+                {
+                    if (!TryAcquireCrossSessionLockFile(_lockFilePath, timeout, out fileLock, out string fileLockErr))
+                    {
+                        try { mutex.ReleaseMutex(); } catch { }
+                        mutex.Dispose();
+                        error = fileLockErr;
+                        return false;
+                    }
+                    if (fileLock is not null)
+                    {
+                        depthMap[_lockFilePath] = 1;
+                        trackedThreadLock = true;
+                    }
+                }
+            }
+
+            scope = new MutexScope(mutex, fileLock, trackedThreadLock ? _lockFilePath : null);
             return true;
         }
         catch (Exception ex)
         {
+            fileLock?.Dispose();
             if (acquired && mutex is not null)
             {
                 try { mutex.ReleaseMutex(); } catch { }
@@ -356,6 +418,49 @@ public sealed class RecoveryJournal
             mutex?.Dispose();
             error = $"Could not coordinate recovery journal access: {ex.Message}";
             return false;
+        }
+    }
+
+    private static bool TryAcquireCrossSessionLockFile(
+        string lockFilePath,
+        TimeSpan timeout,
+        out FileStream? lockStream,
+        out string error)
+    {
+        lockStream = null;
+        error = string.Empty;
+        long deadlineTicks = System.Diagnostics.Stopwatch.GetTimestamp() +
+            (long)(Math.Max(0.05, timeout.TotalSeconds) * System.Diagnostics.Stopwatch.Frequency);
+
+        string? dir = Path.GetDirectoryName(lockFilePath);
+        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+        {
+            // Do not create directories for tests probing non-existent read-only parents; skip file lock cleanly if parent doesn't exist yet.
+            try { Directory.CreateDirectory(dir); }
+            catch { return true; }
+        }
+
+        while (true)
+        {
+            try
+            {
+                lockStream = new FileStream(lockFilePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                return true;
+            }
+            catch (IOException)
+            {
+                if (System.Diagnostics.Stopwatch.GetTimestamp() >= deadlineTicks)
+                {
+                    error = "Another Power Tray session is currently holding the recovery journal lock. Please retry shortly.";
+                    return false;
+                }
+                Thread.Sleep(25);
+            }
+            catch
+            {
+                // Non-sharing filesystem/permission error (e.g. directory target in negative test): let journal read/write surface the exact error.
+                return true;
+            }
         }
     }
 
@@ -685,6 +790,85 @@ public sealed class RecoveryJournal
     [Obsolete("Use TryClear(out string error) so persistence failures are never ignored.")]
     public void Clear() => _ = TryClear(out _);
 
+    public string MigrationReceiptPath =>
+        Path.Combine(Path.GetDirectoryName(_path) ?? ".", "legacy-oem-migration-receipt.json");
+
+    public bool TryWriteLegacyMigrationReceipt(
+        IReadOnlyList<LegacyRetiredSettingRecord> newlyRetired,
+        string? deviceIdentityKey,
+        out string error)
+    {
+        if (newlyRetired is null || newlyRetired.Count == 0)
+        {
+            error = string.Empty;
+            return true;
+        }
+
+        try
+        {
+            var existingItems = new List<LegacyRetiredSettingRecord>();
+            if (_fs.Exists(MigrationReceiptPath))
+            {
+                try
+                {
+                    string existingRaw = _fs.ReadAllText(MigrationReceiptPath);
+                    if (!string.IsNullOrWhiteSpace(existingRaw))
+                    {
+                        LegacyOemMigrationReceipt? prev = JsonSerializer.Deserialize<LegacyOemMigrationReceipt>(existingRaw, JsonDefaults.Options);
+                        if (prev?.Items is not null)
+                        {
+                            existingItems.AddRange(prev.Items);
+                        }
+                    }
+                }
+                catch
+                {
+                    // Preserve new receipt even if an older receipt was malformed.
+                }
+            }
+
+            existingItems.AddRange(newlyRetired);
+            var receipt = new LegacyOemMigrationReceipt(
+                SchemaVersion: 1,
+                RetiredAtUtc: DateTimeOffset.UtcNow,
+                DeviceIdentityKey: deviceIdentityKey,
+                Reason: "Power Tray v1.4+ manages cooling only; legacy non-cooling OEM settings were retired without issuing non-cooling writes.",
+                Items: existingItems);
+
+            string json = JsonSerializer.Serialize(receipt, JsonDefaults.Options);
+            _fs.WriteAtomicFlushed(MigrationReceiptPath, json);
+            error = string.Empty;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = $"Could not persist legacy migration receipt: {ex.Message}";
+            return false;
+        }
+    }
+
+    private static readonly HashSet<string> RecognizedJournalProperties = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "schemaVersion", "generation", "operationId", "deviceIdentityKey", "completedClean",
+        "updatedAtUtc", "hardwareFingerprint", "originalActiveSchemeGuid", "originalActiveSchemeName",
+        "managedSchemeGuid", "originalAcOverlay", "originalDcOverlay", "originalPrimaryRefreshHz",
+        "originalDisplayDeviceName", "originalDisplayTargetPath", "originalDisplayWidth", "originalDisplayHeight",
+        "originalGpuPreferenceRawValues", "lastGpuPreferenceWrites", "pendingGpuPreferenceWrites",
+        "lastDisplayRefreshHz", "pendingDisplayRefreshHz", "lastAppliedSchemeGuid",
+        "lastAppliedAcOverlay", "lastAppliedDcOverlay", "lastConfirmedOemPerfPreset",
+        "hasPendingTransaction", "pendingDescription",
+        "powerTrayModifiedScheme", "powerTrayModifiedOverlay", "powerTrayModifiedRefreshRate",
+        "powerTrayModifiedOemFan", "originalOemPerfMode", "powerTrayModifiedBatteryLimit",
+        "originalBatteryChargeLimitPercent", "powerTrayModifiedKeyboardBrightness",
+        "originalKeyboardBrightnessPercent", "powerTrayModifiedLidLogo", "originalLidLogoOn",
+        "pendingScheme", "pendingPlanBackup", "pendingOverlay", "pendingRefreshRate",
+        "pendingGpuPreferences", "powerTrayModifiedOemFanManual", "pendingOemFanManual",
+        "requestedManualFanRpm", "pendingOemPerfPreset", "pendingBatteryLimit",
+        "pendingKeyboardBrightness", "pendingLidLogo", "hasLegacyAmbiguousPending",
+        "retainedOnCleanExit", "lastFanRecoveryReason", "lastFanRecoveryAttemptUtc",
+        "lastFanRecoveryError", "lastUnresolvedSummary",
+    };
+
     private static JournalReadResult ParseAndNormalize(string rawJson, bool lockAbandoned)
     {
         if (string.IsNullOrWhiteSpace(rawJson))
@@ -695,6 +879,8 @@ public sealed class RecoveryJournal
 
         int rawSchemaVersion = 1;
         bool hasExplicitSchema = false;
+        int totalProperties = 0;
+        int recognizedProperties = 0;
         try
         {
             using JsonDocument doc = JsonDocument.Parse(rawJson);
@@ -706,6 +892,12 @@ public sealed class RecoveryJournal
 
             foreach (JsonProperty prop in doc.RootElement.EnumerateObject())
             {
+                totalProperties++;
+                if (RecognizedJournalProperties.Contains(prop.Name))
+                {
+                    recognizedProperties++;
+                }
+
                 if (prop.Name.Equals("schemaVersion", StringComparison.OrdinalIgnoreCase))
                 {
                     hasExplicitSchema = true;
@@ -714,7 +906,6 @@ public sealed class RecoveryJournal
                         return new JournalReadResult(JournalReadStatus.Corrupt, new RecoveryJournalData(),
                             "Recovery journal schemaVersion is invalid.", lockAbandoned);
                     }
-                    break;
                 }
             }
         }
@@ -722,6 +913,13 @@ public sealed class RecoveryJournal
         {
             return new JournalReadResult(JournalReadStatus.Corrupt, new RecoveryJournalData(),
                 $"Recovery journal JSON is corrupt: {ex.Message}", lockAbandoned);
+        }
+
+        // Reject empty {} or objects containing zero recognized Power Tray journal fields (F06 / Probe 11).
+        if (totalProperties == 0 || recognizedProperties == 0)
+        {
+            return new JournalReadResult(JournalReadStatus.Corrupt, new RecoveryJournalData(),
+                "Recovery journal JSON contains no recognized Power Tray fields.", lockAbandoned);
         }
 
         if (hasExplicitSchema && rawSchemaVersion is not (1 or 2))
@@ -774,11 +972,32 @@ public sealed class RecoveryJournal
     private sealed class MutexScope : IDisposable
     {
         private Mutex? _mutex;
+        private FileStream? _fileLock;
+        private string? _trackedLockPath;
 
-        public MutexScope(Mutex mutex) => _mutex = mutex;
+        public MutexScope(Mutex mutex, FileStream? fileLock, string? trackedLockPath)
+        {
+            _mutex = mutex;
+            _fileLock = fileLock;
+            _trackedLockPath = trackedLockPath;
+        }
 
         public void Dispose()
         {
+            string? lockPath = Interlocked.Exchange(ref _trackedLockPath, null);
+            if (lockPath is not null && _threadLockFileDepth is not null &&
+                _threadLockFileDepth.TryGetValue(lockPath, out int depth))
+            {
+                if (depth <= 1) _threadLockFileDepth.Remove(lockPath);
+                else _threadLockFileDepth[lockPath] = depth - 1;
+            }
+
+            FileStream? fl = Interlocked.Exchange(ref _fileLock, null);
+            if (fl is not null)
+            {
+                try { fl.Dispose(); } catch { }
+            }
+
             Mutex? m = Interlocked.Exchange(ref _mutex, null);
             if (m is null) return;
             try
@@ -861,6 +1080,24 @@ public sealed class CrashGuard
         }
     }
 
+    /// <summary>
+    /// Clears the unclean-exit streak after an in-app Restore while keeping ActiveSession=true
+    /// because the tray process is still running (F24).
+    /// </summary>
+    public void ClearUncleanExitStreakKeepingActiveSession()
+    {
+        lock (_lock)
+        {
+            Save(new CrashGuardState
+            {
+                ConsecutiveUncleanExits = 0,
+                ActiveSession = true,
+                LastStartUtc = DateTimeOffset.UtcNow,
+                SafeModeTriggered = false,
+            });
+        }
+    }
+
     public CrashGuardState Load()
     {
         lock (_lock)
@@ -911,6 +1148,34 @@ public sealed class CrashGuard
     }
 }
 
+public sealed record LegacyRetiredSettingRecord(
+    string ResourceId,
+    string SettingName,
+    string OriginalValue,
+    string ManualVerificationGuidance);
+
+public sealed record LegacyOemMigrationReceipt(
+    int SchemaVersion,
+    DateTimeOffset RetiredAtUtc,
+    string? DeviceIdentityKey,
+    string Reason,
+    IReadOnlyList<LegacyRetiredSettingRecord> Items);
+
+public enum FingerprintVerificationStatus
+{
+    Match,
+    InitializedAndPersisted,
+    Changed,
+    UnavailableOrCorrupt,
+    SaveFailed,
+}
+
+public sealed record FingerprintVerificationResult(
+    FingerprintVerificationStatus Status,
+    bool IsValid,
+    HardwareFingerprint? Cached,
+    string? Error = null);
+
 public sealed class FingerprintCache
 {
     private readonly string _path;
@@ -923,8 +1188,8 @@ public sealed class FingerprintCache
 
     /// <summary>
     /// Strictly read-only verification (writes zero bytes to disk).
-    /// Returns true if no cache exists yet or if cached hardware/BIOS matches current.
-    /// Returns false if an existing cache differs or is corrupted.
+    /// Returns true if no cache exists yet (and destination is not an invalid directory) or if cached hardware/BIOS matches current.
+    /// Returns false if an existing cache differs, is corrupted, or path is unusable (F12).
     /// </summary>
     public (bool Valid, HardwareFingerprint? Cached, bool IsInitialized) VerifyReadOnly(HardwareFingerprint current)
     {
@@ -932,6 +1197,11 @@ public sealed class FingerprintCache
         {
             try
             {
+                if (Directory.Exists(_path))
+                {
+                    return (false, null, true);
+                }
+
                 if (!File.Exists(_path))
                 {
                     return (true, null, false);
@@ -952,48 +1222,107 @@ public sealed class FingerprintCache
         }
     }
 
-    public (bool MatchesOrInitialized, HardwareFingerprint? Cached) VerifyOrInitialize(HardwareFingerprint current)
+    /// <summary>
+    /// Verifies or initializes the persisted fingerprint cache, returning distinct durable outcomes
+    /// and failing closed whenever the initial snapshot cannot be persisted to disk (F12 / Probe 16).
+    /// </summary>
+    public FingerprintVerificationResult VerifyOrInitializeDetailed(HardwareFingerprint current)
     {
         lock (_lock)
         {
+            if (Directory.Exists(_path))
+            {
+                return new FingerprintVerificationResult(
+                    FingerprintVerificationStatus.UnavailableOrCorrupt,
+                    IsValid: false,
+                    Cached: null,
+                    Error: $"Fingerprint cache path is a directory and cannot be used: '{_path}'.");
+            }
+
             var (valid, cached, initialized) = VerifyReadOnly(current);
             if (!initialized)
             {
-                if (TrySave(current))
+                if (TrySave(current, out string saveErr))
                 {
-                    return (true, current);
+                    return new FingerprintVerificationResult(
+                        FingerprintVerificationStatus.InitializedAndPersisted,
+                        IsValid: true,
+                        Cached: current);
                 }
-                return (true, null);
+
+                return new FingerprintVerificationResult(
+                    FingerprintVerificationStatus.SaveFailed,
+                    IsValid: false,
+                    Cached: null,
+                    Error: saveErr);
             }
 
-            return (valid, cached);
+            if (valid)
+            {
+                return new FingerprintVerificationResult(FingerprintVerificationStatus.Match, IsValid: true, Cached: cached);
+            }
+
+            return new FingerprintVerificationResult(
+                cached is not null ? FingerprintVerificationStatus.Changed : FingerprintVerificationStatus.UnavailableOrCorrupt,
+                IsValid: false,
+                Cached: cached,
+                Error: cached is not null
+                    ? "Hardware or BIOS fingerprint changed since last approval."
+                    : "Cached hardware fingerprint is unreadable or corrupt.");
         }
     }
 
-    public void ApproveCurrent(HardwareFingerprint current)
+    public (bool MatchesOrInitialized, HardwareFingerprint? Cached) VerifyOrInitialize(HardwareFingerprint current)
+    {
+        FingerprintVerificationResult detailed = VerifyOrInitializeDetailed(current);
+        return (detailed.IsValid, detailed.Cached);
+    }
+
+    public bool TryApproveCurrent(HardwareFingerprint current, out string error)
     {
         lock (_lock)
         {
-            TrySave(current);
+            if (Directory.Exists(_path))
+            {
+                error = $"Fingerprint cache destination is a directory: '{_path}'.";
+                return false;
+            }
+            return TrySave(current, out error);
         }
     }
 
-    private bool TrySave(HardwareFingerprint fp)
+    public void ApproveCurrent(HardwareFingerprint current) => _ = TryApproveCurrent(current, out _);
+
+    private bool TrySave(HardwareFingerprint fp, out string error)
     {
         string temp = $"{_path}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
         try
         {
+            if (Directory.Exists(_path))
+            {
+                error = $"Fingerprint cache destination is a directory: '{_path}'.";
+                return false;
+            }
+
             string? dir = Path.GetDirectoryName(_path);
             if (!string.IsNullOrEmpty(dir))
             {
                 Directory.CreateDirectory(dir);
             }
-            File.WriteAllText(temp, JsonSerializer.Serialize(fp, JsonDefaults.Options));
+            string json = JsonSerializer.Serialize(fp, JsonDefaults.Options);
+            using (var fs = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            {
+                byte[] bytes = Encoding.UTF8.GetBytes(json);
+                fs.Write(bytes, 0, bytes.Length);
+                fs.Flush(flushToDisk: true);
+            }
             File.Move(temp, _path, overwrite: true);
+            error = string.Empty;
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            error = ex.Message;
             return false;
         }
         finally

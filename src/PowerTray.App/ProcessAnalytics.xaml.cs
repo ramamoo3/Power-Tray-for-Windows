@@ -33,8 +33,8 @@ public partial class ProcessAnalytics : System.Windows.Controls.UserControl
     private DateTime _lastUpdate;
     private string _filter = "";
     private string _system = "";
+    private IReadOnlyDictionary<int, GpuProcessVramRecord> _gpuVramRecordsByPid = new Dictionary<int, GpuProcessVramRecord>();
     private IReadOnlyDictionary<int, string> _gpuVramByPid = new Dictionary<int, string>();
-    private IReadOnlyDictionary<string, string> _gpuVramByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
     public ProcessAnalytics()
     {
@@ -83,22 +83,33 @@ public partial class ProcessAnalytics : System.Windows.Controls.UserControl
         string watts = package.HasValue ? $"{package:F1} W" : "—";
         string memory = ram.HasValue ? $"{ram}%" : "—";
         string gpuPart = string.Empty;
-        if (discreteGpu is not null)
+        if (discreteGpu is null)
         {
-            if (discreteGpu.PowerState == GpuPowerState.SleepingD3)
-            {
-                _gpuVramByPid = new Dictionary<int, string>();
-                _gpuVramByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                gpuPart = "    ·    dGPU Asleep (D3)";
-            }
-            else
-            {
-                (_gpuVramByPid, _gpuVramByName) = ProcessActivity.ParseVramHolders(discreteGpu.ActiveVramProcesses);
-                string holders = discreteGpu.ActiveVramProcesses is { Count: > 0 }
-                    ? $" ({string.Join(", ", discreteGpu.ActiveVramProcesses)})"
-                    : string.Empty;
-                gpuPart = $"    ·    dGPU Awake{holders}";
-            }
+            // Clear stale VRAM attribution whenever the discrete adapter disappears (F31).
+            _gpuVramRecordsByPid = new Dictionary<int, GpuProcessVramRecord>();
+            _gpuVramByPid = new Dictionary<int, string>();
+        }
+        else if (discreteGpu.PowerState == GpuPowerState.SleepingD3)
+        {
+            _gpuVramRecordsByPid = new Dictionary<int, GpuProcessVramRecord>();
+            _gpuVramByPid = new Dictionary<int, string>();
+            gpuPart = "    ·    dGPU Asleep (D3)";
+        }
+        else if (discreteGpu.PowerState == GpuPowerState.Unknown)
+        {
+            // Never label an unknown GPU power state as awake or reuse stale VRAM records (F31).
+            _gpuVramRecordsByPid = new Dictionary<int, GpuProcessVramRecord>();
+            _gpuVramByPid = new Dictionary<int, string>();
+            gpuPart = "    ·    dGPU State Unknown";
+        }
+        else
+        {
+            _gpuVramRecordsByPid = ProcessActivity.BuildTypedVramMap(discreteGpu);
+            (_gpuVramByPid, _) = ProcessActivity.ParseVramHolders(discreteGpu.ActiveVramProcesses);
+            string holders = discreteGpu.ActiveVramProcesses is { Count: > 0 }
+                ? $" ({string.Join(", ", discreteGpu.ActiveVramProcesses)})"
+                : string.Empty;
+            gpuPart = $"    ·    dGPU Awake{holders}";
         }
         _system = $"System    ·    Battery {battery}    ·    CPU package {watts}    ·    RAM {memory}{gpuPart}";
         if (!_paused) SystemLine.Text = _system;
@@ -106,10 +117,11 @@ public partial class ProcessAnalytics : System.Windows.Controls.UserControl
 
     private string FormatGpuVram(ProcessActivity row)
     {
+        // Attribute strictly by PID + CreationTime — NEVER by executable name alone (F31).
+        if (_gpuVramRecordsByPid.Count > 0)
+            return ProcessActivity.FormatTypedVramForProcess(row.Sample, _gpuVramRecordsByPid);
         if (_gpuVramByPid.TryGetValue(row.Sample.Pid, out string? byPid))
             return byPid;
-        if (_gpuVramByName.TryGetValue(row.Sample.Name, out string? byName))
-            return byName;
         return "—";
     }
 

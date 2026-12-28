@@ -207,8 +207,11 @@ public sealed class Win32CpuFrequencyReader : ICpuFrequencyReader, IDisposable
                 return false;
             }
 
-            if (PdhGetFormattedCounterValue(_pdhPerfCounter, PdhFmtDouble, out _, out PdhFmtCounterValue val) != 0 ||
-                val.CStatus != 0 ||
+            // Pass PDH_FMT_NOCAP100 (0x8000) so turbo % Processor Performance values > 100% are not clamped,
+            // and accept both PDH_CSTATUS_VALID_DATA (0) and PDH_CSTATUS_NEW_DATA (1) (F30).
+            const uint PdhFmtNoCap100 = 0x00008000u;
+            if (PdhGetFormattedCounterValue(_pdhPerfCounter, PdhFmtDouble | PdhFmtNoCap100, out _, out PdhFmtCounterValue val) != 0 ||
+                val.CStatus is not (0 or 1) ||
                 !double.IsFinite(val.DoubleValue))
             {
                 return false;
@@ -355,7 +358,7 @@ public sealed class Win32CpuPowerReader : ICpuPowerReader
     {
         if (counter == IntPtr.Zero) return null;
         if (PdhGetFormattedCounterValue(counter, PdhFmtDouble, out _, out PdhFmtCounterValue val) != 0 ||
-            val.CStatus != 0 ||
+            val.CStatus is not (0 or 1) ||
             !double.IsFinite(val.DoubleValue) ||
             val.DoubleValue < 0.0 ||
             val.DoubleValue > 350_000.0)

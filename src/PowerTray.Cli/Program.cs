@@ -466,10 +466,18 @@ internal static class Program
             Environment.Exit(2);
         }, null, TimeSpan.FromSeconds(timeoutSeconds), Timeout.InfiniteTimeSpan);
         // Pause automation before attempting recovery, including deferred and timed-out restores.
+        // Never allow an unsupported or read-only config file to suppress safety recovery (F22).
         config.AccessLevel = AccessLevel.Level0Monitoring;
         config.AdaptiveEnabled = false;
         config.ManualPinnedProfile = null;
-        host.ConfigStore.Save(config);
+        try
+        {
+            host.ConfigStore.Save(config);
+        }
+        catch (IOException ex)
+        {
+            Console.Error.WriteLine($"  [WARN] Configuration file was not updated ({DiagnosticsRedactor.RedactText(ex.Message, Environment.UserName, Environment.MachineName)}); continuing with safety restore.");
+        }
         Console.WriteLine("Restoring original settings recorded by Power Tray...");
         RestoreSummary summary = host.Executor.RestoreAllDetailed();
         foreach (RestoreResourceResult r in summary.Resources)
@@ -478,6 +486,7 @@ internal static class Program
             {
                 RestoreResourceOutcome.Restored => "OK",
                 RestoreResourceOutcome.AlreadyVerified => "VERIFIED",
+                RestoreResourceOutcome.RetiredUnsupported => "RETIRED-MANUAL",
                 RestoreResourceOutcome.Deferred => "DEFERRED",
                 RestoreResourceOutcome.MissingOriginal => "MISSING",
                 RestoreResourceOutcome.AmbiguousLegacy => "AMBIGUOUS",

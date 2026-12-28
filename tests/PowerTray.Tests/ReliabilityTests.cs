@@ -126,7 +126,9 @@ internal static partial class Program
             var g = new AdaptiveGovernor();
             for (int i = 0; i <= 20; i++)
             {
-                var s = Supply(i*5,100,-12000,i/3);
+                // Status notifications on the same physical AC connection preserve ConnectionGeneration = 0 (F15);
+                // a real disconnect/replug advances ConnectionGeneration and resets DrainMonitor.
+                var s = Supply(i*5,100,-12000,0);
                 if (i == 9) s = s with { ThermalOverride = ThermalFanSnapshot.Empty() };
                 var d = g.Evaluate(s,cfg,true,false);
                 if (i >= 3) Assert(d.DrainConstraintStep == 4, $"Protection cleared on tick {i}");

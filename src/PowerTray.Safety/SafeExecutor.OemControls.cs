@@ -57,6 +57,16 @@ public sealed partial class SafeExecutor
                     return OperationResult.Failed(nameof(SafeOperationId.SetOemFanAuto), "Verified Razer Blade 16 (0x029F) HID backend is unavailable.");
                 }
 
+                // Routine Auto button without an explicit preset or manual obligation must not clobber
+                // an existing Auto preset (e.g. Silent -> Balanced) when both zones are already Auto (F04 / Probe 06).
+                if (!perfPreset.HasValue && !hasFanObligation && !ctx.IsEmergencyRestore &&
+                    _razerOem.TryReadDualZonePerfAndFanMode(out RazerDualZoneFanModeState? currentDual) &&
+                    currentDual is { BothZonesConfirmedAuto: true })
+                {
+                    return OperationResult.Ok(nameof(SafeOperationId.SetOemFanAuto),
+                        $"Fans are already on OEM Auto ({currentDual.Zone1PerfMode}); current preset preserved.", verified: true);
+                }
+
                 RazerSafePerfPreset targetPreset;
                 if (perfPreset.HasValue)
                 {
@@ -128,6 +138,12 @@ public sealed partial class SafeExecutor
         Func<bool>? stillAuthorized = null, int? previousCurveRpm = null)
     {
         long generation = Interlocked.Read(ref _fanGeneration);
+        bool earlierManualPending;
+        int? earlierRpm;
+        string? originalPerfModeSnapshot;
+
+        // Phase 1: Validate, capture baseline, and persist durable pre-write intent under _txLock,
+        // then RELEASE _txLock BEFORE native HID I/O so stalled device writes never block bookkeeping (F05).
         lock (_txLock)
         {
             if (!TryBeginTx(out IDisposable? scope, out JournalReadResult read, out string txErr))
@@ -187,10 +203,12 @@ public sealed partial class SafeExecutor
                     journalData.OriginalOemPerfMode = baseline.Zone1PerfMode;
                 }
 
+                originalPerfModeSnapshot = journalData.OriginalOemPerfMode;
+                earlierManualPending = journalData.PendingOemFanManual;
+                earlierRpm = journalData.RequestedManualFanRpm;
+
                 // Persist a durable fan-specific recovery obligation BEFORE the first HID write.
                 journalData.OperationId = Guid.NewGuid().ToString("N");
-                bool earlierManualPending = journalData.PendingOemFanManual;
-                int? earlierRpm = journalData.RequestedManualFanRpm;
                 journalData.PendingOemFanManual = true;
                 journalData.RequestedManualFanRpm = rpm;
                 journalData.RetainedOnCleanExit = false;
@@ -199,91 +217,203 @@ public sealed partial class SafeExecutor
                 {
                     return OperationResult.Failed(nameof(SafeOperationId.SetOemFanManualRpm), $"Could not persist recovery journal before fan write: {saveErr}");
                 }
+            }
+        }
 
-                bool writeOk;
-                string writeErr;
-                try
+        // Phase 2: Execute serialized device I/O under _fanDispatchLock ONLY (never holding _txLock — F05).
+        bool writeOk;
+        string writeErr;
+        bool supersededBeforeWrite = false;
+        try
+        {
+            lock (_fanDispatchLock)
+            {
+                if (generation != Interlocked.Read(ref _fanGeneration) || stillAuthorized?.Invoke() == false)
                 {
-                    lock (_fanDispatchLock)
-                    {
-                        if (generation != Interlocked.Read(ref _fanGeneration) || stillAuthorized?.Invoke() == false)
-                        {
-                            journalData.PendingOemFanManual = earlierManualPending;
-                            journalData.RequestedManualFanRpm = earlierRpm;
-                            journalData.RefreshAggregatePendingFlag();
-                            if (!journalData.HasPendingTransaction) journalData.PendingDescription = null;
-                            _journal.TrySave(journalData, out _);
-                            return OperationResult.Rejected(nameof(SafeOperationId.SetOemFanManualRpm), "Cooling request expired or was superseded by Auto.");
-                        }
-                        writeOk = previousCurveRpm is int previous
-                            ? _razerOem.TryUpdateFanTarget(previous, rpm, out writeErr)
-                            : _razerOem.TrySetFanManualRpm(rpm, out writeErr);
-                    }
-                }
-                catch (Exception ex)
-                {
+                    supersededBeforeWrite = true;
                     writeOk = false;
-                    writeErr = $"Exception during manual fan write: {ex.Message}";
+                    writeErr = "Cooling request expired or was superseded by Auto.";
                 }
-
-                if (!writeOk)
+                else
                 {
-                    // Immediately attempt verified Auto on any partial/failed manual write,
-                    // serialized through _fanDispatchLock so rollback never races EmergencyRevertFanToAuto.
-                    bool reverted;
-                    string revertErr;
-                    lock (_fanDispatchLock)
+                    writeOk = previousCurveRpm is int previous
+                        ? _razerOem.TryUpdateFanTarget(previous, rpm, out writeErr)
+                        : _razerOem.TrySetFanManualRpm(rpm, out writeErr);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            writeOk = false;
+            writeErr = $"Exception during manual fan write: {ex.Message}";
+        }
+
+        if (supersededBeforeWrite)
+        {
+            lock (_txLock)
+            {
+                if (TryBeginTx(out IDisposable? scope, out JournalReadResult reread, out _))
+                {
+                    using (scope)
                     {
-                        Interlocked.Increment(ref _fanGeneration);
-                        reverted = _razerOem.TrySetFanAuto(RazerSafePerfPreset.Balanced, out revertErr);
-                    }
-                    if (reverted)
-                    {
-                        journalData.PendingOemFanManual = false;
-                        journalData.PowerTrayModifiedOemFanManual = false;
-                        journalData.RequestedManualFanRpm = null;
-                        journalData.LastFanRecoveryReason = null;
-                        journalData.LastFanRecoveryError = null;
-                        if (string.Equals(journalData.OriginalOemPerfMode, "Balanced", StringComparison.OrdinalIgnoreCase) ||
-                            string.IsNullOrWhiteSpace(journalData.OriginalOemPerfMode))
+                        if (reread.IsReadable)
                         {
-                            journalData.PowerTrayModifiedOemFan = false;
+                            reread.Data.PendingOemFanManual = earlierManualPending;
+                            reread.Data.RequestedManualFanRpm = earlierRpm;
+                            reread.Data.RefreshAggregatePendingFlag();
+                            if (!reread.Data.HasPendingTransaction) reread.Data.PendingDescription = null;
+                            _journal.TrySave(reread.Data, out _);
                         }
-                        journalData.RefreshAggregatePendingFlag();
-                        if (!journalData.HasPendingTransaction) journalData.PendingDescription = null;
-                        _journal.TrySave(journalData, out _);
+                    }
+                }
+            }
+            return OperationResult.Rejected(nameof(SafeOperationId.SetOemFanManualRpm), writeErr);
+        }
+
+        // Preserve original safe preset (Silent/Balanced) when rolling back a failed manual write (F04).
+        RazerSafePerfPreset rollbackPreset = RazerSafePerfPreset.Balanced;
+        if (RazerEcProtocol.TryMapSafePerfPreset(originalPerfModeSnapshot, out RazerSafePerfPreset mappedOrig) &&
+            mappedOrig != RazerSafePerfPreset.Performance)
+        {
+            rollbackPreset = mappedOrig;
+        }
+
+        if (!writeOk)
+        {
+            bool reverted;
+            string revertErr;
+            lock (_fanDispatchLock)
+            {
+                Interlocked.Increment(ref _fanGeneration);
+                reverted = _razerOem.TrySetFanAuto(rollbackPreset, out revertErr);
+            }
+
+            lock (_txLock)
+            {
+                if (TryBeginTx(out IDisposable? scope, out JournalReadResult reread, out _))
+                {
+                    using (scope)
+                    {
+                        if (reread.IsReadable)
+                        {
+                            RecoveryJournalData jd = reread.Data;
+                            if (reverted)
+                            {
+                                jd.PendingOemFanManual = false;
+                                jd.PowerTrayModifiedOemFanManual = false;
+                                jd.RequestedManualFanRpm = null;
+                                jd.LastFanRecoveryReason = null;
+                                jd.LastFanRecoveryError = null;
+                                bool presetMatchesOrig = string.IsNullOrWhiteSpace(jd.OriginalOemPerfMode) ||
+                                    string.Equals(jd.OriginalOemPerfMode, rollbackPreset.ToString(), StringComparison.OrdinalIgnoreCase);
+                                if (presetMatchesOrig)
+                                {
+                                    jd.PowerTrayModifiedOemFan = false;
+                                    jd.LastConfirmedOemPerfPreset = null;
+                                }
+                                else
+                                {
+                                    // Preserve separate preset debt if emergency rollback had to use Balanced instead of original (F04).
+                                    jd.PowerTrayModifiedOemFan = true;
+                                    jd.LastConfirmedOemPerfPreset = rollbackPreset.ToString();
+                                }
+                                jd.RefreshAggregatePendingFlag();
+                                if (!jd.HasPendingTransaction) jd.PendingDescription = null;
+                                _journal.TrySave(jd, out _);
+                            }
+                            else
+                            {
+                                jd.LastFanRecoveryReason = "Manual fan write failed; automatic return to Auto could not be confirmed.";
+                                jd.LastFanRecoveryAttemptUtc = DateTimeOffset.UtcNow;
+                                jd.LastFanRecoveryError = revertErr;
+                                _journal.TrySave(jd, out _);
+                            }
+                        }
+                    }
+                }
+            }
+            return OperationResult.Failed(nameof(SafeOperationId.SetOemFanManualRpm), writeErr, rolledBack: reverted);
+        }
+
+        // If an Auto release or revocation arrived while our manual write was in flight, immediately release back to Auto (F05)!
+        if (generation != Interlocked.Read(ref _fanGeneration) || stillAuthorized?.Invoke() == false)
+        {
+            bool revertedLate;
+            lock (_fanDispatchLock)
+            {
+                Interlocked.Increment(ref _fanGeneration);
+                revertedLate = _razerOem.TrySetFanAuto(rollbackPreset, out _);
+            }
+            if (revertedLate)
+            {
+                lock (_txLock)
+                {
+                    if (TryBeginTx(out IDisposable? scope, out JournalReadResult reread, out _))
+                    {
+                        using (scope)
+                        {
+                            if (reread.IsReadable)
+                            {
+                                reread.Data.PendingOemFanManual = false;
+                                reread.Data.PowerTrayModifiedOemFanManual = false;
+                                reread.Data.RequestedManualFanRpm = null;
+                                reread.Data.RefreshAggregatePendingFlag();
+                                if (!reread.Data.HasPendingTransaction) reread.Data.PendingDescription = null;
+                                _journal.TrySave(reread.Data, out _);
+                            }
+                        }
+                    }
+                }
+            }
+            return OperationResult.Failed(nameof(SafeOperationId.SetOemFanManualRpm),
+                "Manual fan write was superseded by Auto while in flight.", rolledBack: revertedLate);
+        }
+
+        // Phase 3: Commit verified manual state to journal under _txLock.
+        string? commitErr = null;
+        bool committed = false;
+        lock (_txLock)
+        {
+            if (TryBeginTx(out IDisposable? scope, out JournalReadResult reread, out string lockErr))
+            {
+                using (scope)
+                {
+                    if (reread.IsReadable)
+                    {
+                        RecoveryJournalData jd = reread.Data;
+                        jd.PowerTrayModifiedOemFan = true;
+                        jd.PowerTrayModifiedOemFanManual = true;
+                        jd.PendingOemFanManual = false;
+                        jd.LastConfirmedOemPerfPreset = "Custom";
+                        jd.RefreshAggregatePendingFlag();
+                        if (!jd.HasPendingTransaction) jd.PendingDescription = null;
+                        committed = _journal.TrySave(jd, out commitErr);
                     }
                     else
                     {
-                        journalData.LastFanRecoveryReason = "Manual fan write failed; automatic return to Auto could not be confirmed.";
-                        journalData.LastFanRecoveryAttemptUtc = DateTimeOffset.UtcNow;
-                        journalData.LastFanRecoveryError = revertErr;
-                        _journal.TrySave(journalData, out _);
+                        commitErr = FormatUnreadableJournalReason(reread);
                     }
-                    return OperationResult.Failed(nameof(SafeOperationId.SetOemFanManualRpm), writeErr, rolledBack: reverted);
                 }
-
-                journalData.PowerTrayModifiedOemFan = true;
-                journalData.PowerTrayModifiedOemFanManual = true;
-                journalData.PendingOemFanManual = false;
-                journalData.RefreshAggregatePendingFlag();
-                if (!journalData.HasPendingTransaction) journalData.PendingDescription = null;
-                if (!_journal.TrySave(journalData, out string commitErr))
-                {
-                    // Journal commit failed after a live manual write -> attempt immediate Auto revert.
-                    bool reverted;
-                    lock (_fanDispatchLock)
-                    {
-                        Interlocked.Increment(ref _fanGeneration);
-                        reverted = _razerOem.TrySetFanAuto(RazerSafePerfPreset.Balanced, out _);
-                    }
-                    return OperationResult.Failed(nameof(SafeOperationId.SetOemFanManualRpm),
-                        $"Manual fan set but journal commit failed: {commitErr}", rolledBack: reverted);
-                }
-
-                return OperationResult.Ok(nameof(SafeOperationId.SetOemFanManualRpm), $"Manual fan speed set to {rpm:N0} RPM and verified (thermal watchdog active).");
+            }
+            else
+            {
+                commitErr = lockErr;
             }
         }
+
+        if (!committed)
+        {
+            bool reverted;
+            lock (_fanDispatchLock)
+            {
+                Interlocked.Increment(ref _fanGeneration);
+                reverted = _razerOem.TrySetFanAuto(rollbackPreset, out _);
+            }
+            return OperationResult.Failed(nameof(SafeOperationId.SetOemFanManualRpm),
+                $"Manual fan set but journal commit failed: {commitErr}", rolledBack: reverted);
+        }
+
+        return OperationResult.Ok(nameof(SafeOperationId.SetOemFanManualRpm), $"Manual fan speed set to {rpm:N0} RPM and verified (thermal watchdog active).");
     }
 
     public OperationResult SetOemPerfPreset(RazerSafePerfPreset preset, SafeCoreContext ctx)
@@ -354,6 +484,7 @@ public sealed partial class SafeExecutor
 
                 // Verified OEM Auto curve is now active; clear manual fan obligation separately from perf preset.
                 journalData.PowerTrayModifiedOemFan = true;
+                journalData.LastConfirmedOemPerfPreset = preset.ToString();
                 journalData.PendingOemPerfPreset = false;
                 journalData.PowerTrayModifiedOemFanManual = false;
                 journalData.PendingOemFanManual = false;
@@ -615,12 +746,31 @@ public sealed partial class SafeExecutor
     }
 
     /// <summary>
+    /// Checks whether a persisted fan safety obligation positively matches the currently attached
+    /// computer identity. Foreign or missing-identity records must be quarantined rather than
+    /// automatically dispatched through the emergency retry path (F01).
+    /// </summary>
+    public bool DoesPersistedFanObligationMatchCurrentDevice(RecoveryJournalData journal)
+    {
+        if (journal is null || !journal.HasCapturedDeviceIdentity)
+        {
+            return false;
+        }
+        return journal.MatchesDevice(_sysInfo.ReadFingerprint());
+    }
+
+    /// <summary>
     /// Emergency safety fallback used by the thermal watchdog, sleep/resume hooks, exit, and opt-out paths.
     /// Runs on a dedicated _fanEmergencyLock (never blocked behind slow Windows scheme/display/registry
     /// transactions on _txLock) and always permits a live Auto revert on a verified device (F02).
+    /// When requireMatchingJournalIdentity is true (inherited persisted obligation after restart),
+    /// re-verifies device identity immediately before writing or clearing the journal (F01).
     /// NEVER clears unrelated resource pending flags or unrelated performance preset obligations.
     /// </summary>
-    public OperationResult EmergencyRevertFanToAuto(string triggerReason)
+    public OperationResult EmergencyRevertFanToAuto(
+        string triggerReason,
+        bool requireMatchingJournalIdentity = false,
+        bool onlyIfActiveOrManual = false)
     {
         lock (_fanEmergencyLock)
         {
@@ -629,11 +779,59 @@ public sealed partial class SafeExecutor
                 AccessLevel.Level0Monitoring, true, true, false, true, false, false, true, true, PowerSourceKind.Unknown);
             _safeCore.Validate(SafeOperationId.RestoreOemHardwareControls, emergencyCtx);
 
+            // Only read the journal BEFORE dispatching hardware Auto when verifying inherited identity (F01)
+            // or checking whether an idle Auto button click is a no-op (F04 / Probe 06).
+            // Live emergency reverts must NEVER block behind a routine transaction holding the journal mutex (F02)!
+            if (requireMatchingJournalIdentity)
+            {
+                JournalReadResult preRead = _journal.ReadDetailed();
+                if (!preRead.IsReadable || !DoesPersistedFanObligationMatchCurrentDevice(preRead.Data))
+                {
+                    return OperationResult.Failed(nameof(SafeOperationId.RestoreOemHardwareControls),
+                        "Recorded device identity does not match or is missing; refusing automatic fan writes to unverified hardware.");
+                }
+            }
+
             if (_razerOem is null || !_razerOem.IsVerifiedBlade16Available)
             {
                 return OperationResult.Failed(nameof(SafeOperationId.RestoreOemHardwareControls),
                     "The Blade fan controller is unavailable. Auto is unconfirmed. Check the device in Razer Synapse.");
             }
+
+            // When called without an active local session or journal manual obligation (e.g. clicking Auto while
+            // already in OEM Auto + Silent), preserve the current preset as a verified no-op with zero writes (F04 / Probe 06).
+            if (onlyIfActiveOrManual)
+            {
+                bool hasJournalManualObligation = false;
+                if (_journal.TryAcquireTransactionScope(TimeSpan.FromMilliseconds(350), out IDisposable? preScope, out _, out _))
+                {
+                    using (preScope)
+                    {
+                        JournalReadResult preRead = _journal.ReadDetailed();
+                        hasJournalManualObligation = preRead.IsReadable && preRead.Data.HasFanSafetyObligation;
+                    }
+                }
+                if (!hasJournalManualObligation)
+                {
+                    if (!Monitor.TryEnter(_fanDispatchLock, TimeSpan.FromMilliseconds(500)))
+                        return OperationResult.Failed(nameof(SafeOperationId.RestoreOemHardwareControls),
+                            "Fan command still in progress. Auto remains pending.");
+                    try
+                    {
+                        if (_razerOem.TryReadDualZonePerfAndFanMode(out RazerDualZoneFanModeState? liveDual) &&
+                            liveDual is { BothZonesConfirmedAuto: true })
+                        {
+                            return OperationResult.Ok(nameof(SafeOperationId.RestoreOemHardwareControls),
+                                $"Fans are already on OEM Auto ({liveDual.Zone1PerfMode}); current preset preserved.", verified: true);
+                        }
+                    }
+                    finally { Monitor.Exit(_fanDispatchLock); }
+                }
+            }
+
+            // True emergency releases always command Balanced + Auto (higher cooling curve than Silent under >=82 C),
+            // and preserve any separate OriginalOemPerfMode debt in the journal for later Restore (F04 / Slice A).
+            const RazerSafePerfPreset targetPreset = RazerSafePerfPreset.Balanced;
 
             bool ok;
             string err;
@@ -644,7 +842,7 @@ public sealed partial class SafeExecutor
                         "Fan command still in progress. Auto remains pending.");
                 try
                 {
-                    ok = _razerOem.TrySetFanAuto(RazerSafePerfPreset.Balanced, out err);
+                    ok = _razerOem.TrySetFanAuto(targetPreset, out err);
                 }
                 finally { Monitor.Exit(_fanDispatchLock); }
             }
@@ -674,6 +872,18 @@ public sealed partial class SafeExecutor
                     }
 
                     RecoveryJournalData data = read.Data;
+                    // Never clear a foreign device's persisted fan obligation even after a live release (F01).
+                    if (data.HasCapturedDeviceIdentity && !data.MatchesDevice(_sysInfo.ReadFingerprint()))
+                    {
+                        return OperationResult.Ok(nameof(SafeOperationId.RestoreOemHardwareControls),
+                            $"{triggerReason} (Fans confirmed OEM Auto; preserved foreign device recovery record untouched.)", verified: true);
+                    }
+                    if (requireMatchingJournalIdentity && !data.HasCapturedDeviceIdentity)
+                    {
+                        return OperationResult.Failed(nameof(SafeOperationId.RestoreOemHardwareControls),
+                            "Recorded device identity is missing; preserved recovery journal untouched.");
+                    }
+
                     data.PowerTrayModifiedOemFanManual = false;
                     data.PendingOemFanManual = false;
                     data.RequestedManualFanRpm = null;
@@ -681,12 +891,18 @@ public sealed partial class SafeExecutor
                     data.LastFanRecoveryError = null;
                     data.LastFanRecoveryAttemptUtc = DateTimeOffset.UtcNow;
 
-                    // Only clear PowerTrayModifiedOemFan if original preset was Balanced (or never recorded).
-                    if (string.Equals(data.OriginalOemPerfMode, "Balanced", StringComparison.OrdinalIgnoreCase) ||
+                    // Only clear PowerTrayModifiedOemFan if targetPreset matched original (or original was never recorded).
+                    if (string.Equals(data.OriginalOemPerfMode, targetPreset.ToString(), StringComparison.OrdinalIgnoreCase) ||
                         string.IsNullOrWhiteSpace(data.OriginalOemPerfMode))
                     {
                         data.PowerTrayModifiedOemFan = false;
                         data.PendingOemPerfPreset = false;
+                        data.LastConfirmedOemPerfPreset = null;
+                    }
+                    else
+                    {
+                        data.PowerTrayModifiedOemFan = true;
+                        data.LastConfirmedOemPerfPreset = targetPreset.ToString();
                     }
 
                     data.RefreshAggregatePendingFlag();
@@ -714,15 +930,22 @@ public sealed partial class SafeExecutor
 
     public bool TryPersistFanRecoveryObligation(string reason, int? requestedRpm, string? lastError, out string error)
     {
-        lock (_txLock)
+        // Use bounded _txLock + journal lock waits so a stalled transaction never blocks recovery bookkeeping (F05).
+        if (!Monitor.TryEnter(_txLock, TimeSpan.FromMilliseconds(500)))
         {
-            if (!TryBeginTx(out IDisposable? scope, out JournalReadResult read, out error))
+            error = "Another transaction is holding the recovery lock; obligation persistence deferred.";
+            return false;
+        }
+        try
+        {
+            if (!_journal.TryAcquireTransactionScope(TimeSpan.FromMilliseconds(500), out IDisposable? scope, out error, out _))
             {
                 return false;
             }
 
             using (scope)
             {
+                JournalReadResult read = _journal.ReadDetailed();
                 if (!read.IsReadable)
                 {
                     error = FormatUnreadableJournalReason(read);
@@ -741,12 +964,17 @@ public sealed partial class SafeExecutor
                 return _journal.TrySave(data, out error);
             }
         }
+        finally
+        {
+            Monitor.Exit(_txLock);
+        }
     }
 
     /// <summary>
     /// Verifies BOTH Razer EC fan zones (Zone 1 &amp; Zone 2) read "Auto" with zero EC writes,
-    /// then clears the manual-fan safety obligation from the recovery journal so yielding to
-    /// an external controller (e.g. Razer Synapse) never leaves an orphaned recovery obligation.
+    /// then clears the manual-fan safety obligation from the recovery journal and reconciles preset
+    /// ownership so yielding to an external controller (e.g. Razer Synapse selecting Auto + Silent)
+    /// does not leave stale preset debt that later overwrites the external choice (F04 / Probe 21).
     /// </summary>
     public bool TryClearVerifiedExternalFanAutoObligation(out string error)
     {
@@ -758,7 +986,9 @@ public sealed partial class SafeExecutor
                 return false;
             }
 
-            if (!_razerOem.TryConfirmBothZonesFanAuto())
+            bool dualOk = _razerOem.TryReadDualZonePerfAndFanMode(out RazerDualZoneFanModeState? dualState);
+            bool bothAuto = dualOk && dualState is { BothZonesConfirmedAuto: true };
+            if (!bothAuto && !_razerOem.TryConfirmBothZonesFanAuto())
             {
                 error = "Both EC fan zones (Zone 1 and Zone 2) did not confirm Auto.";
                 return false;
@@ -789,6 +1019,25 @@ public sealed partial class SafeExecutor
                 data.LastFanRecoveryReason = null;
                 data.LastFanRecoveryError = null;
                 data.LastFanRecoveryAttemptUtc = DateTimeOffset.UtcNow;
+
+                // Reconcile preset ownership on external Auto handoff (F04 / Probe 21):
+                // If an external controller set Auto (e.g. Synapse chose Silent) and Power Tray did not
+                // have an active independent preset matching that live value, yield preset ownership so
+                // a later Restore will not overwrite the user's new external preset back to Balanced.
+                if (data.PowerTrayModifiedOemFan && !data.PendingOemPerfPreset)
+                {
+                    bool externalChoseNewPreset = dualState is null ||
+                        string.Equals(data.LastConfirmedOemPerfPreset, "Custom", StringComparison.OrdinalIgnoreCase) ||
+                        string.IsNullOrWhiteSpace(data.LastConfirmedOemPerfPreset) ||
+                        !string.Equals(dualState.Zone1PerfMode, data.LastConfirmedOemPerfPreset, StringComparison.OrdinalIgnoreCase);
+                    if (externalChoseNewPreset)
+                    {
+                        data.PowerTrayModifiedOemFan = false;
+                        data.LastConfirmedOemPerfPreset = null;
+                        data.OriginalOemPerfMode = null;
+                    }
+                }
+
                 data.RefreshAggregatePendingFlag();
                 if (!data.HasPendingTransaction)
                 {

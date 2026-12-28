@@ -122,8 +122,7 @@ public sealed class Win32BatteryReader : IBatteryReader
 
     private readonly object _historyLock = new();
     private readonly object _deviceCacheLock = new();
-    private bool? _lastAc;
-    private readonly Queue<(DateTimeOffset TimestampUtc, uint CapacityMwh)> _capacityHistory = new();
+    private readonly BatteryCapacityTrendAnalyzer _trendAnalyzer = new(TimeSpan.FromSeconds(90));
     private string? _cachedDevicePath;
 
     public void InvalidateCache(bool clearCapacityHistory = true)
@@ -136,7 +135,7 @@ public sealed class Win32BatteryReader : IBatteryReader
         {
             lock (_historyLock)
             {
-                _capacityHistory.Clear();
+                _trendAnalyzer.Reset();
             }
         }
     }
@@ -304,11 +303,21 @@ public sealed class Win32BatteryReader : IBatteryReader
         }
 
         double trendSeconds = 0;
-        long? capacityDeltaMwh = currentMwh.IsAvailable && !relativeUnits && isAc.IsAvailable
-            ? RecordAndMeasureCapacityDelta(DateTimeOffset.UtcNow, currentMwh.Value, isAc.Value, out trendSeconds)
-            : null;
+        long? capacityDeltaMwh = null;
+        long? recentDeltaMwh = null;
+        if (currentMwh.IsAvailable && !relativeUnits && isAc.IsAvailable)
+        {
+            lock (_historyLock)
+            {
+                (capacityDeltaMwh, recentDeltaMwh, trendSeconds) =
+                    _trendAnalyzer.RecordAndMeasure(DateTimeOffset.UtcNow, currentMwh.Value, isAc.Value);
+            }
+        }
 
-        if (rateMw.IsAvailable && rateMw.Value == 0 && trendSeconds >= 15 &&
+        bool trendReversed = recentDeltaMwh.HasValue && capacityDeltaMwh.HasValue &&
+            ((recentDeltaMwh.Value >= 2 && capacityDeltaMwh.Value <= -2) ||
+             (recentDeltaMwh.Value <= -2 && capacityDeltaMwh.Value >= 2));
+        if (rateMw.IsAvailable && rateMw.Value == 0 && !trendReversed && trendSeconds >= 15 &&
             capacityDeltaMwh is <= -2 or >= 2)
         {
             rateMw = Measurement<long>.Ok((long)Math.Round(capacityDeltaMwh.Value * 3600.0 / trendSeconds),
@@ -324,7 +333,8 @@ public sealed class Win32BatteryReader : IBatteryReader
                 ioctlDischarging: discharging,
                 ntCharging: ntCharging,
                 ntDischarging: ntDischarging,
-                observedCapacityDeltaMwh: capacityDeltaMwh);
+                observedCapacityDeltaMwh: capacityDeltaMwh,
+                recentCapacityDeltaMwh: recentDeltaMwh);
 
             charging = resolvedCharging;
             discharging = resolvedDischarging;
@@ -342,45 +352,11 @@ public sealed class Win32BatteryReader : IBatteryReader
             isAc, percent, voltageMv, rateMw, currentMwh, fullMwh, designMwh,
             healthPct, runtimeMin, charging, discharging, critical, present, relativeUnits,
             HasCapacityTrend: capacityDeltaMwh is <= -2 or >= 2 ||
+                recentDeltaMwh is <= -2 or >= 2 ||
                 (capacityDeltaMwh == 0 && rateMw.IsAvailable && rateMw.Value == 0))
         {
             AwaitingAcDirection = true
         };
-    }
-
-    private long? RecordAndMeasureCapacityDelta(DateTimeOffset nowUtc, uint currentMwh, bool ac, out double seconds)
-    {
-        seconds = 0;
-        lock (_historyLock)
-        {
-            if (_lastAc != ac) _capacityHistory.Clear();
-            _lastAc = ac;
-            // Keep a rolling 90-second mWh history so coarse 10–15 mWh fuel gauges confirm light AC trickle cleanly (reset on backward clock jump).
-            if (_capacityHistory.Count > 0 && nowUtc < _capacityHistory.Last().TimestampUtc)
-            {
-                _capacityHistory.Clear();
-            }
-
-            _capacityHistory.Enqueue((nowUtc, currentMwh));
-            while (_capacityHistory.Count > 0 && (nowUtc - _capacityHistory.Peek().TimestampUtc) > TimeSpan.FromSeconds(90))
-            {
-                _capacityHistory.Dequeue();
-            }
-
-            if (_capacityHistory.Count < 2)
-            {
-                return null;
-            }
-
-            var oldest = _capacityHistory.Peek();
-            if ((nowUtc - oldest.TimestampUtc) < TimeSpan.FromSeconds(3))
-            {
-                return null;
-            }
-
-            seconds = (nowUtc - oldest.TimestampUtc).TotalSeconds;
-            return (long)currentMwh - (long)oldest.CapacityMwh;
-        }
     }
 
     private static void TryReadNtBatteryState(

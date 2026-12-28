@@ -11,6 +11,8 @@ public sealed record ChargeReport(string Status, string Evidence, string? Event 
 
 public sealed class ChargeDiagnostics
 {
+    public const double MaxHiddenSampleWindowSeconds = 90.0;
+
     private readonly Queue<(DateTimeOffset At, uint Energy)> _points = new();
     private (long Generation, bool Online)? _connection;
     private int? _lastKnownClass;
@@ -18,6 +20,8 @@ public sealed class ChargeDiagnostics
     private uint _initial, _previous;
     private string _state = "";
     private bool _losing;
+    private bool _sampleEpisodeStarted;
+    private bool _sampleEpisodeExhausted;
     public void Reset()
     {
         _points.Clear();
@@ -25,6 +29,9 @@ public sealed class ChargeDiagnostics
         _lastKnownClass = null;
         _state = "";
         _losing = false;
+        _sampleEpisodeStarted = false;
+        _sampleEpisodeExhausted = false;
+        _sampleUntil = default;
         _lastRise = _lastDrop = default;
     }
 
@@ -95,7 +102,11 @@ public sealed class ChargeDiagnostics
         if (!ac) state = "Disconnected";
         else if (deficit)
         {
-            if (!_losing) _sampleUntil = now.AddSeconds(60);
+            if (!_sampleEpisodeStarted)
+            {
+                _sampleEpisodeStarted = true;
+                _sampleUntil = now.AddSeconds(60);
+            }
             state = "Sustained loss";
             _losing = true;
         }
@@ -104,6 +115,8 @@ public sealed class ChargeDiagnostics
             state = (now - _lastRise).TotalSeconds < 30 ? "Gaining charge" : "Capacity flat";
             if (_losing) state = "Recovery · " + state;
             _losing = false;
+            _sampleEpisodeStarted = false;
+            _sampleEpisodeExhausted = false;
             _sampleUntil = default;
         }
         else if (_losing && !falling) state = "Checking recovery";
@@ -116,7 +129,11 @@ public sealed class ChargeDiagnostics
                 state = "Capacity falling";
                 if (_initial - (double)cap >= 100 && (!neutralAtCap || loss >= 3.0))
                 {
-                    if (!_losing) _sampleUntil = now.AddSeconds(90);
+                    if (!_sampleEpisodeStarted)
+                    {
+                        _sampleEpisodeStarted = true;
+                        _sampleUntil = now.AddSeconds(MaxHiddenSampleWindowSeconds);
+                    }
                     _losing = true;
                 }
             }
@@ -132,9 +149,15 @@ public sealed class ChargeDiagnostics
             ? $"{source} · {state} · {cap / 1000.0:F3} Wh ({delta})" : null;
         _state = plain;
         string trend = span < 15 ? "Sampling" : $"{-loss:+0.0;-0.0;0.0} W over {span:F0} s";
-        // Only enable bounded background D0 load sampling while actively investigating a 100 W AC loss,
-        // never for 2 minutes on healthy charging reconnects or at-cap trickle ticks.
-        bool shouldSampleLoad = ac && effectiveClass == 100 && (deficit || (_losing && now < _sampleUntil));
+        // Strictly cap background hidden load sampling per loss episode so a continuing deficit can NEVER
+        // hold SampleLoad=true indefinitely (F16 / Probe 10). Once expired, stays off until recovery or new connection.
+        if (_sampleEpisodeStarted && now >= _sampleUntil)
+        {
+            _sampleEpisodeExhausted = true;
+        }
+        bool shouldSampleLoad = ac && effectiveClass == 100 &&
+            _sampleEpisodeStarted && !_sampleEpisodeExhausted &&
+            (_losing || deficit) && now < _sampleUntil;
         return new($"{source} · {state}",
             $"Battery {trend} · {delta} since baseline · Input watts unmeasured",
             entry, deficit ? loss : null, shouldSampleLoad, stable);

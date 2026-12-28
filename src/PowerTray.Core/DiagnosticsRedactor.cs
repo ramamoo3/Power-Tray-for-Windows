@@ -17,6 +17,12 @@ public static class DiagnosticsRedactor
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
         TimeSpan.FromMilliseconds(250));
 
+    // Scrub bare non-allowlisted *.exe basenames in audit/log/decision strings (F21).
+    private static readonly Regex BareExecutableNameRegex = new(
+        @"(?:(?<=[/\s""'(:=,\[\{])|^)([A-Za-z0-9][A-Za-z0-9._-]{0,127}\.exe)\b",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(250));
+
     private static readonly Regex UsersPathRegex = new(
         @"(?i)([a-z]:\\{1,2}Users\\{1,2})([^\\/:*?""<>|\r\n]+)",
         RegexOptions.Compiled);
@@ -30,9 +36,25 @@ public static class DiagnosticsRedactor
         "chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "spotify.exe",
         "code.exe", "cursor.exe", "slack.exe", "notion.exe", "obsidian.exe",
         "discord.exe", "whatsapp.exe", "chatgpt.exe", "antigravity.exe",
-        "ollama.exe", "ollama app.exe", "lm studio.exe", "blender.exe",
-        "fusion360.exe", "lghub_system_tray.exe", "whisperwindows.exe",
+        "ollama.exe", "ollama app.exe", "ollama_llama_server.exe", "llama-server.exe",
+        "lm studio.exe", "lmstudio.exe", "blender.exe", "fusion360.exe",
+        "lghub_system_tray.exe", "whisperwindows.exe",
         "powertray.exe", "powertray.cli.exe",
+    };
+
+    private static readonly HashSet<string> SystemProcessAllowlist = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "dwm.exe", "csrss.exe", "explorer.exe", "searchhost.exe", "shellexperiencehost.exe",
+        "startmenuexperiencehost.exe", "textinputhost.exe", "applicationframehost.exe",
+        "windowsterminal.exe", "powershell.exe", "pwsh.exe", "cmd.exe", "conhost.exe",
+        "svchost.exe", "msedgewebview2.exe", "nvcontainer.exe", "nvidia overlay.exe",
+        "rzsynapse.exe", "razer synapse 3.exe", "system", "idle",
+    };
+
+    private static readonly HashSet<string> StandardPowerSchemeNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Balanced", "Power saver", "High performance", "Ultimate Performance",
+        "Power Tray", "Power Tray Managed",
     };
 
     public static string RedactText(string input, string? userName = null, string? machineName = null)
@@ -43,6 +65,13 @@ public static class DiagnosticsRedactor
         }
 
         string result = ExecutablePathRegex.Replace(input, "[REDACTED_APP].exe");
+        result = BareExecutableNameRegex.Replace(result, static m =>
+        {
+            string exe = m.Groups[1].Value;
+            return PublicAppAllowlist.Contains(exe) || SystemProcessAllowlist.Contains(exe)
+                ? exe
+                : "[REDACTED_APP].exe";
+        });
         result = UsersPathRegex.Replace(result, "$1<REDACTED>");
         result = SerialLineRegex.Replace(result, "$1<REDACTED>$3");
 
@@ -118,8 +147,73 @@ public static class DiagnosticsRedactor
     }
 
     /// <summary>
-    /// Builds an allowlisted, privacy-safe diagnostics JSON document shared by both GUI and CLI exports (F20).
-    /// Raw HKCU executable paths and arbitrary local directory trees are never serialized.
+    /// Sanitizes process labels such as active VRAM holders ("SecretTool (512 MB)" or "PrivateApp.exe")
+    /// so non-allowlisted local executable names never leak into exported support bundles (F21).
+    /// </summary>
+    public static string SanitizeProcessLabelForExport(string? rawLabel)
+    {
+        if (string.IsNullOrWhiteSpace(rawLabel))
+        {
+            return "[EMPTY_PROC]";
+        }
+
+        string trimmed = rawLabel.Trim();
+        string processPart = trimmed;
+        string suffix = string.Empty;
+        int parenIdx = trimmed.IndexOf(" (", StringComparison.Ordinal);
+        if (parenIdx > 0 && trimmed.EndsWith(')'))
+        {
+            processPart = trimmed[..parenIdx].Trim();
+            suffix = trimmed[parenIdx..];
+        }
+
+        string baseName = Path.GetFileName(processPart);
+        string candidateExe = baseName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+            ? baseName
+            : baseName + ".exe";
+
+        if (PublicAppAllowlist.Contains(candidateExe) ||
+            SystemProcessAllowlist.Contains(candidateExe) ||
+            SystemProcessAllowlist.Contains(baseName))
+        {
+            return $"{baseName}{suffix}";
+        }
+
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(baseName.ToUpperInvariant()));
+        return $"[REDACTED_PROC#{Convert.ToHexString(hash)[..8]}]{suffix}";
+    }
+
+    private static readonly Guid BuiltInPowerSaverGuid = new("a1841308-3541-4fab-bc81-f71556f20b4a");
+    private static readonly Guid BuiltInHighPerformanceGuid = new("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
+
+    /// <summary>
+    /// Preserves well-known Windows and Power Tray power-scheme names while hashing custom
+    /// user-authored scheme names so personal or company labels are not leaked in exports (F21).
+    /// </summary>
+    public static string? SanitizePowerSchemeNameForExport(string? schemeName, Guid? schemeGuid = null)
+    {
+        if (string.IsNullOrWhiteSpace(schemeName))
+        {
+            return schemeName;
+        }
+
+        string trimmed = schemeName.Trim();
+        if (StandardPowerSchemeNames.Contains(trimmed))
+        {
+            return trimmed;
+        }
+
+        if (schemeGuid == WindowsPowerGuids.BalancedScheme) return "Balanced";
+        if (schemeGuid == BuiltInPowerSaverGuid) return "Power saver";
+        if (schemeGuid == BuiltInHighPerformanceGuid) return "High performance";
+
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(trimmed.ToUpperInvariant()));
+        return $"[CUSTOM_SCHEME#{Convert.ToHexString(hash)[..8]}]";
+    }
+
+    /// <summary>
+    /// Builds an allowlisted, privacy-safe diagnostics JSON document shared by both GUI and CLI exports (F20/F21).
+    /// Raw HKCU executable paths, private basenames, custom power-scheme labels, and arbitrary local directory trees are never serialized.
     /// </summary>
     public static string SerializeSafeDiagnosticsExport(
         string version,
@@ -146,10 +240,55 @@ public static class DiagnosticsRedactor
             p.IsRecommendedIntegrated,
         }).ToList();
 
+        var sanitizedGpus = inventory.Gpus.Select(g => g with
+        {
+            ActiveVramProcesses = g.ActiveVramProcesses?.Select(SanitizeProcessLabelForExport).ToList(),
+            ActiveVramRecords = g.ActiveVramRecords?.Select(r => new GpuProcessVramRecord(
+                Pid: 0,
+                ProcessName: SanitizeProcessLabelForExport(r.ProcessName),
+                DedicatedVramMb: r.DedicatedVramMb,
+                SampledAtUtc: r.SampledAtUtc,
+                StartTimeUtcTicks: null,
+                AdapterInstanceId: null)).ToList(),
+        }).ToList();
+
+        var sanitizedDisplayModes = inventory.CurrentDisplayModes
+            .Select(m => m with { MonitorDevicePath = null })
+            .ToList();
+        var sanitizedAvailableHz = inventory.AvailablePrimaryRefreshRates
+            .Select(m => m with { MonitorDevicePath = null })
+            .ToList();
+
+        var sanitizedSchemes = inventory.PowerSchemes.Select(s => s with
+        {
+            Name = SanitizePowerSchemeNameForExport(s.Name, s.Guid) ?? "[CUSTOM_SCHEME]",
+        }).ToList();
+
+        PowerPlanSettingsSnapshot? sanitizedActiveSettings = inventory.ActivePowerSettings is null
+            ? null
+            : inventory.ActivePowerSettings with
+            {
+                SchemeName = SanitizePowerSchemeNameForExport(inventory.ActivePowerSettings.SchemeName, inventory.ActivePowerSettings.SchemeGuid) ?? "[CUSTOM_SCHEME]",
+            };
+
         var sanitizedJournalPrefTokens = journalOriginalGpuPreferenceKeys
             .Select(SanitizeExecutablePathForExport)
             .OrderBy(t => t, StringComparer.Ordinal)
             .ToList();
+
+        var sanitizedAudit = safeCoreAudit
+            .Select(line => RedactText(line, userName, machineName))
+            .ToList();
+
+        GovernorDecision? sanitizedDecision = recentDecision is null
+            ? null
+            : recentDecision with
+            {
+                Headline = RedactText(recentDecision.Headline, userName, machineName),
+                Reasons = recentDecision.Reasons.Select(r => RedactText(r, userName, machineName)).ToList(),
+                Warnings = recentDecision.Warnings.Select(w => RedactText(w, userName, machineName)).ToList(),
+                SupplyWarning = recentDecision.SupplyWarning is null ? null : RedactText(recentDecision.SupplyWarning, userName, machineName),
+            };
 
         var payload = new
         {
@@ -164,12 +303,12 @@ public static class DiagnosticsRedactor
                 inventory.OsArchitecture,
                 inventory.BiosReleaseDate,
                 inventory.CpuTopology,
-                inventory.Gpus,
-                inventory.CurrentDisplayModes,
-                inventory.AvailablePrimaryRefreshRates,
+                Gpus = sanitizedGpus,
+                CurrentDisplayModes = sanitizedDisplayModes,
+                AvailablePrimaryRefreshRates = sanitizedAvailableHz,
                 inventory.RazerUsbDevices,
-                inventory.PowerSchemes,
-                inventory.ActivePowerSettings,
+                PowerSchemes = sanitizedSchemes,
+                ActivePowerSettings = sanitizedActiveSettings,
                 inventory.Conflicts,
                 GpuPreferences = sanitizedPrefs,
                 inventory.Battery,
@@ -182,11 +321,11 @@ public static class DiagnosticsRedactor
                 HasPendingTransaction = journalHasPending,
                 HasFanSafetyObligation = journalHasFanObligation,
                 HasAnyRecordedChanges = journalHasRecordedChanges,
-                OriginalActiveSchemeName = journalOriginalSchemeName,
+                OriginalActiveSchemeName = SanitizePowerSchemeNameForExport(journalOriginalSchemeName),
                 TrackedGpuPreferenceTokens = sanitizedJournalPrefTokens,
             },
-            SafeCoreAudit = safeCoreAudit,
-            RecentDecision = recentDecision,
+            SafeCoreAudit = sanitizedAudit,
+            RecentDecision = sanitizedDecision,
         };
 
         string json = JsonSerializer.Serialize(payload, JsonDefaults.Options);

@@ -5,7 +5,7 @@
 ; Cancels uninstall cleanly (leaving files, registry, and recovery journal intact) if restore fails.
 
 #ifndef AppVersion
-  #define AppVersion "1.6.7"
+  #define AppVersion "1.6.8"
 #endif
 #ifndef PublishDir
   #define PublishDir "..\dist\publish-x64"
@@ -26,11 +26,11 @@ AppUpdatesURL=https://github.com/ramamoo3/Power-Tray-for-Windows/releases
 DefaultDirName={localappdata}\Programs\PowerTray
 DefaultGroupName=Power Tray for Windows
 DisableProgramGroupPage=yes
+; Strict per-user installation scope matching per-user recovery journal & config (F42).
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=commandline
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0.19041
+MinVersion=10.0.22000
 OutputDir={#OutputDir}
 OutputBaseFilename=PowerTray-Setup-{#AppVersion}-x64
 SetupIconFile=..\assets\branding\powertray-icon.ico
@@ -59,7 +59,8 @@ Name: "{autoprograms}\Power Tray for Windows"; Filename: "{app}\PowerTray.exe"; 
 Name: "{autodesktop}\Power Tray for Windows"; Filename: "{app}\PowerTray.exe"; IconFilename: "{app}\PowerTray.exe"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PowerTray"; ValueData: """{app}\PowerTray.exe"" --minimized"; Flags: uninsdeletevalue; Tasks: startup
+; Ownership-verified removal is performed in CurUninstallStepChanged so another install's Run entry is never deleted (F42).
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PowerTray"; ValueData: """{app}\PowerTray.exe"" --minimized"; Tasks: startup
 
 [Run]
 Filename: "{app}\PowerTray.exe"; Description: "Launch Power Tray for Windows"; Flags: nowait postinstall skipifsilent
@@ -137,4 +138,26 @@ begin
   end;
 
   Result := True;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  RunVal: string;
+  ExpectedExe: string;
+begin
+  if CurUninstallStep = usPostUninstall then
+  begin
+    if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'PowerTray', RunVal) then
+    begin
+      ExpectedExe := ExpandConstant('{app}\PowerTray.exe');
+      if Pos(Lowercase(ExpectedExe), Lowercase(RunVal)) > 0 then
+      begin
+        RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'PowerTray');
+      end
+      else
+      begin
+        Log('Preserved HKCU Run\PowerTray pointing to a different installation: ' + RunVal);
+      end;
+    end;
+  end;
 end;

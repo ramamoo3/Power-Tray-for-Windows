@@ -220,7 +220,14 @@ public sealed class SafeCore
 
         // Default-deny power-source restriction:
         // Policies requiring full power (!AllowOnLimitedExternal or !AllowOnBattery) are ONLY permitted
-        // when PowerSource is explicitly OemFullPower — never on Unknown, Transitioning, Battery, or USB-PD.
+        // when PowerSource is explicitly OemFullPower AND power telemetry is fresh (even on explicit user requests — F17 / Probe 15).
+        if (!ctx.TelemetryFresh && (!policy.AllowOnBattery || !policy.AllowOnLimitedExternal))
+        {
+            return new(false, op,
+                $"{policy.DisplayName} requires fresh power-source telemetry to verify a full-power OEM adapter.",
+                "StaleTelemetry-Deny");
+        }
+
         if (ctx.PowerSource == PowerSourceKind.Battery && !policy.AllowOnBattery)
         {
             return new(false, op,
@@ -254,6 +261,11 @@ public sealed class SafeCore
         int? requestedRefreshHz,
         IReadOnlyList<DisplayModeInfo>? supportedModes)
     {
+        if (ctx.HasActivePowerConflict)
+        {
+            return new(false, op, "Conflicting power/display controller is actively running. Relinquishing refresh-rate writes.", "Conflict-Deny");
+        }
+
         if (!ctx.IsExplicitUserAction && !ctx.AutoSwitchRefreshRate)
         {
             return new(false, op, "Automatic refresh-rate switching is turned off in Settings.", "UserPreference-Deny");
@@ -278,6 +290,11 @@ public sealed class SafeCore
         string? exePath,
         GpuPreferenceMode? mode)
     {
+        if (ctx.HasActivePowerConflict)
+        {
+            return new(false, op, "Conflicting power controller is actively running. Relinquishing GPU preference writes.", "Conflict-Deny");
+        }
+
         if (!ctx.AllowRegistryGpuPreferences)
         {
             return new(false, op, "Opt-in HKCU GPU preference editing is disabled. Use 'Open Windows Graphics Settings' instead or enable it in Settings.", "UserPreference-Deny");
@@ -293,7 +310,7 @@ public sealed class SafeCore
             return new(false, op, "Invalid GPU preference mode.", "Range-Deny");
         }
 
-        return new(true, op, $"Approved reversible HKCU GPU preference ({mode}) for {Path.GetFileName(exePath)}.", "Level1-GpuPref");
+        return new(true, op, $"Approved reversible HKCU GPU preference ({mode}) for {DiagnosticsRedactor.SanitizeExecutablePathForExport(exePath)}.", "Level1-GpuPref");
     }
 
     private static SafeCoreDecision ValidateOemGate(SafeOperationId op, SafeCoreContext ctx, string allowMessage)

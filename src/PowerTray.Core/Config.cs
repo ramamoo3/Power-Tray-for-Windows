@@ -38,6 +38,8 @@ public sealed class AppConfig
     public int SchemaVersion { get; set; } = 1;
     [JsonIgnore] internal string? LoadedJson { get; set; }
     [JsonIgnore] internal bool LoadedFromDisk { get; set; }
+    /// <summary>True when loaded from an unsupported/future schema file; ConfigStore refuses to overwrite it (F22 / Probe 12).</summary>
+    [JsonIgnore] public bool IsUnsupportedSchema { get; set; }
 
     /// <summary>Strictly defaults to Level 0 (Read-Only Monitoring) until user explicitly approves Level 1.</summary>
     public AccessLevel AccessLevel { get; set; } = AccessLevel.Level0Monitoring;
@@ -248,8 +250,8 @@ public sealed class ConfigStore
                 using var document = JsonDocument.Parse(json);
                 if (!document.RootElement.TryGetProperty("schemaVersion", out var schema) ||
                     schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out int version) || version != 1)
-                    return (new AppConfig { LoadedJson = json, LoadedFromDisk = true },
-                        "Unsupported configuration version. Write permissions paused in monitoring mode.");
+                    return (new AppConfig { LoadedJson = json, LoadedFromDisk = true, IsUnsupportedSchema = true },
+                        "Unsupported configuration version. File preserved read-only; write permissions paused in monitoring mode.");
                 AppConfig? parsed = JsonSerializer.Deserialize<AppConfig>(json, JsonDefaults.Options);
                 if (parsed is not null)
                 {
@@ -276,8 +278,14 @@ public sealed class ConfigStore
                 try
                 {
                     string backupJson = File.ReadAllText(_backupPath);
+                    using var backupDoc = JsonDocument.Parse(backupJson);
+                    if (!backupDoc.RootElement.TryGetProperty("schemaVersion", out var bSchema) ||
+                        bSchema.ValueKind != JsonValueKind.Number || !bSchema.TryGetInt32(out int bVer) || bVer != 1)
+                    {
+                        throw new JsonException("Backup configuration schema version is unsupported.");
+                    }
                     AppConfig? backup = JsonSerializer.Deserialize<AppConfig>(backupJson, JsonDefaults.Options);
-                    if (backup is not null)
+                    if (backup is not null && backup.SchemaVersion == 1)
                     {
                         AppConfig recovered = backup.SanitizeAndValidate();
                         recovered.LoadedFromDisk = true;
@@ -312,10 +320,32 @@ public sealed class ConfigStore
                 Directory.CreateDirectory(dir);
             }
 
+            // Never overwrite an unsupported/future schema configuration file or rotate its backup (F22 / Probe 12).
+            if (config.IsUnsupportedSchema)
+            {
+                throw new IOException("Refusing to overwrite unsupported configuration schema. Original file preserved read-only.");
+            }
+
             // Serialize the compare and replace across CLI/tray processes. A stale
             // settings dialog must never restore a previously revoked permission.
             using var lease = new FileStream(_path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             string? current = File.Exists(_path) ? File.ReadAllText(_path) : null;
+            if (!string.IsNullOrWhiteSpace(current))
+            {
+                try
+                {
+                    using var curDoc = JsonDocument.Parse(current);
+                    if (!curDoc.RootElement.TryGetProperty("schemaVersion", out var curSchema) ||
+                        curSchema.ValueKind != JsonValueKind.Number || !curSchema.TryGetInt32(out int curVer) || curVer != 1)
+                    {
+                        throw new IOException("Refusing to overwrite unsupported configuration schema on disk. Original file preserved read-only.");
+                    }
+                }
+                catch (JsonException)
+                {
+                    // Corrupt on-disk JSON may still be repaired if LoadedJson matches (normal recovery save).
+                }
+            }
             if (config.LoadedFromDisk && config.LoadedJson != current)
             {
                 config.AccessLevel = AccessLevel.Level0Monitoring;

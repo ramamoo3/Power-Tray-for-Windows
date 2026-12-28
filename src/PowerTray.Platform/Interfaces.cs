@@ -170,6 +170,26 @@ public interface IDisplayBackend
     DisplayModeInfo? GetPrimaryCurrentMode();
     bool TryValidateRefreshRate(int refreshHz, out string error);
     bool TrySetRefreshRate(int refreshHz, out string error);
+
+    /// <summary>
+    /// Target-bound refresh switch verifying device name, geometry, and stable monitor device path
+    /// immediately before applying so a hotplug or dock topology swap cannot redirect the write (F18).
+    /// </summary>
+    bool TrySetRefreshRateForTarget(DisplayModeInfo expectedTarget, int refreshHz, out string error)
+    {
+        DisplayModeInfo? live = GetPrimaryCurrentMode();
+        if (live is null ||
+            !string.Equals(live.DeviceName, expectedTarget.DeviceName, StringComparison.OrdinalIgnoreCase) ||
+            live.Width != expectedTarget.Width ||
+            live.Height != expectedTarget.Height ||
+            (!string.IsNullOrWhiteSpace(expectedTarget.MonitorDevicePath) &&
+             !string.Equals(live.MonitorDevicePath, expectedTarget.MonitorDevicePath, StringComparison.OrdinalIgnoreCase)))
+        {
+            error = "Display topology or physical monitor changed before refresh rate apply.";
+            return false;
+        }
+        return TrySetRefreshRate(refreshHz, out error);
+    }
 }
 
 public interface IPowerBackend

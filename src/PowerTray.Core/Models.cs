@@ -28,6 +28,18 @@ public sealed record CpuTopologyInfo(
     int EfficiencyCoreCount,
     bool IsHybrid);
 
+/// <summary>
+/// Typed per-process GPU dedicated VRAM allocation record keyed by PID and process start time
+/// so same-name processes (e.g. multiple chrome.exe workers) and reused PIDs never cross-attribute (F31).
+/// </summary>
+public sealed record GpuProcessVramRecord(
+    uint Pid,
+    string ProcessName,
+    double DedicatedVramMb,
+    DateTimeOffset SampledAtUtc,
+    long? StartTimeUtcTicks = null,
+    string? AdapterInstanceId = null);
+
 public sealed record GpuAdapterInfo(
     string Name,
     string DriverVersion,
@@ -45,7 +57,8 @@ public sealed record GpuAdapterInfo(
     double? PowerWatts = null,
     double? PowerLimitWatts = null,
     double? PowerPercent = null,
-    int? TemperatureC = null);
+    int? TemperatureC = null,
+    IReadOnlyList<GpuProcessVramRecord>? ActiveVramRecords = null);
 
 /// <summary>
 /// Pure classifier refining a wake-safe D0 PnP state into AwakeD0Idle vs AwakeD0Active
@@ -240,7 +253,8 @@ public sealed record DisplayModeInfo(
     int BitsPerPixel,
     int RefreshHz,
     bool IsPrimary,
-    bool IsCurrent);
+    bool IsCurrent,
+    string? MonitorDevicePath = null);
 
 public static class DisplayRefreshSelector
 {
@@ -377,6 +391,89 @@ public sealed record BatterySnapshot(
 }
 
 /// <summary>
+/// <summary>
+/// Tracks rolling 90-second battery capacity history while detecting recent charge/discharge
+/// direction reversals within ~3..25 seconds so a stale historical drop never flips
+/// a genuine post-load charging reading negative (F20 / Probe 19).
+/// </summary>
+public sealed class BatteryCapacityTrendAnalyzer
+{
+    private readonly TimeSpan _window;
+    private readonly List<(DateTimeOffset TimestampUtc, uint CapacityMwh)> _history = new();
+    private bool? _lastAc;
+
+    public BatteryCapacityTrendAnalyzer(TimeSpan? window = null)
+    {
+        _window = window ?? TimeSpan.FromSeconds(90);
+    }
+
+    public void Reset()
+    {
+        _history.Clear();
+        _lastAc = null;
+    }
+
+    public void Clear() => Reset();
+
+    public (long? FullDeltaMwh, long? RecentDeltaMwh, double FullSpanSeconds) RecordAndMeasure(
+        DateTimeOffset nowUtc,
+        uint currentMwh,
+        bool ac)
+    {
+        if (_lastAc != ac) _history.Clear();
+        _lastAc = ac;
+        if (_history.Count > 0 && nowUtc < _history[^1].TimestampUtc)
+        {
+            _history.Clear();
+        }
+
+        _history.Add((nowUtc, currentMwh));
+        int trimCount = 0;
+        while (trimCount < _history.Count && (nowUtc - _history[trimCount].TimestampUtc) > _window)
+        {
+            trimCount++;
+        }
+        if (trimCount > 0)
+        {
+            _history.RemoveRange(0, trimCount);
+        }
+
+        if (_history.Count < 2)
+        {
+            return (null, null, 0);
+        }
+
+        var oldest = _history[0];
+        double fullSpan = (nowUtc - oldest.TimestampUtc).TotalSeconds;
+        if (fullSpan < 3.0)
+        {
+            return (null, null, 0);
+        }
+
+        long fullDelta = (long)currentMwh - (long)oldest.CapacityMwh;
+
+        // Scan newest-to-oldest within ~3..25 s for the earliest measurable (>= 2 mWh) recent slope so
+        // discharge -> charge or charge -> discharge reversals take effect promptly at 1 Hz, 5 s, or 15 s polling (F20).
+        long? recentDelta = null;
+        for (int i = _history.Count - 2; i >= 0; i--)
+        {
+            double age = (nowUtc - _history[i].TimestampUtc).TotalSeconds;
+            if (age < 3.0) continue;
+            if (age > 25.0) break;
+            long delta = (long)currentMwh - (long)_history[i].CapacityMwh;
+            recentDelta ??= delta;
+            if (Math.Abs(delta) >= 2)
+            {
+                recentDelta = delta;
+                break;
+            }
+        }
+
+        return (fullDelta, recentDelta, fullSpan);
+    }
+}
+
+/// <summary>
 /// Resolves true battery charge/discharge sign on laptops (such as Razer Blade 16 RZ09-0483 on 60W USB-C)
 /// whose ACPI battery driver reports an unsigned positive mW magnitude while setting both Charging &amp; Discharging
 /// flags during battery drain. Combines physical RemainingCapacity mWh trend with OS power flags.
@@ -390,7 +487,8 @@ public static class BatteryRateSignResolver
         bool ioctlDischarging,
         bool? ntCharging,
         bool? ntDischarging,
-        long? observedCapacityDeltaMwh)
+        long? observedCapacityDeltaMwh,
+        long? recentCapacityDeltaMwh = null)
     {
         if (rawRateMw == 0)
         {
@@ -408,14 +506,28 @@ public static class BatteryRateSignResolver
         }
 
         // 2. Unforgeable physical truth #2: measurable mWh energy change over >= 3 seconds.
-        // A 2 mWh drop in 3s corresponds to ~2.4 W real drain, catching light trickle drain promptly.
-        if (observedCapacityDeltaMwh.HasValue)
+        // If a recent sub-window (3..20 s) has ALREADY reversed direction relative to the 90 s window
+        // (e.g. discharge -> charge after a load stops), trust the recent slope instead of the stale 90 s net drop (F20).
+        long? effectiveDelta = observedCapacityDeltaMwh;
+        if (recentCapacityDeltaMwh.HasValue)
         {
-            if (observedCapacityDeltaMwh.Value <= -2)
+            if (recentCapacityDeltaMwh.Value >= 2 && observedCapacityDeltaMwh is <= -2)
+            {
+                effectiveDelta = recentCapacityDeltaMwh.Value;
+            }
+            else if (recentCapacityDeltaMwh.Value <= -2 && observedCapacityDeltaMwh is >= 2)
+            {
+                effectiveDelta = recentCapacityDeltaMwh.Value;
+            }
+        }
+
+        if (effectiveDelta.HasValue)
+        {
+            if (effectiveDelta.Value <= -2)
             {
                 return (-absRate, false, true, rawRateMw > 0);
             }
-            if (observedCapacityDeltaMwh.Value >= 2)
+            if (effectiveDelta.Value >= 2)
             {
                 return (absRate, true, false, rawRateMw < 0);
             }
@@ -863,6 +975,12 @@ public enum RestoreResourceOutcome
     Failed,
     MissingOriginal,
     AmbiguousLegacy,
+    /// <summary>
+    /// Legacy non-cooling OEM record retired with a durable migration receipt because
+    /// the shipping backend intentionally restricts hardware writes to cooling only (F35).
+    /// Distinct from AlreadyVerified because live non-cooling hardware state was not verified.
+    /// </summary>
+    RetiredUnsupported,
 }
 
 public sealed record RestoreResourceResult(
@@ -873,7 +991,9 @@ public sealed record RestoreResourceResult(
     bool IsSafetyCritical = false,
     string? RetryHint = null)
 {
-    public bool IsResolved => Outcome is RestoreResourceOutcome.Restored or RestoreResourceOutcome.AlreadyVerified;
+    public bool IsResolved => Outcome is RestoreResourceOutcome.Restored
+        or RestoreResourceOutcome.AlreadyVerified
+        or RestoreResourceOutcome.RetiredUnsupported;
 }
 
 public sealed record RestoreSummary(

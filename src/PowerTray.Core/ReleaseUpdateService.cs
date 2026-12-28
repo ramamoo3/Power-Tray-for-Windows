@@ -54,6 +54,7 @@ public sealed class ReleaseUpdateService : IDisposable
     public const string LatestReleaseHtmlUrl = $"https://github.com/{RepoOwner}/{RepoName}/releases/latest";
     public const string ReleasesPageUrl = $"https://github.com/{RepoOwner}/{RepoName}/releases";
     public const long MaxAssetBytes = 250L * 1024 * 1024;
+    public const long MaxExtractedBytes = 500L * 1024 * 1024;
     public const long MaxMetadataBytes = 2L * 1024 * 1024;
     public const string ChecksumsFileName = "SHA256SUMS.txt";
     public const string SignatureFileName = "SHA256SUMS.txt.sig";
@@ -181,9 +182,20 @@ public sealed class ReleaseUpdateService : IDisposable
         uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) &&
         uri.AbsolutePath.StartsWith($"/{RepoOwner}/{RepoName}/releases/tag/", StringComparison.OrdinalIgnoreCase);
 
-    public static bool IsInnoSetupInstall(string installDir) =>
-        !string.IsNullOrWhiteSpace(installDir) &&
-        File.Exists(Path.Combine(installDir, "unins000.exe"));
+    public static bool IsInnoSetupInstall(string installDir)
+    {
+        if (string.IsNullOrWhiteSpace(installDir))
+        {
+            return false;
+        }
+
+        string uninst = Path.Combine(installDir, "unins000.exe");
+        string manifest = Path.Combine(installDir, ManifestFileName);
+        // Require a real non-reparse unins000.exe and reject directories that also carry a portable/script manifest (F36).
+        return File.Exists(uninst) &&
+               !IsReparsePoint(uninst) &&
+               !File.Exists(manifest);
+    }
 
     private static bool IsReparsePoint(string path)
     {
@@ -596,6 +608,8 @@ public sealed class ReleaseUpdateService : IDisposable
         }
 
         bool foundExe = false;
+        long totalExpandedBytes = 0;
+        var seenDestinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (ZipArchiveEntry entry in archive.Entries)
         {
             string rawName = entry.FullName;
@@ -627,10 +641,28 @@ public sealed class ReleaseUpdateService : IDisposable
                 continue;
             }
 
+            if (entry.Length < 0 || entry.Length > MaxAssetBytes)
+            {
+                error = $"Rejected oversized archive entry '{rawName}' ({entry.Length} bytes).";
+                return false;
+            }
+            totalExpandedBytes += entry.Length;
+            if (totalExpandedBytes > MaxExtractedBytes)
+            {
+                error = $"Rejected archive whose expanded size ({totalExpandedBytes} bytes) exceeds limit ({MaxExtractedBytes} bytes).";
+                return false;
+            }
+
             string fullTarget = Path.GetFullPath(Path.Combine(rootFull, normalized));
             if (!fullTarget.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
             {
                 error = $"Archive entry escapes destination directory: '{rawName}'.";
+                return false;
+            }
+
+            if (!seenDestinations.Add(fullTarget))
+            {
+                error = $"Rejected duplicate normalized archive destination: '{rawName}'.";
                 return false;
             }
 
@@ -668,13 +700,17 @@ public sealed class ReleaseUpdateService : IDisposable
                 cached = _lastCachedCheck;
             }
 
+            // Enforce whole-operation timeout across BOTH response headers AND body streaming (F40 / Probe 22).
+            using var opTimeoutCts = CreateOperationTimeoutCts(ct);
+            CancellationToken opCt = opTimeoutCts.Token;
+
             using var req = new HttpRequestMessage(HttpMethod.Get, apiUri);
             if (!string.IsNullOrWhiteSpace(etag) && cached is not null)
             {
                 req.Headers.TryAddWithoutValidation("If-None-Match", etag);
             }
 
-            using HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            using HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, opCt).ConfigureAwait(false);
             if (resp.StatusCode == HttpStatusCode.NotModified && cached is not null)
             {
                 return cached with { CheckedAtUtc = DateTimeOffset.UtcNow };
@@ -682,7 +718,7 @@ public sealed class ReleaseUpdateService : IDisposable
 
             if (resp.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
             {
-                return await CheckViaLatestReleaseRedirectAsync(currentVersion, ct).ConfigureAwait(false);
+                return await CheckViaLatestReleaseRedirectAsync(currentVersion, opCt).ConfigureAwait(false);
             }
 
             if (!resp.IsSuccessStatusCode)
@@ -691,7 +727,7 @@ public sealed class ReleaseUpdateService : IDisposable
                     $"GitHub update check returned HTTP {(int)resp.StatusCode}.", DateTimeOffset.UtcNow);
             }
 
-            byte[] bytes = await ReadBoundedBytesAsync(resp.Content, MaxMetadataBytes, ct).ConfigureAwait(false);
+            byte[] bytes = await ReadBoundedBytesAsync(resp.Content, MaxMetadataBytes, opCt).ConfigureAwait(false);
             string json = Encoding.UTF8.GetString(bytes);
             UpdateCheckResult parsed = ParseReleaseJson(json, currentVersion, DateTimeOffset.UtcNow);
 
@@ -873,7 +909,8 @@ public sealed class ReleaseUpdateService : IDisposable
             {
                 string innoScriptPath = Path.Combine(workRoot, "Apply-InnoUpdate.ps1");
                 string innoScript = BuildInnoUpdaterScript(canonInstall, assetPath, workRoot, check.LatestVersion, Environment.UserName);
-                await File.WriteAllTextAsync(innoScriptPath, innoScript, new UTF8Encoding(false), ct).ConfigureAwait(false);
+                // Emit UTF-8 with BOM so Windows PowerShell 5.1 parses non-ASCII paths accurately (F38).
+                await File.WriteAllTextAsync(innoScriptPath, innoScript, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true), ct).ConfigureAwait(false);
                 return (true, innoScriptPath, workRoot, $"Verified signed v{check.LatestVersion} installer. Ready to restart and apply.");
             }
 
@@ -887,6 +924,8 @@ public sealed class ReleaseUpdateService : IDisposable
                 }
 
                 string rootPrefix = Path.GetFullPath(stagingDir).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                long extractedTotal = 0;
+                byte[] copyBuf = new byte[64 * 1024];
                 foreach (ZipArchiveEntry entry in archive.Entries)
                 {
                     if (entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
@@ -905,13 +944,29 @@ public sealed class ReleaseUpdateService : IDisposable
                     {
                         Directory.CreateDirectory(parent);
                     }
-                    entry.ExtractToFile(target, overwrite: true);
+                    // Enforce actual decompressed byte budget during streaming extraction (F40).
+                    using Stream entryStream = entry.Open();
+                    using var dstStream = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    long entryWritten = 0;
+                    int r;
+                    while ((r = entryStream.Read(copyBuf, 0, copyBuf.Length)) > 0)
+                    {
+                        entryWritten += r;
+                        extractedTotal += r;
+                        if (entryWritten > MaxAssetBytes || extractedTotal > MaxExtractedBytes)
+                        {
+                            CleanupQuietly(workRoot);
+                            return (false, null, null, "Archive extraction exceeded expanded-size budget.");
+                        }
+                        dstStream.Write(copyBuf, 0, r);
+                    }
                 }
             }
 
             string scriptPath = Path.Combine(workRoot, "Apply-Update.ps1");
             string script = BuildUpdaterScript(canonInstall, stagingDir, workRoot, check.LatestVersion, Environment.UserName);
-            await File.WriteAllTextAsync(scriptPath, script, new UTF8Encoding(false), ct).ConfigureAwait(false);
+            // Emit UTF-8 with BOM so Windows PowerShell 5.1 parses non-ASCII paths accurately (F38).
+            await File.WriteAllTextAsync(scriptPath, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true), ct).ConfigureAwait(false);
 
             return (true, scriptPath, stagingDir, $"Verified signed v{check.LatestVersion} (ECDSA + SHA-256 matched). Ready to restart and apply.");
         }
@@ -1000,8 +1055,94 @@ $targetVersion = '{EscPs(targetVersion)}'
 $exitEventName = 'Local\PowerTray.RequestExit.{EscPs(userName)}'
 $exePath = Join-Path $installDir 'PowerTray.exe'
 $manifestPath = Join-Path $installDir '{ManifestFileName}'
-$backupDir = Join-Path (Split-Path -Parent $installDir) ('PowerTray-backup-' + $PID)
+$opId = [Guid]::NewGuid().ToString('N')
+$installParent = Split-Path -Parent $installDir
+$backupDir = Join-Path $installParent ('PowerTray-backup-' + $opId)
+$backupMarker = Join-Path $backupDir ('.powertray-backup-' + $opId + '.marker')
 $manifestBackup = Join-Path $backupDir '{ManifestFileName}'
+$txnPath = Join-Path $backupDir 'update-txn.json'
+$recoverScriptPath = Join-Path $backupDir 'Recover-PowerTrayUpdate.ps1'
+$readyEventName = 'Local\PowerTray.UpdateReady.' + $opId
+$uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PowerTray'
+$prevDisplayVersion = $null
+$displayVersionUpdated = $false
+
+function Save-UpdateTxn([string]$phase, [string[]]$plannedBackup, [string[]]$plannedNew, [string[]]$movedRels, [string[]]$copiedRels) {{
+    $txn = [ordered]@{{
+        schemaVersion          = 1
+        opId                   = $opId
+        phase                  = $phase
+        installDir             = $rootFull
+        backupDir              = $backupDir
+        previousVersion        = [string]$origManifest.version
+        targetVersion          = $targetVersion
+        previousDisplayVersion = $prevDisplayVersion
+        plannedBackupFiles     = @($plannedBackup)
+        plannedNewFiles        = @($plannedNew)
+        movedFiles             = @($movedRels)
+        copiedFiles            = @($copiedRels)
+        updatedAtUtc           = (Get-Date).ToUniversalTime().ToString('o')
+    }}
+    $tmpTxn = ""$txnPath.$PID.tmp""
+    [System.IO.File]::WriteAllText($tmpTxn, ($txn | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $tmpTxn -Destination $txnPath -Force
+}}
+
+function Write-RecoveryHelperScript {{
+    $rec = @'
+$ErrorActionPreference = 'Stop'
+$scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$txnFile = Join-Path $scriptDir 'update-txn.json'
+if (-not (Test-Path -LiteralPath $txnFile -PathType Leaf)) {{ exit 0 }}
+$txn = Get-Content -LiteralPath $txnFile -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($null -eq $txn -or $txn.schemaVersion -ne 1 -or [string]::IsNullOrWhiteSpace([string]$txn.installDir)) {{ exit 3 }}
+$rootFull = [System.IO.Path]::GetFullPath([string]$txn.installDir).TrimEnd('\', '/')
+$backupRoot = [System.IO.Path]::GetFullPath([string]$txn.backupDir).TrimEnd('\', '/')
+$manifestDest = Join-Path $rootFull '{ManifestFileName}'
+$manifestBak = Join-Path $backupRoot '{ManifestFileName}'
+$hadErr = $false
+foreach ($rel in @($txn.plannedNewFiles)) {{
+    if ([string]::IsNullOrWhiteSpace([string]$rel)) {{ continue }}
+    $dest = Join-Path $rootFull ([string]$rel)
+    if (Test-Path -LiteralPath $dest -PathType Leaf) {{
+        try {{ Remove-Item -LiteralPath $dest -Force }} catch {{ $hadErr = $true }}
+    }}
+}}
+foreach ($rel in @($txn.plannedBackupFiles)) {{
+    if ([string]::IsNullOrWhiteSpace([string]$rel)) {{ continue }}
+    $bak = Join-Path $backupRoot ([string]$rel)
+    $dst = Join-Path $rootFull ([string]$rel)
+    if (Test-Path -LiteralPath $bak -PathType Leaf) {{
+        try {{
+            $p = [System.IO.Path]::GetDirectoryName($dst)
+            if (-not (Test-Path -LiteralPath $p)) {{ $null = [System.IO.Directory]::CreateDirectory($p) }}
+            Move-Item -LiteralPath $bak -Destination $dst -Force
+            if (-not (Test-Path -LiteralPath $dst -PathType Leaf)) {{ $hadErr = $true }}
+        }} catch {{ $hadErr = $true }}
+    }}
+}}
+if (Test-Path -LiteralPath $manifestBak -PathType Leaf) {{
+    try {{ Copy-Item -LiteralPath $manifestBak -Destination $manifestDest -Force }} catch {{ $hadErr = $true }}
+}}
+if (-not [string]::IsNullOrWhiteSpace([string]$txn.previousDisplayVersion)) {{
+    try {{
+        $uk = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PowerTray'
+        if (Test-Path -LiteralPath $uk) {{
+            $loc = (Get-ItemProperty -LiteralPath $uk -Name 'InstallLocation' -ErrorAction SilentlyContinue).InstallLocation
+            if ($loc -and $loc.TrimEnd('\').Equals($rootFull, [StringComparison]::OrdinalIgnoreCase)) {{
+                Set-ItemProperty -LiteralPath $uk -Name 'DisplayVersion' -Value ([string]$txn.previousDisplayVersion) -ErrorAction SilentlyContinue
+            }}
+        }}
+    }} catch {{ }}
+}}
+if (-not $hadErr) {{
+    try {{ Remove-Item -LiteralPath $txnFile -Force -ErrorAction SilentlyContinue }} catch {{ }}
+    exit 0
+}}
+exit 1
+'@
+    [System.IO.File]::WriteAllText($recoverScriptPath, $rec, (New-Object System.Text.UTF8Encoding($true)))
+}}
 
 function Test-IsReparse([string]$path) {{
     if (-not (Test-Path -LiteralPath $path)) {{ return $false }}
@@ -1095,7 +1236,14 @@ $movedToBackup = @()
 $copiedNew = @()
 $movedParentDirs = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 try {{
+    if ([string]::IsNullOrWhiteSpace($installParent) -or (Test-IsReparse $installParent)) {{
+        throw 'Install parent directory is missing or is a reparse point.'
+    }}
+    if (Test-Path -LiteralPath $backupDir) {{
+        throw ""Backup directory already exists: $backupDir""
+    }}
     $null = [System.IO.Directory]::CreateDirectory($backupDir)
+    [System.IO.File]::WriteAllText($backupMarker, $opId, (New-Object System.Text.UTF8Encoding($false)))
     Copy-Item -LiteralPath $manifestPath -Destination $manifestBackup -Force
 
     # Preserve helper/uninstaller scripts and metadata files; NEVER touch unrelated user files.
@@ -1121,6 +1269,22 @@ try {{
         }}
     }}
 
+    try {{
+        if (Test-Path -LiteralPath $uninstallKey) {{
+            $regProps = Get-ItemProperty -LiteralPath $uninstallKey -ErrorAction SilentlyContinue
+            if ($regProps -and $regProps.InstallLocation -and $regProps.InstallLocation.TrimEnd('\').Equals($rootFull, [StringComparison]::OrdinalIgnoreCase)) {{
+                $prevDisplayVersion = [string]$regProps.DisplayVersion
+            }}
+        }}
+    }} catch {{ }}
+
+    # Persist durable transaction ledger + standalone recovery script BEFORE the first destructive file move (F37).
+    $plannedBackupArr = @($filesToBackup)
+    $plannedNewArr = @($stagedRelMap.Keys)
+    Write-RecoveryHelperScript
+    Save-UpdateTxn 'moving_backup' $plannedBackupArr $plannedNewArr @() @()
+
+    $movedRelList = New-Object System.Collections.Generic.List[string]
     foreach ($rel in $filesToBackup) {{
         if (-not (Test-NoReparseInsideRoot $rootFull $rel)) {{
             throw ""Refused reparse point in owned path: $rel""
@@ -1134,6 +1298,7 @@ try {{
         }}
         Move-Item -LiteralPath $src -Destination $bak -Force
         $movedToBackup += @{{ Rel = $rel; From = $src; Backup = $bak }}
+        $movedRelList.Add($rel)
         $pDir = [System.IO.Path]::GetDirectoryName($src)
         while (-not [string]::IsNullOrEmpty($pDir) -and $pDir.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {{
             $null = $movedParentDirs.Add($pDir)
@@ -1141,7 +1306,10 @@ try {{
         }}
     }}
 
+    Save-UpdateTxn 'copying_new' $plannedBackupArr $plannedNewArr @($movedRelList) @()
+
     $ownedRel = New-Object System.Collections.Generic.List[string]
+    $copiedRelList = New-Object System.Collections.Generic.List[string]
     foreach ($kv in $stagedRelMap.GetEnumerator()) {{
         $rel = $kv.Key
         if (-not (Test-NoReparseInsideRoot $rootFull $rel)) {{
@@ -1154,12 +1322,13 @@ try {{
         }}
         Copy-Item -LiteralPath $kv.Value -Destination $dest -Force
         $copiedNew += $dest
+        $copiedRelList.Add($rel)
         $ownedRel.Add($rel)
     }}
 
     foreach ($k in $keepNames) {{
         if ($k.Equals('{ManifestFileName}', [StringComparison]::OrdinalIgnoreCase)) {{ continue }}
-        if ((Test-Path -LiteralPath (Join-Path $rootFull $k) -PathType Leaf) -and (-not $stagedRelMap.ContainsKey($k))) {{
+        if ($seenManifest.Contains($k) -and (Test-Path -LiteralPath (Join-Path $rootFull $k) -PathType Leaf) -and (-not $stagedRelMap.ContainsKey($k))) {{
             $ownedRel.Add($k)
         }}
     }}
@@ -1184,29 +1353,51 @@ try {{
     $tmpManifest = ""$manifestPath.$PID.tmp""
     [System.IO.File]::WriteAllText($tmpManifest, ($manifest | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
     Move-Item -LiteralPath $tmpManifest -Destination $manifestPath -Force
+    Save-UpdateTxn 'awaiting_ready' $plannedBackupArr $plannedNewArr @($movedRelList) @($copiedRelList)
 
-    # Keep Windows Settings -> Installed Apps DisplayVersion in sync for PowerShell installs.
+    # Require explicit startup readiness confirmation from the new binary BEFORE committing DisplayVersion
+    # or deleting the backup (F37).
+    $readyEvent = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::ManualReset, $readyEventName)
+    $readySignaled = $false
     try {{
-        $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PowerTray'
+        $proc = Start-Process -FilePath $exePath -ArgumentList (""--update-ready-event=$readyEventName"") -WorkingDirectory $rootFull -PassThru
+        $readyDeadline = [DateTime]::UtcNow.AddSeconds(12)
+        while ([DateTime]::UtcNow -lt $readyDeadline) {{
+            if ($readyEvent.WaitOne(250)) {{
+                $readySignaled = $true
+                break
+            }}
+            if ($proc.HasExited) {{ break }}
+        }}
+    }} finally {{
+        $readyEvent.Dispose()
+    }}
+    if (-not $readySignaled) {{
+        try {{
+            if ($proc -and -not $proc.HasExited) {{ $proc.Kill() }}
+        }} catch {{ }}
+        throw 'Updated PowerTray.exe failed to signal startup readiness within 12 seconds.'
+    }}
+
+    # Commit Windows Settings -> Installed Apps DisplayVersion ONLY AFTER verified startup readiness (F37).
+    try {{
         if (Test-Path -LiteralPath $uninstallKey) {{
             $regLoc = (Get-ItemProperty -LiteralPath $uninstallKey -Name 'InstallLocation' -ErrorAction SilentlyContinue).InstallLocation
             if ($regLoc -and $regLoc.TrimEnd('\').Equals($rootFull, [StringComparison]::OrdinalIgnoreCase)) {{
                 Set-ItemProperty -LiteralPath $uninstallKey -Name 'DisplayVersion' -Value $targetVersion -ErrorAction SilentlyContinue
+                $displayVersionUpdated = $true
             }}
         }}
     }} catch {{ }}
 
-    $proc = Start-Process -FilePath $exePath -WorkingDirectory $rootFull -PassThru
-    Start-Sleep -Seconds 2
-    if (-not (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue)) {{
-        throw 'Updated PowerTray.exe exited immediately after launch.'
+    if ((Test-Path -LiteralPath $backupMarker -PathType Leaf) -and (-not (Test-IsReparse $backupDir))) {{
+        Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
     }}
-
-    Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue
     exit 0
 }} catch {{
-    # File-level rollback: never nests subfolders and preserves $backupDir if any restore fails.
+    # File-level rollback: never nests subfolders, preserves $backupDir + Recover-PowerTrayUpdate.ps1 on failure,
+    # and NEVER relaunches a mixed partially-rolled-back installation (F37).
     $rollbackFailed = $false
     foreach ($f in $copiedNew) {{
         if (Test-Path -LiteralPath $f -PathType Leaf) {{
@@ -1236,16 +1427,34 @@ try {{
             $rollbackFailed = $true
         }}
     }}
-    if (-not $rollbackFailed) {{
+    if ($displayVersionUpdated -and -not [string]::IsNullOrWhiteSpace($prevDisplayVersion)) {{
+        try {{
+            if (Test-Path -LiteralPath $uninstallKey) {{
+                Set-ItemProperty -LiteralPath $uninstallKey -Name 'DisplayVersion' -Value $prevDisplayVersion -ErrorAction SilentlyContinue
+            }}
+        }} catch {{ }}
+    }}
+    if (-not $rollbackFailed -and (Test-Path -LiteralPath $backupMarker -PathType Leaf) -and (-not (Test-IsReparse $backupDir))) {{
         Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
     }}
     Remove-Item -LiteralPath $workRoot -Recurse -Force -ErrorAction SilentlyContinue
-    if (Test-Path -LiteralPath $exePath -PathType Leaf) {{
+    if (-not $rollbackFailed -and (Test-Path -LiteralPath $exePath -PathType Leaf)) {{
         try {{ Start-Process -FilePath $exePath -WorkingDirectory $rootFull -ErrorAction SilentlyContinue | Out-Null }} catch {{ }}
     }}
     exit 1
 }}
 ";
+    }
+
+    private CancellationTokenSource CreateOperationTimeoutCts(CancellationToken callerCt)
+    {
+        var linked = CancellationTokenSource.CreateLinkedTokenSource(callerCt);
+        TimeSpan timeout = _http.Timeout;
+        if (timeout > TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan)
+        {
+            linked.CancelAfter(timeout);
+        }
+        return linked;
     }
 
     private async Task DownloadAllowlistedFileAsync(Uri initialUri, string destPath, long maxBytes, CancellationToken ct)
@@ -1255,11 +1464,14 @@ try {{
             throw new InvalidOperationException($"Blocked non-allowlisted download URL: {initialUri}");
         }
 
+        using var opTimeoutCts = CreateOperationTimeoutCts(ct);
+        CancellationToken opCt = opTimeoutCts.Token;
+
         Uri current = initialUri;
         for (int hops = 0; hops < 5; hops++)
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, current);
-            using HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            using HttpResponseMessage resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, opCt).ConfigureAwait(false);
             if ((int)resp.StatusCode is 301 or 302 or 303 or 307 or 308)
             {
                 Uri? location = resp.Headers.Location;
@@ -1286,20 +1498,20 @@ try {{
                 throw new InvalidOperationException($"Download size ({cl} bytes) exceeds limit ({maxBytes} bytes).");
             }
 
-            await using Stream src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            await using Stream src = await resp.Content.ReadAsStreamAsync(opCt).ConfigureAwait(false);
             await using var dst = new FileStream(destPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             byte[] buf = new byte[64 * 1024];
             long total = 0;
             while (true)
             {
-                int read = await src.ReadAsync(buf, ct).ConfigureAwait(false);
+                int read = await src.ReadAsync(buf, opCt).ConfigureAwait(false);
                 if (read == 0) break;
                 total += read;
                 if (total > maxBytes)
                 {
                     throw new InvalidOperationException($"Download exceeded maximum allowed size ({maxBytes} bytes).");
                 }
-                await dst.WriteAsync(buf.AsMemory(0, read), ct).ConfigureAwait(false);
+                await dst.WriteAsync(buf.AsMemory(0, read), opCt).ConfigureAwait(false);
             }
             return;
         }

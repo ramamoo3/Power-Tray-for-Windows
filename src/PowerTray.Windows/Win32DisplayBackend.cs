@@ -24,6 +24,109 @@ public sealed class Win32DisplayBackend : IDisplayBackend
     private const int DispChangeSuccessful = 0;
     public const int ExpectedDevModeWSize = 220;
 
+    // Windows CCD (QueryDisplayConfig) constants for stable physical monitor device path binding (F18).
+    private const uint QdcOnlyActivePaths = 0x00000002;
+    private const int DisplayConfigDeviceInfoGetSourceName = 1;
+    private const int DisplayConfigDeviceInfoGetTargetName = 2;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Luid { public uint LowPart; public int HighPart; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DisplayConfigRational { public uint Numerator; public uint Denominator; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DisplayConfigPathSourceInfo
+    {
+        public Luid adapterId;
+        public uint id;
+        public uint modeInfoIdx;
+        public uint statusFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DisplayConfigPathTargetInfo
+    {
+        public Luid adapterId;
+        public uint id;
+        public uint modeInfoIdx;
+        public uint outputTechnology;
+        public uint rotation;
+        public uint scaling;
+        public DisplayConfigRational refreshRate;
+        public uint scanLineOrdering;
+        [MarshalAs(UnmanagedType.Bool)] public bool targetAvailable;
+        public uint statusFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DisplayConfigPathInfo
+    {
+        public DisplayConfigPathSourceInfo sourceInfo;
+        public DisplayConfigPathTargetInfo targetInfo;
+        public uint flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DisplayConfigModeInfo
+    {
+        public uint infoType;
+        public uint id;
+        public Luid adapterId;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 48)]
+        public byte[] modeData;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DisplayConfigDeviceInfoHeader
+    {
+        public int type;
+        public uint size;
+        public Luid adapterId;
+        public uint id;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DisplayConfigSourceDeviceName
+    {
+        public DisplayConfigDeviceInfoHeader header;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string viewGdiDeviceName;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DisplayConfigTargetDeviceName
+    {
+        public DisplayConfigDeviceInfoHeader header;
+        public uint flags;
+        public uint outputTechnology;
+        public ushort edidManufactureId;
+        public ushort edidProductCodeId;
+        public uint connectorInstance;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)]
+        public string monitorFriendlyDeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+        public string monitorDevicePath;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern int GetDisplayConfigBufferSizes(uint flags, out uint numPathArrayElements, out uint numModeInfoArrayElements);
+
+    [DllImport("user32.dll")]
+    private static extern int QueryDisplayConfig(
+        uint flags,
+        ref uint numPathArrayElements,
+        [Out] DisplayConfigPathInfo[] pathArray,
+        ref uint numModeInfoArrayElements,
+        [Out] DisplayConfigModeInfo[] modeInfoArray,
+        IntPtr currentTopologyId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int DisplayConfigGetDeviceInfo(ref DisplayConfigSourceDeviceName requestPacket);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int DisplayConfigGetDeviceInfo(ref DisplayConfigTargetDeviceName requestPacket);
+
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct DisplayDevice
     {
@@ -89,6 +192,7 @@ public sealed class Win32DisplayBackend : IDisplayBackend
 
     public IReadOnlyList<DisplayModeInfo> GetCurrentModes()
     {
+        Dictionary<string, string?> targetPathByDevice = ReadActiveMonitorDevicePaths();
         var result = new List<DisplayModeInfo>();
         for (uint i = 0; i < 16; i++)
         {
@@ -106,14 +210,96 @@ public sealed class Win32DisplayBackend : IDisplayBackend
             if (EnumDisplaySettingsEx(dd.DeviceName, EnumCurrentSettings, ref dm, 0))
             {
                 bool isPrimary = (dd.StateFlags & DisplayDevicePrimaryDevice) != 0;
-                result.Add(new DisplayModeInfo(dd.DeviceName, (int)dm.dmPelsWidth, (int)dm.dmPelsHeight, (int)dm.dmBitsPerPel, (int)dm.dmDisplayFrequency, isPrimary, true));
+                targetPathByDevice.TryGetValue(dd.DeviceName, out string? monitorPath);
+                result.Add(new DisplayModeInfo(dd.DeviceName, (int)dm.dmPelsWidth, (int)dm.dmPelsHeight, (int)dm.dmBitsPerPel, (int)dm.dmDisplayFrequency, isPrimary, true, monitorPath));
             }
         }
         return result;
     }
 
+    /// <summary>
+    /// Returns ONLY an explicitly marked primary display (never falls back to an arbitrary secondary display — F18).
+    /// </summary>
     public DisplayModeInfo? GetPrimaryCurrentMode() =>
-        GetCurrentModes().FirstOrDefault(m => m.IsPrimary) ?? GetCurrentModes().FirstOrDefault();
+        GetCurrentModes().FirstOrDefault(m => m.IsPrimary);
+
+    private static Dictionary<string, string?> ReadActiveMonitorDevicePaths()
+    {
+        var map = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            if (GetDisplayConfigBufferSizes(QdcOnlyActivePaths, out uint pathCount, out uint modeCount) != 0 ||
+                pathCount == 0 || pathCount > 64)
+            {
+                return map;
+            }
+
+            var paths = new DisplayConfigPathInfo[pathCount];
+            var modes = new DisplayConfigModeInfo[Math.Max(1u, modeCount)];
+            if (QueryDisplayConfig(QdcOnlyActivePaths, ref pathCount, paths, ref modeCount, modes, IntPtr.Zero) != 0)
+            {
+                return map;
+            }
+
+            var perSourceTargets = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < pathCount; i++)
+            {
+                var srcReq = new DisplayConfigSourceDeviceName
+                {
+                    header = new DisplayConfigDeviceInfoHeader
+                    {
+                        type = DisplayConfigDeviceInfoGetSourceName,
+                        size = (uint)Marshal.SizeOf<DisplayConfigSourceDeviceName>(),
+                        adapterId = paths[i].sourceInfo.adapterId,
+                        id = paths[i].sourceInfo.id,
+                    },
+                };
+                if (DisplayConfigGetDeviceInfo(ref srcReq) != 0 || string.IsNullOrWhiteSpace(srcReq.viewGdiDeviceName))
+                {
+                    continue;
+                }
+
+                var tgtReq = new DisplayConfigTargetDeviceName
+                {
+                    header = new DisplayConfigDeviceInfoHeader
+                    {
+                        type = DisplayConfigDeviceInfoGetTargetName,
+                        size = (uint)Marshal.SizeOf<DisplayConfigTargetDeviceName>(),
+                        adapterId = paths[i].targetInfo.adapterId,
+                        id = paths[i].targetInfo.id,
+                    },
+                };
+                if (DisplayConfigGetDeviceInfo(ref tgtReq) != 0 || string.IsNullOrWhiteSpace(tgtReq.monitorDevicePath))
+                {
+                    continue;
+                }
+
+                if (!perSourceTargets.TryGetValue(srcReq.viewGdiDeviceName, out List<string>? list))
+                {
+                    list = new List<string>();
+                    perSourceTargets[srcReq.viewGdiDeviceName] = list;
+                }
+                if (!list.Contains(tgtReq.monitorDevicePath, StringComparer.OrdinalIgnoreCase))
+                {
+                    list.Add(tgtReq.monitorDevicePath);
+                }
+            }
+
+            foreach (var kv in perSourceTargets)
+            {
+                kv.Value.Sort(StringComparer.OrdinalIgnoreCase);
+                // Bind single monitor path directly, or deterministic sorted composite for cloned displays (F18).
+                map[kv.Key] = kv.Value.Count == 1
+                    ? kv.Value[0]
+                    : "CLONE:" + string.Join("|", kv.Value);
+            }
+        }
+        catch
+        {
+            // Keep graceful fallback when CCD query is unavailable (e.g. headless/RDP virtual display).
+        }
+        return map;
+    }
 
     public IReadOnlyList<DisplayModeInfo> GetPrimaryAvailableModes()
     {
@@ -143,12 +329,12 @@ public sealed class Win32DisplayBackend : IDisplayBackend
         }
 
         return hzSet.Select(hz => new DisplayModeInfo(
-            current.DeviceName, current.Width, current.Height, current.BitsPerPixel, hz, true, hz == current.RefreshHz)).ToList();
+            current.DeviceName, current.Width, current.Height, current.BitsPerPixel, hz, true, hz == current.RefreshHz, current.MonitorDevicePath)).ToList();
     }
 
     public bool TryValidateRefreshRate(int refreshHz, out string error)
     {
-        if (!TryBuildTargetDevMode(refreshHz, out string deviceName, out DevMode target, out error))
+        if (!TryBuildTargetDevMode(expectedTarget: null, refreshHz, out string deviceName, out DevMode target, out error))
         {
             return false;
         }
@@ -166,7 +352,18 @@ public sealed class Win32DisplayBackend : IDisplayBackend
 
     public bool TrySetRefreshRate(int refreshHz, out string error)
     {
-        if (!TryBuildTargetDevMode(refreshHz, out string deviceName, out DevMode target, out error))
+        DisplayModeInfo? current = GetPrimaryCurrentMode();
+        if (current is null)
+        {
+            error = "No primary active display found.";
+            return false;
+        }
+        return TrySetRefreshRateForTarget(current, refreshHz, out error);
+    }
+
+    public bool TrySetRefreshRateForTarget(DisplayModeInfo expectedTarget, int refreshHz, out string error)
+    {
+        if (!TryBuildTargetDevMode(expectedTarget, refreshHz, out string deviceName, out DevMode target, out error))
         {
             return false;
         }
@@ -175,6 +372,14 @@ public sealed class Win32DisplayBackend : IDisplayBackend
         if (testRc != DispChangeSuccessful)
         {
             error = $"Display pre-check failed for {refreshHz} Hz (code {testRc}).";
+            return false;
+        }
+
+        // Re-verify physical monitor identity right before CDS_UPDATEREGISTRY so hotplug/dock swaps cannot misdirect the write (F18).
+        DisplayModeInfo? recheck = GetPrimaryCurrentMode();
+        if (!MatchesExpectedTarget(expectedTarget, recheck))
+        {
+            error = "Display topology or physical monitor changed immediately before refresh switch; aborted safely.";
             return false;
         }
 
@@ -189,7 +394,16 @@ public sealed class Win32DisplayBackend : IDisplayBackend
         return true;
     }
 
-    private bool TryBuildTargetDevMode(int refreshHz, out string deviceName, out DevMode target, out string error)
+    private static bool MatchesExpectedTarget(DisplayModeInfo expected, DisplayModeInfo? live) =>
+        live is not null &&
+        live.IsPrimary &&
+        string.Equals(live.DeviceName, expected.DeviceName, StringComparison.OrdinalIgnoreCase) &&
+        live.Width == expected.Width &&
+        live.Height == expected.Height &&
+        (string.IsNullOrWhiteSpace(expected.MonitorDevicePath) ||
+         string.Equals(live.MonitorDevicePath, expected.MonitorDevicePath, StringComparison.OrdinalIgnoreCase));
+
+    private bool TryBuildTargetDevMode(DisplayModeInfo? expectedTarget, int refreshHz, out string deviceName, out DevMode target, out string error)
     {
         deviceName = string.Empty;
         target = default;
@@ -198,6 +412,11 @@ public sealed class Win32DisplayBackend : IDisplayBackend
         if (current is null)
         {
             error = "No primary active display found.";
+            return false;
+        }
+        if (expectedTarget is not null && !MatchesExpectedTarget(expectedTarget, current))
+        {
+            error = "Primary display identity or physical monitor path changed before mode construction.";
             return false;
         }
 

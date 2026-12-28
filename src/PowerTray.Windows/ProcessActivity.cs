@@ -63,6 +63,58 @@ public sealed record ProcessActivity(ProcessSample Sample, double? Cpu, double? 
     }
 
     /// <summary>
+    /// Builds a strict PID-keyed lookup from typed GPU VRAM records, clearing completely when the
+    /// discrete GPU is missing, asleep (D3), or in an unknown power state (F31).
+    /// </summary>
+    public static IReadOnlyDictionary<int, PowerTray.Core.GpuProcessVramRecord> BuildTypedVramMap(
+        PowerTray.Core.GpuAdapterInfo? discreteGpu)
+    {
+        var map = new Dictionary<int, PowerTray.Core.GpuProcessVramRecord>();
+        if (discreteGpu is null ||
+            discreteGpu.PowerState is PowerTray.Core.GpuPowerState.SleepingD3 or PowerTray.Core.GpuPowerState.Unknown ||
+            discreteGpu.ActiveVramRecords is null ||
+            discreteGpu.ActiveVramRecords.Count == 0)
+        {
+            return map;
+        }
+
+        foreach (PowerTray.Core.GpuProcessVramRecord rec in discreteGpu.ActiveVramRecords)
+        {
+            if (rec.Pid == 0 || rec.Pid > int.MaxValue || rec.DedicatedVramMb < 1.0 || !double.IsFinite(rec.DedicatedVramMb))
+            {
+                continue;
+            }
+            map[(int)rec.Pid] = rec;
+        }
+        return map;
+    }
+
+    /// <summary>
+    /// Formats VRAM strictly for one process using PID + CreationTime verification so multiple same-name
+    /// processes (e.g. chrome.exe) or recycled PIDs never inherit another process's VRAM allocation (F31).
+    /// </summary>
+    public static string FormatTypedVramForProcess(
+        ProcessSample sample,
+        IReadOnlyDictionary<int, PowerTray.Core.GpuProcessVramRecord> byPid)
+    {
+        if (!byPid.TryGetValue(sample.Pid, out PowerTray.Core.GpuProcessVramRecord? rec))
+        {
+            return "—";
+        }
+
+        // Guard against PID reuse between GPU PDH capture and process table enumeration.
+        if (rec.StartTimeUtcTicks.HasValue && sample.CreationTime.HasValue &&
+            rec.StartTimeUtcTicks.Value != sample.CreationTime.Value)
+        {
+            return "—";
+        }
+
+        return rec.DedicatedVramMb >= 1024.0
+            ? $"{rec.DedicatedVramMb / 1024.0:F1} GB"
+            : $"{Math.Round(rec.DedicatedVramMb):F0} MB";
+    }
+
+    /// <summary>
     /// Parses D0-only Win32GpuMonitor ActiveVramProcesses labels ("app.exe (420 MB)" or "PID 1234 (18 MB)")
     /// into lookup tables by PID and normalized process name without touching the GPU.
     /// </summary>

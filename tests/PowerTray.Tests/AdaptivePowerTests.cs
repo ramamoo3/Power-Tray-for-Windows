@@ -100,7 +100,9 @@ internal static partial class Program
             for (int i = 0; i <= 30; i += 5) g.Evaluate(Supply(i,100,-14000), cfg, true, false);
             var missing = g.Evaluate(Supply(36,100,null), cfg, true, false);
             Assert(missing.DrainConstraintStep == 4, "Missing data must not restore boost");
-            var next = g.Evaluate(Supply(38,100,0,1), cfg, true, false);
+            // Same-connection neutral status tick (same ConnectionGeneration = 0) cannot clear protection;
+            // a new ConnectionGeneration (replug, gen = 2) or disconnect resets it cleanly (F15 / Probe 09).
+            var next = g.Evaluate(Supply(38,100,0,0), cfg, true, false);
             Assert(next.DrainConstraintStep == 4, "One status event cannot clear protection.");
             g.Evaluate(MakeSnapshot(DateTimeOffset.UnixEpoch.AddSeconds(40), false, -20000), cfg, true, false);
             Assert(g.Evaluate(Supply(45,100,0,2), cfg, true, false).DrainConstraintStep == 0, "True disconnect resets it.");

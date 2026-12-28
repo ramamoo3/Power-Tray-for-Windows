@@ -74,30 +74,61 @@ if (Test-Path -LiteralPath $manifestPath) {
     }
 }
 
-# Enumerate actual staged payload files (relative paths).
+# Enumerate actual staged payload files (relative paths), excluding manifest and helper copies replaced from $PSScriptRoot.
 $payloadEntries = @()
+$payloadRelSeen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 $srcFiles = Get-ChildItem -LiteralPath $canonicalSourceDir -Recurse -File -Force
 foreach ($sf in $srcFiles) {
     if (($sf.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
         throw "Refusing to copy reparse point from source payload: '$($sf.FullName)'."
     }
-    $rel = $sf.FullName.Substring($canonicalSourceDir.Length).TrimStart('\', '/')
+    $rel = $sf.FullName.Substring($canonicalSourceDir.Length).TrimStart('\', '/').Replace('/', '\')
+    if ($rel.Equals($script:PowerTrayManifestFileName, [System.StringComparison]::OrdinalIgnoreCase) -or
+        $rel.Equals("Uninstall-PowerTray.ps1", [System.StringComparison]::OrdinalIgnoreCase) -or
+        $rel.Equals("PowerTray.InstallHelpers.ps1", [System.StringComparison]::OrdinalIgnoreCase)) {
+        continue
+    }
+    if (-not $payloadRelSeen.Add($rel)) {
+        throw "Duplicate case-insensitive payload path detected in source: '$rel'."
+    }
     $payloadEntries += @{ Source = $sf.FullName; Relative = $rel }
 }
-$payloadEntries += @{ Source = $uninstallerSrc; Relative = "Uninstall-PowerTray.ps1" }
-$payloadEntries += @{ Source = $helperPath; Relative = "PowerTray.InstallHelpers.ps1" }
+foreach ($extra in @(
+    @{ Source = $uninstallerSrc; Relative = "Uninstall-PowerTray.ps1" },
+    @{ Source = $helperPath; Relative = "PowerTray.InstallHelpers.ps1" }
+)) {
+    if (-not $payloadRelSeen.Add($extra.Relative)) {
+        throw "Duplicate payload path detected: '$($extra.Relative)'."
+    }
+    $payloadEntries += $extra
+}
 
-# Refuse to silently overwrite pre-existing unrelated files on an initial or shared destination.
+# Refuse to silently overwrite ANY pre-existing unowned file or conflicting directory on initial OR upgrade installs (F02).
+if (Test-Path -LiteralPath $canonicalInstallDir -PathType Leaf) {
+    throw "Install target already exists as a file: '$canonicalInstallDir'."
+}
 if (Test-Path -LiteralPath $canonicalInstallDir -PathType Container) {
+    if (Test-Path -LiteralPath $manifestPath -PathType Container) {
+        throw "Refusing to overwrite existing directory at manifest path '$manifestPath'."
+    }
     foreach ($entry in $payloadEntries) {
         $check = Test-PowerTrayOwnedEntryPath -CanonicalRoot $canonicalInstallDir -RelativePath $entry.Relative
         if (-not $check.Valid) {
             throw $check.Reason
         }
-        if ((Test-Path -LiteralPath $check.FullPath -PathType Leaf) -and -not $existingOwned.Contains($entry.Relative)) {
-            if ($existingOwned.Count -gt 0) {
-                throw "Refusing to overwrite unrelated file collision at '$($check.FullPath)'."
+        $parentCursor = $canonicalInstallDir
+        $relSegs = $entry.Relative.Replace('/', '\').Split('\')
+        for ($i = 0; $i -lt ($relSegs.Length - 1); $i++) {
+            $parentCursor = Join-Path $parentCursor $relSegs[$i]
+            if (Test-Path -LiteralPath $parentCursor -PathType Leaf) {
+                throw "Refusing to overwrite pre-existing file blocking directory '$parentCursor'."
             }
+        }
+        if (Test-Path -LiteralPath $check.FullPath -PathType Container) {
+            throw "Refusing to overwrite pre-existing directory collision at '$($check.FullPath)'."
+        }
+        if ((Test-Path -LiteralPath $check.FullPath -PathType Leaf) -and -not $existingOwned.Contains($entry.Relative)) {
+            throw "Refusing to overwrite pre-existing unowned file collision at '$($check.FullPath)'. Install into an empty or dedicated Power Tray folder."
         }
     }
 }
@@ -123,7 +154,7 @@ foreach ($entry in $payloadEntries) {
 }
 
 $versionRaw = ((& $installedCli --version) 2>$null) -replace '^PowerTray\.Cli\s+', ''
-if ([string]::IsNullOrWhiteSpace($versionRaw)) { $versionRaw = "1.6.7" }
+if ([string]::IsNullOrWhiteSpace($versionRaw)) { $versionRaw = "1.6.8" }
 Write-Host "Installed version: $versionRaw"
 
 # Write manifest atomically after staged copy completes.

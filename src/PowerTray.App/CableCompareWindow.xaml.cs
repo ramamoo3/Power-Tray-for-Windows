@@ -159,6 +159,7 @@ public partial class CableCompareWindow : Window
                 StageHeadline.Text = "Run A2 (Original recheck) — Capturing (60s)";
                 StageDetail.Text = "Collecting distinct fresh confirmation samples on Cable A.";
                 break;
+            case CableComparisonStage.Interrupted:
             case CableComparisonStage.Completed:
                 _timer.Stop();
                 ProgressCard.Visibility = Visibility.Collapsed;

@@ -884,10 +884,19 @@ public sealed partial class Win32ThermalFanReader : IThermalFanReader, IRazerOem
         busBusy = false;
         _ecBusMutex ??= new Mutex(initiallyOwned: false, name: "Local\\PowerTray.RazerEcHid");
         bool acquired = false;
+        FileStream? crossSessionLock = null;
         try
         {
             acquired = _ecBusMutex.WaitOne(250);
             if (!acquired)
+            {
+                busBusy = true;
+                return false;
+            }
+            // Pair Local\ mutex with an unprivileged cross-session file lock so multiple sessions for the same user
+            // never interleave multi-packet Razer EC HID transfers (F26).
+            crossSessionLock = TryAcquireEcCrossSessionLock(250, out bool fileBusy);
+            if (fileBusy)
             {
                 busBusy = true;
                 return false;
@@ -897,6 +906,12 @@ public sealed partial class Win32ThermalFanReader : IThermalFanReader, IRazerOem
         catch (AbandonedMutexException)
         {
             acquired = true;
+            crossSessionLock = TryAcquireEcCrossSessionLock(250, out bool fileBusy);
+            if (fileBusy)
+            {
+                busBusy = true;
+                return false;
+            }
             return action();
         }
         catch
@@ -905,10 +920,47 @@ public sealed partial class Win32ThermalFanReader : IThermalFanReader, IRazerOem
         }
         finally
         {
+            if (crossSessionLock is not null)
+            {
+                try { crossSessionLock.Dispose(); } catch { }
+            }
             if (acquired)
             {
                 try { _ecBusMutex.ReleaseMutex(); } catch { }
             }
+        }
+    }
+
+    private static FileStream? TryAcquireEcCrossSessionLock(int timeoutMs, out bool busy)
+    {
+        busy = false;
+        try
+        {
+            PowerTrayPaths.EnsureDataDirectory();
+            string lockPath = Path.Combine(PowerTrayPaths.DataDirectory, ".razer-ec-hid.lock");
+            long deadline = System.Diagnostics.Stopwatch.GetTimestamp() +
+                (long)(timeoutMs * System.Diagnostics.Stopwatch.Frequency / 1000.0);
+            while (true)
+            {
+                try
+                {
+                    return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                }
+                catch (IOException)
+                {
+                    if (System.Diagnostics.Stopwatch.GetTimestamp() >= deadline)
+                    {
+                        busy = true;
+                        return null;
+                    }
+                    Thread.Sleep(15);
+                }
+            }
+        }
+        catch
+        {
+            // Never block emergency Auto release if data directory is temporarily unwritable.
+            return null;
         }
     }
 
@@ -974,7 +1026,7 @@ public sealed partial class Win32ThermalFanReader : IThermalFanReader, IRazerOem
             {
                 if (c == IntPtr.Zero) continue;
                 if (PdhGetFormattedCounterValue(c, PdhFmtDouble, out _, out PdhFmtCounterValue val) == 0 &&
-                    val.CStatus == 0 &&
+                    val.CStatus is 0 or 1 &&
                     double.IsFinite(val.DoubleValue) &&
                     val.DoubleValue > 2740.0)
                 {
